@@ -431,6 +431,24 @@ impl ManagedTorrent {
         self.shared.output_folder_override.read().clone()
     }
 
+    /// The `output_folder_root` matching the current location: the add-time
+    /// root, or the folder above the same subfolder after a move.
+    pub fn output_folder_root(&self) -> Option<std::path::PathBuf> {
+        let options = &self.shared.options;
+        let sub = options
+            .output_folder
+            .strip_prefix(options.output_folder_root.as_ref()?)
+            .ok()?;
+        let mut root = self.output_folder();
+        if !root.ends_with(sub) {
+            return None;
+        }
+        for _ in sub.components() {
+            root.pop();
+        }
+        Some(root)
+    }
+
     /// Files whose path differs from the one in the torrent's info dict, as
     /// `(file_id, current_relative_path)`. Empty when nothing was renamed or
     /// the metadata is not resolved yet.

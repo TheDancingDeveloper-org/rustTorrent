@@ -1913,3 +1913,61 @@ async fn free_space_at_path_answers_only_under_download_roots() {
         assert_eq!(ask(refused).await.status(), StatusCode::BAD_REQUEST);
     }
 }
+
+#[tokio::test]
+async fn completed_folder_move_updates_reported_paths() {
+    let (_state, session, output) = qbit_state().await;
+    let completed = output.path().join("complete");
+    session.set_completed_folder(Some(completed.clone()));
+
+    let payload = output.path().join("Album");
+    std::fs::create_dir_all(&payload).unwrap();
+    std::fs::write(payload.join("01.flac"), vec![0x71; 20 * 1024]).unwrap();
+    std::fs::write(payload.join("02.flac"), vec![0x72; 20 * 1024]).unwrap();
+    let torrent = create_torrent(
+        &payload,
+        CreateTorrentOptions {
+            piece_length: Some(16_384),
+            ..Default::default()
+        },
+        &BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap()
+    .as_bytes()
+    .unwrap()
+    .to_vec();
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent),
+            Some(AddTorrentOptions {
+                overwrite: true,
+                output_folder_root: Some(output.path().to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+
+    let moved = completed.join("Album");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while handle.output_folder() != moved {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("torrent was not moved to the completed folder");
+
+    assert!(moved.join("01.flac").exists());
+    assert_eq!(super::qbit_save_path(&handle), completed.to_string_lossy());
+    assert_eq!(
+        super::qbit_content_path(&handle, "Album"),
+        moved.to_string_lossy()
+    );
+    assert_eq!(
+        crate::session_persistence::location_fields(&handle),
+        (moved, Some(completed))
+    );
+}
