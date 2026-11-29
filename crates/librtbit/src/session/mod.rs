@@ -2188,9 +2188,16 @@ impl Session {
         // Use the torrent's current root so a relocated torrent moves from
         // where its files actually are, not the stale add-time folder.
         let current_output = handle.output_folder();
+        let category = handle.shared().category.read().clone();
+        let session_output =
+            expand_folder_template(&self.output_folder.read().clone(), category.as_deref());
 
-        // Don't move if already in the target folder
-        if current_output == target_folder {
+        // A restart restores the persisted post-move location, so skip torrents
+        // already under the target, unless the download folder is nested in it.
+        let in_download_folder = current_output.starts_with(&session_output)
+            && session_output.starts_with(&target_folder)
+            && session_output != target_folder;
+        if current_output.starts_with(&target_folder) && !in_download_folder {
             debug!(
                 id,
                 "torrent is already in the completed folder, skipping move"
@@ -2207,9 +2214,6 @@ impl Session {
         // the session's default output_folder, it means there's a subfolder (e.g. for
         // multi-file torrents). We want to replicate the relative structure under the
         // completed folder.
-        let category = handle.shared().category.read().clone();
-        let session_output =
-            expand_folder_template(&self.output_folder.read().clone(), category.as_deref());
         let relative_path = current_output
             .strip_prefix(&session_output)
             .unwrap_or(Path::new(""));
@@ -2278,11 +2282,10 @@ impl Session {
 
         info!(id, ?dest_base, "completed torrent moved successfully");
 
-        // Note: we don't update the torrent's output_folder or persistence here because
-        // the torrent is already finished. The files are now in the completed folder.
-        // If we wanted to update persistence for the new location, the ManagedTorrentOptions
-        // output_folder would need to be mutable (wrapped in RwLock), which is a larger change.
-        // For now, the move is fire-and-forget from the torrent's perspective.
+        // The live storage keeps its old root until the next restart, so deleting
+        // files or a set_location before then still targets the old folder.
+        *handle.shared().output_folder_override.write() = dest_base;
+        self.try_update_persistence_metadata(handle).await;
 
         Ok(())
     }
