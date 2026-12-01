@@ -94,7 +94,7 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "socks", "stream"] }
 urlencoding = "2"
 byteorder = "1"
-bincode = "2"
+bincode = "3"
 bitvec = "1"
 crc32fast = "1"
 parking_lot = "0.13"
@@ -116,7 +116,7 @@ serde_with = "3"
 tokio-util = { version = "0.7", features = ["io"] }
 metrics-exporter-prometheus = { version = "0.18", default-features = false, optional = true }
 bytes = "1"
-rlimit = "0.11"
+rlimit = "0.12"
 async-stream = "0.3"
 memmap2 = "0.9"
 lru = { version = "0.19", optional = true }
@@ -124,7 +124,7 @@ mime_guess = { version = "2", default-features = false }
 tokio-socks = "0.5"
 async-trait = "0.1"
 async-backtrace = { version = "0.2", optional = true }
-notify = { version = "8", optional = true }
+notify = { version = "9", optional = true }
 walkdir = "2"
 arc-swap = "1.9"
 intervaltree = "0.2"
@@ -133,7 +133,7 @@ librqbit-utp = { version = "0.7", features = ["export-metrics"] }
 axum-extra = { version = "0.12", features = ["query"] }
 librqbit-dualstack-sockets = { version = "0.7", features = ["axum"] }
 socket2 = "0.6"
-nix = { version = "0.31", features = ["uio", "fs"] }
+nix = { version = "0.32", features = ["uio", "fs"] }
 thiserror = "2"
 utoipa = { version = "6", optional = true }
 utoipa-axum = { version = "0.3", optional = true }
