@@ -32,7 +32,7 @@ jobs:
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          password: ${{ secrets.GHCR_TOKEN }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Define immutable and compatibility tags
         id: tags
         shell: bash
@@ -127,10 +127,16 @@ jobs:
           [[ -n "$setup_token" ]]
           (( SECONDS < deadline ))
 
-          curl --fail --silent --show-error \
+          status=$(curl --silent --show-error --output setup-response.txt --write-out '%{http_code}' \
             --header 'Content-Type: application/json' \
             --data "{\"username\":\"smoke\",\"password\":\"smoke-password\",\"setup_token\":\"$setup_token\"}" \
-            http://127.0.0.1:3030/api/v2/auth/setup >/dev/null
+            http://127.0.0.1:3030/auth/setup) || status=curl-failed
+          if [[ "$status" != 2* ]]; then
+            echo "POST /auth/setup failed: HTTP $status" >&2
+            cat setup-response.txt >&2 || true
+            docker logs "$container" >&2 || true
+            exit 1
+          fi
           version=$(curl --fail --silent --show-error \
             --user smoke:smoke-password http://127.0.0.1:3030/api/v2/app/webapiVersion)
           [[ "$version" == '2.11.3' ]]

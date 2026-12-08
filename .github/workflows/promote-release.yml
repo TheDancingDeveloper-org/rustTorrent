@@ -74,7 +74,7 @@ jobs:
     steps:
       - name: Digest-copy the soaked pre-release image to :vX.Y.Z and :latest
         env:
-          GH_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           docker run --rm --entrypoint sh \
             -e GH_TOKEN -e GITHUB_ACTOR -e BETA -e STABLE \
