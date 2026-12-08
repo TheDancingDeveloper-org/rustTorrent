@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use crate::{
+    mse_stream::MseCountersSnapshot,
     session_stats::SessionCountersSnapshot,
     stream_connect::ConnectStatsSnapshot,
     torrent_state::{peers::stats::AggregatePeerStats, stats::Speed},
@@ -16,10 +17,12 @@ pub struct SessionStatsSnapshot {
     pub peers: AggregatePeerStats,
     pub uptime_seconds: u64,
     pub connections: ConnectStatsSnapshot,
+    /// Protocol encryption (MSE/PE) handshake counters.
+    pub mse: MseCountersSnapshot,
 }
 
-impl From<(&SessionStats, ConnectStatsSnapshot)> for SessionStatsSnapshot {
-    fn from((s, c): (&SessionStats, ConnectStatsSnapshot)) -> Self {
+impl From<(&SessionStats, ConnectStatsSnapshot, MseCountersSnapshot)> for SessionStatsSnapshot {
+    fn from((s, c, mse): (&SessionStats, ConnectStatsSnapshot, MseCountersSnapshot)) -> Self {
         Self {
             download_speed: s.down_speed_estimator.mbps().into(),
             upload_speed: s.up_speed_estimator.mbps().into(),
@@ -27,6 +30,7 @@ impl From<(&SessionStats, ConnectStatsSnapshot)> for SessionStatsSnapshot {
             peers: s.peers.snapshot(),
             uptime_seconds: s.startup_time.elapsed().as_secs(),
             connections: c,
+            mse,
         }
     }
 }
@@ -96,5 +100,14 @@ impl SessionStatsSnapshot {
         m!(gauge, rtbit_peers_queued, self.peers.queued);
         m!(gauge, rtbit_peers_seen, self.peers.seen);
         m!(gauge, rtbit_peers_steals, self.peers.steals);
+        m!(counter, rtbit_mse_out_ok, self.mse.mse_out_ok);
+        m!(counter, rtbit_mse_out_fallback, self.mse.mse_out_fallback);
+        m!(counter, rtbit_mse_in_ok, self.mse.mse_in_ok);
+        m!(
+            counter,
+            rtbit_mse_in_rejected_plain,
+            self.mse.mse_in_rejected_plain
+        );
+        m!(counter, rtbit_mse_fail, self.mse.mse_fail);
     }
 }
