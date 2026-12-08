@@ -8,6 +8,8 @@ import React, {
 import { ErrorWithLabel } from "../rtbit-web";
 import { ErrorComponent } from "./ErrorComponent";
 import { loopUntilSuccess } from "../helper/loopUntilSuccess";
+import { openLogStream } from "../helper/logStreamRequest";
+import { authedFetch } from "../http-api";
 import debounce from "lodash.debounce";
 import { LogLine } from "./LogLine";
 import { JSONLogLine } from "../api-types";
@@ -98,19 +100,13 @@ const streamLogs = (
   };
 
   const runOnce = async () => {
-    const response = await fetch(url, { signal });
+    const opened = await openLogStream(authedFetch, url, signal);
 
-    if (!response.ok) {
-      const text = await response.text();
-      setError({
-        text: "error fetching logs",
-        details: {
-          statusText: response.statusText,
-          text,
-        },
-      });
+    if (!opened.ok) {
+      setError(opened.error);
       throw null;
     }
+    const response = opened.response;
 
     if (!response.body) {
       setError({
