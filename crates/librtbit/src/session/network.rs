@@ -10,12 +10,17 @@ use librqbit_utp::BindDevice;
 use tokio::sync::Semaphore;
 use tracing::{Instrument, debug, debug_span, trace, warn};
 
+use tokio::io::AsyncReadExt;
+
 use crate::{
     listen::Accept,
+    mse_stream::{self, PLAINTEXT_HANDSHAKE_LEN, PLAINTEXT_HANDSHAKE_PREFIX, PrefixedRead},
     read_buf::ReadBuf,
+    session::EncryptionMode,
     stream_connect::ConnectionKind,
     torrent_state::TorrentStateLive,
     type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
+    vectored_traits::AsyncReadVectoredIntoCompat,
 };
 
 use super::Session;
@@ -47,11 +52,84 @@ impl Session {
         ips
     }
 
+    /// The protocol encryption (MSE/PE) mode. See [`EncryptionMode`].
+    pub fn encryption_mode(&self) -> EncryptionMode {
+        self.connector.mse().mode()
+    }
+
+    /// Change the protocol encryption mode. Applies to new connections only.
+    pub fn set_encryption_mode(&self, mode: EncryptionMode) {
+        self.connector.mse().set_mode(mode);
+    }
+
+    /// Peek the first 20 bytes of an incoming connection: a plaintext
+    /// BitTorrent handshake starts with `\x13BitTorrent protocol`, anything
+    /// else is taken as an MSE handshake. Applies the encryption mode and
+    /// returns a stream positioned at the start of the BitTorrent handshake.
+    /// Failures are ordinary connection errors, never bans.
+    async fn detect_incoming_encryption(
+        &self,
+        addr: SocketAddr,
+        mut reader: BoxAsyncReadVectored,
+        mut writer: BoxAsyncWrite,
+        rwtimeout: Duration,
+    ) -> anyhow::Result<(BoxAsyncReadVectored, BoxAsyncWrite)> {
+        let mse = self.connector.mse();
+        let mode = mse.mode();
+        let mut first = [0u8; 20];
+        tokio::time::timeout(rwtimeout, reader.read_exact(&mut first))
+            .await
+            .context("timeout reading first bytes")?
+            .context("error reading first bytes")?;
+
+        if &first == PLAINTEXT_HANDSHAKE_PREFIX {
+            if mode == EncryptionMode::Required {
+                mse.counters.mse_in_rejected_plain(1);
+                bail!("rejecting plaintext handshake from {addr}: encryption is required");
+            }
+            // Hand over the whole fixed-size plaintext handshake in one piece.
+            let mut handshake = [0u8; PLAINTEXT_HANDSHAKE_LEN];
+            handshake[..first.len()].copy_from_slice(&first);
+            tokio::time::timeout(rwtimeout, reader.read_exact(&mut handshake[first.len()..]))
+                .await
+                .context("timeout reading handshake")?
+                .context("error reading handshake")?;
+            let reader = PrefixedRead::new(handshake.to_vec(), reader).into_vectored_compat();
+            return Ok((Box::new(reader), writer));
+        }
+
+        let Some(allowed) = mode.methods() else {
+            bail!("closing MSE handshake from {addr}: encryption is disabled");
+        };
+        let resolver = |req2: &[u8; 20]| -> Option<[u8; 20]> {
+            self.db.read().info_hash_for_mse_req2(req2).map(|ih| ih.0)
+        };
+        let est = match tokio::time::timeout(
+            rwtimeout,
+            mse_stream::receive(&first, &mut reader, &mut writer, allowed, resolver),
+        )
+        .await
+        {
+            Ok(Ok(est)) => est,
+            Ok(Err(e)) => {
+                mse.counters.mse_fail(1);
+                return Err(e).context("MSE handshake failed");
+            }
+            Err(_) => {
+                mse.counters.mse_fail(1);
+                bail!("timeout in MSE handshake");
+            }
+        };
+        mse.counters.mse_in_ok(1);
+        trace!(?addr, method = ?est.method, "incoming MSE handshake done");
+        Ok(mse_stream::wrap(reader, writer, est))
+    }
+
     pub(super) async fn check_incoming_connection(
         self: Arc<Self>,
         addr: SocketAddr,
         kind: ConnectionKind,
-        mut reader: BoxAsyncReadVectored,
+        reader: BoxAsyncReadVectored,
         writer: BoxAsyncWrite,
     ) -> anyhow::Result<(Arc<TorrentStateLive>, CheckedIncomingConnection)> {
         let rwtimeout = self
@@ -82,6 +160,10 @@ impl Session {
             crate::log_ring::global().push_peer(incoming_ip, true, "banned peer (incoming)");
             bail!("Incoming ip {incoming_ip} is banned");
         }
+
+        let (mut reader, writer) = self
+            .detect_incoming_encryption(addr, reader, writer, rwtimeout)
+            .await?;
 
         let mut read_buf = ReadBuf::new();
         let h = read_buf

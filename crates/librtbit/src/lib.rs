@@ -64,6 +64,7 @@ pub mod limits;
 mod listen;
 pub mod log_ring;
 mod merge_streams;
+mod mse_stream;
 mod peer_connection;
 mod peer_info_reader;
 mod piece_tracker;
@@ -104,8 +105,8 @@ pub use librtbit_core::spawn_utils::spawn as librtbit_spawn;
 pub use listen::{ListenerMode, ListenerOptions};
 pub use peer_connection::PeerConnectionOptions;
 pub use session::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ListOnlyResponse, SUPPORTED_SCHEMES,
-    SavedNetworkStatus, Session, SessionOptions, SessionPersistenceConfig,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, EncryptionMode, ListOnlyResponse,
+    SUPPORTED_SCHEMES, SavedNetworkStatus, Session, SessionOptions, SessionPersistenceConfig,
 };
 pub use stream_connect::ConnectionOptions;
 pub use torrent_state::{
