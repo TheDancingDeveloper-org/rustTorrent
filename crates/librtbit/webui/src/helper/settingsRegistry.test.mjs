@@ -46,3 +46,10 @@ test("queue, seeding and add settings share the Behaviour tab", () => {
     assert.equal(SETTINGS.find((s) => s.id === id)?.tab, "behaviour", id);
   }
 });
+
+test("the encryption setting is live and no longer marked unsupported", () => {
+  const setting = SETTINGS.find((s) => s.id === "encryption-mode");
+  assert.ok(setting);
+  assert.notEqual(setting.restartRequired, true);
+  assert.doesNotMatch(setting.description ?? "", /no encryption-mode switch|not supported/i);
+});

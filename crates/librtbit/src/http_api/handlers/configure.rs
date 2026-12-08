@@ -374,7 +374,9 @@ pub async fn h_set_advanced(
 // --- Network settings (startup only) ---
 
 /// Peer and discovery settings as the running process actually has them.
-/// `encryption` is always null: this engine has no encryption-mode switch.
+/// `encryption` is the peer protocol encryption mode (`disabled`, `prefer` or
+/// `required`) the running session uses. A change applies to new connections
+/// only; existing connections keep the mode they were made with.
 /// `pex_enabled` is always true: peer exchange is part of the peer protocol and
 /// has no flag. `http_api_listen` is the address this request arrived on, for
 /// display only. `pending` holds values saved for the next start.
@@ -386,7 +388,7 @@ pub struct NetworkConfig {
     pub pex_enabled: bool,
     pub lsd_enabled: bool,
     pub upnp_port_forward: bool,
-    pub encryption: Option<String>,
+    pub encryption: crate::EncryptionMode,
     pub http_api_listen: String,
     pub pending: Option<crate::session_persistence::NetworkSettings>,
     /// What this start did with the saved values: `applied`, `ignored`
@@ -442,9 +444,10 @@ pub fn validate_network_update(
                 and keep authentication on for any non-loopback bind",
         );
     }
-    if update.encryption.is_some() {
-        return Err("this engine has no encryption-mode switch");
-    }
+    let encryption = match update.encryption.as_deref() {
+        None => None,
+        Some(raw) => Some(raw.parse::<crate::EncryptionMode>()?),
+    };
     if update.pex_enabled.is_some() {
         return Err("peer exchange is always on and cannot be turned off");
     }
@@ -472,6 +475,7 @@ pub fn validate_network_update(
         dht_enabled: update.dht_enabled,
         lsd_enabled: update.lsd_enabled,
         upnp_port_forward: update.upnp_port_forward,
+        encryption,
     };
     if settings.is_empty() && update.reset != Some(true) {
         return Err("no network setting was given");
@@ -496,7 +500,7 @@ pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoRes
         pex_enabled: true,
         lsd_enabled: session.lsd.is_some(),
         upnp_port_forward: session.upnp_port_forward(),
-        encryption: None,
+        encryption: session.encryption_mode(),
         http_api_listen,
         pending: session.pending_network(),
         pending_status: session.saved_network_status(),
@@ -516,6 +520,24 @@ pub async fn h_set_network(
         Err(message) => return ApiError::from((StatusCode::BAD_REQUEST, message)).into_response(),
     };
     let session = state.api.session();
+    // The encryption mode is the one setting that applies at once, to new
+    // connections. Everything else here is saved for the next start.
+    if let Some(mode) = settings.encryption {
+        session.set_encryption_mode(mode);
+    }
+    let restart_required = update.reset == Some(true)
+        || !crate::session_persistence::NetworkSettings {
+            encryption: None,
+            ..settings
+        }
+        .is_empty();
+    if !session.has_persistence() && settings.encryption.is_some() && !restart_required {
+        return Json(serde_json::json!({
+            "restart_required": false,
+            "message": "Encryption mode applied to new connections. Session persistence is off, so it is not saved for the next start.",
+        }))
+        .into_response();
+    }
     if !session.has_persistence() {
         return ApiError::from((
             StatusCode::CONFLICT,
@@ -540,11 +562,14 @@ pub async fn h_set_network(
     }
     let message = if session.pending_network().is_none() {
         "Saved network settings cleared. The next start uses the startup flags."
+    } else if restart_required {
+        "Network settings saved. Restart to apply them. An encryption mode change \
+         already applies to new connections."
     } else {
-        "Network settings saved. Restart to apply them."
+        "Encryption mode saved. It applies to new connections now and after a restart."
     };
     Json(serde_json::json!({
-        "restart_required": true,
+        "restart_required": restart_required,
         "message": message,
     }))
     .into_response()
@@ -771,12 +796,37 @@ mod tests {
     }
 
     #[test]
+    fn network_update_round_trips_every_encryption_mode() {
+        for mode in [
+            crate::EncryptionMode::Disabled,
+            crate::EncryptionMode::Prefer,
+            crate::EncryptionMode::Required,
+        ] {
+            let update = network_update(|update| update.encryption = Some(mode.to_string()));
+            let settings = validate_network_update(&update).expect("valid mode");
+            assert_eq!(settings.encryption, Some(mode));
+            // Case and surrounding whitespace do not matter.
+            let loud = network_update(|update| {
+                update.encryption = Some(format!(" {} ", mode).to_uppercase())
+            });
+            assert_eq!(
+                validate_network_update(&loud)
+                    .expect("valid mode")
+                    .encryption,
+                Some(mode)
+            );
+            // What the API reports is what the API accepts.
+            assert_eq!(mode.to_string().parse::<crate::EncryptionMode>(), Ok(mode));
+        }
+    }
+
+    #[test]
     fn network_update_refuses_unsupported_and_invalid_values() {
         let encryption = network_update(|update| update.encryption = Some("forced".to_string()));
         assert!(
             validate_network_update(&encryption)
                 .unwrap_err()
-                .contains("encryption-mode")
+                .contains("disabled, prefer, required")
         );
         let pex = network_update(|update| update.pex_enabled = Some(false));
         assert!(

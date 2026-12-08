@@ -29,8 +29,7 @@ export interface SettingDefinition {
 // restartRequired entries were checked against the engine: the listen port and
 // listen IP are bound when the session is created, DHT and LSD are created with
 // the session (--disable-dht, --disable-lsd), UPnP port forwarding is started
-// once (--disable-upnp-port-forward), peer exchange has no switch, encryption
-// mode is not implemented, the HTTP API listener is bound at startup, and the
+// once (--disable-upnp-port-forward), peer exchange has no switch, the HTTP API listener is bound at startup, and the
 // persistence location is read only in main() at startup. There is no runtime
 // setter for any of them. The peer port, bind IP, UPnP, DHT and LSD can be
 // saved from the UI (POST /session/network) and apply at the next start. The HTTP bind address is display-only: changing it
@@ -107,8 +106,8 @@ export const SETTINGS: readonly SettingDefinition[] = [
     id: "encryption-mode",
     tab: "connections",
     label: "Encryption mode",
-    restartRequired: true,
-    description: "Informational. This engine has no encryption-mode switch.",
+    description:
+      "Set here, with --encryption, or [network] encryption in the config file. Applies to new connections only.",
   },
 
   { id: "max-active-downloads", tab: "behaviour", label: "Max active downloads" },

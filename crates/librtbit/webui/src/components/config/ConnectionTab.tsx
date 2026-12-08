@@ -9,6 +9,12 @@ import {
   ConnectionStatsPerFamily,
   NetworkConfig,
 } from "../../api-types";
+import {
+  ENCRYPTION_HELP,
+  ENCRYPTION_MODES,
+  EncryptionModeName,
+  parseEncryption,
+} from "../../helper/networkSettings";
 
 const headerCell = "pb-1 px-2";
 const numericCell = "px-2 text-right text-text tabular-nums";
@@ -52,6 +58,63 @@ const ProtocolRows = ({
 );
 
 const yesNo = (value: boolean) => (value ? "On" : "Off");
+
+// The encryption mode applies to new connections at once and is saved for the
+// next start, so unlike the rest of this tab it needs no restart.
+const EncryptionSetting: React.FC<{
+  network: NetworkConfig;
+  onSaved: () => void;
+}> = ({ network, onSaved }) => {
+  const API = useContext(APIContext);
+  const running = parseEncryption(network.encryption);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (running === null) {
+    return (
+      <span className="text-text font-medium">Not reported by this engine</span>
+    );
+  }
+  const choose = (mode: EncryptionModeName) => {
+    setSaving(true);
+    setError(null);
+    API.setNetworkConfig({ encryption: mode })
+      .then(onSaved)
+      .catch((err: unknown) =>
+        setError(
+          err instanceof Error ? err.message : "The server refused this mode.",
+        ),
+      )
+      .finally(() => setSaving(false));
+  };
+  return (
+    <span className="flex flex-col gap-1">
+      <select
+        aria-label="Encryption mode"
+        className="bg-surface border border-divider rounded px-2 py-1 text-text w-40"
+        value={running}
+        disabled={saving}
+        onChange={(e) => {
+          const mode = parseEncryption(e.target.value);
+          if (mode !== null) choose(mode);
+        }}
+      >
+        {ENCRYPTION_MODES.map((mode) => (
+          <option key={mode} value={mode}>
+            {mode}
+          </option>
+        ))}
+      </select>
+      <span className="text-secondary text-xs">
+        {ENCRYPTION_HELP[running]} A change applies to new connections only;
+        existing connections keep their mode.
+        {network.can_save === false &&
+          " Session persistence is off, so it is not kept across a restart."}
+      </span>
+      {error && <span className="text-error text-xs">{error}</span>}
+    </span>
+  );
+};
 
 export const ConnectionTab: React.FC = () => {
   const stats = useStatsStore((state) => state.stats);
@@ -110,9 +173,11 @@ export const ConnectionTab: React.FC = () => {
         </div>
         <div className="flex items-center gap-2">
           <span className="w-52 text-secondary">Encryption</span>
-          <span className="text-text font-medium">
-            {network?.encryption ?? "Not supported by this engine"}
-          </span>
+          {network ? (
+            <EncryptionSetting network={network} onSaved={load} />
+          ) : (
+            <span className="text-text font-medium">unavailable</span>
+          )}
         </div>
       </div>
 
@@ -136,9 +201,8 @@ export const ConnectionTab: React.FC = () => {
         <RestartNotes tab="connections" />
       </div>
       <div className="mt-4 text-secondary text-xs">
-        Peer exchange is always on and encryption mode is not supported, so
-        those two are informational. The web UI bind address is not editable
-        here.
+        Peer exchange is always on, so it is informational. The web UI bind
+        address is not editable here.
       </div>
     </div>
   );

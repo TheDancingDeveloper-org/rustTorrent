@@ -192,7 +192,7 @@ pub(super) async fn h_app_preferences(
         // Peer exchange is part of the peer protocol and has no switch.
         pex: true,
         lsd: net.lsd_enabled.unwrap_or_else(|| session.lsd.is_some()),
-        encryption: 0,
+        encryption: session.encryption_mode().to_qbit(),
         queueing_enabled: session.queueing_enabled(),
         max_active_downloads: limit_to_qbit(session.max_active_downloads()),
         max_active_uploads: limit_to_qbit(session.max_active_seeds()),
@@ -261,7 +261,8 @@ fn share_limits_update(preferences: &SetPreferences, current: ShareLimits) -> Sh
     }
 }
 
-/// `app/setPreferences`. `announce_port`, the global share limits
+/// `app/setPreferences`. `encryption` (0 = prefer, 1 = require, 2 = disable,
+/// anything else is a 400; applied to new connections and saved), `announce_port`, the global share limits
 /// (`max_ratio*`, `max_seeding_time*`, `max_inactive_seeding_time*`), `dht` and
 /// `lsd` (saved for the next start; `pex` is always on), the queue settings
 /// (`queueing_enabled`, `max_active_downloads`, `max_active_uploads`) and the
@@ -285,6 +286,19 @@ pub(super) async fn h_app_set_preferences(
             StatusCode::BAD_REQUEST,
             "preferences `json` is not a valid object",
         );
+    };
+    // Validate before anything is applied, so a bad value changes nothing.
+    let encryption = match preferences.encryption.as_ref() {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => match value.as_i64().and_then(crate::EncryptionMode::from_qbit) {
+            Some(mode) => Some(mode),
+            None => {
+                return qbit_error(
+                    StatusCode::BAD_REQUEST,
+                    "encryption must be 0 (prefer), 1 (require) or 2 (disable)",
+                );
+            }
+        },
     };
     if let Some(announce_port) = preferences.announce_port {
         let Some(port) = NonZeroU16::new(announce_port) else {
@@ -319,6 +333,19 @@ pub(super) async fn h_app_set_preferences(
             });
             if let Err(error) = session.persist_session_settings().await {
                 warn!(%error, "qbit compat: error saving network settings");
+            }
+        }
+    }
+    if let Some(mode) = encryption {
+        // Applies to new connections at once and is saved for the next start.
+        session.set_encryption_mode(mode);
+        if session.has_persistence() {
+            session.set_pending_network(crate::session_persistence::NetworkSettings {
+                encryption: Some(mode),
+                ..Default::default()
+            });
+            if let Err(error) = session.persist_session_settings().await {
+                warn!(%error, "qbit compat: error saving encryption mode");
             }
         }
     }

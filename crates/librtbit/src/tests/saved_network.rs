@@ -144,3 +144,48 @@ async fn saved_values_apply_and_reset_clears_them() {
     assert_eq!(session.saved_network_status(), None);
     session.stop().await;
 }
+
+#[tokio::test]
+async fn saved_encryption_mode_survives_a_restart() {
+    use crate::EncryptionMode::{Disabled, Prefer, Required};
+    let dir = TempDir::new().unwrap();
+    let persist = dir.path().join("persist");
+
+    // Nothing saved: the startup default (prefer) runs.
+    let session = start(&dir, &persist, false).await;
+    assert_eq!(session.encryption_mode(), Prefer);
+    session.stop().await;
+
+    for mode in [Required, Disabled, Prefer] {
+        save(
+            &dir,
+            &persist,
+            NetworkSettings {
+                encryption: Some(mode),
+                ..Default::default()
+            },
+        )
+        .await;
+        let session = start(&dir, &persist, false).await;
+        assert_eq!(session.encryption_mode(), mode, "saved {mode}");
+        session.stop().await;
+    }
+
+    // `--ignore-saved-network` uses the startup flag instead, keeping the saved value.
+    save(
+        &dir,
+        &persist,
+        NetworkSettings {
+            encryption: Some(Required),
+            ..Default::default()
+        },
+    )
+    .await;
+    let session = start(&dir, &persist, true).await;
+    assert_eq!(session.encryption_mode(), Prefer);
+    assert_eq!(
+        session.pending_network().unwrap().encryption,
+        Some(Required)
+    );
+    session.stop().await;
+}

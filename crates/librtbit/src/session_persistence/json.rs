@@ -562,6 +562,7 @@ mod tests {
                 dht_enabled: Some(false),
                 lsd_enabled: None,
                 upnp_port_forward: Some(true),
+                encryption: Some(crate::EncryptionMode::Required),
             }),
             advanced: Some(super::super::AdvancedSettings {
                 connect_timeout_secs: Some(15),

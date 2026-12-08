@@ -250,6 +250,75 @@ async fn set_preferences_rejects_invalid_announce_port_and_malformed_form() {
     assert_eq!(session.announce_port(), Some(4241));
 }
 
+async fn set_prefs(state: &Arc<QbitState>, json: &str) -> StatusCode {
+    let body = format!("json={}", urlencoding::encode(json));
+    h_app_set_preferences(axum::extract::State(state.clone()), Bytes::from(body))
+        .await
+        .into_response()
+        .status()
+}
+
+async fn reported_encryption(state: &Arc<QbitState>) -> serde_json::Value {
+    serde_json::to_value(
+        h_app_preferences(axum::extract::State(state.clone()))
+            .await
+            .0,
+    )
+    .unwrap()["encryption"]
+        .clone()
+}
+
+#[tokio::test]
+async fn preferences_encryption_maps_prefer_require_disable_both_ways() {
+    use crate::EncryptionMode::{Disabled, Prefer, Required};
+    let (state, session, _output) = qbit_state().await;
+    // The default is prefer, which WebUI API v2 reports as 0.
+    assert_eq!(session.encryption_mode(), Prefer);
+    assert_eq!(reported_encryption(&state).await, 0);
+
+    for (wire, mode) in [(1, Required), (2, Disabled), (0, Prefer)] {
+        let status = set_prefs(&state, &format!(r#"{{"encryption":{wire}}}"#)).await;
+        assert_eq!(status, StatusCode::OK, "encryption={wire}");
+        assert_eq!(session.encryption_mode(), mode, "encryption={wire}");
+        assert_eq!(reported_encryption(&state).await, wire, "encryption={wire}");
+    }
+}
+
+#[tokio::test]
+async fn set_preferences_rejects_unknown_encryption_values_and_changes_nothing() {
+    use crate::EncryptionMode::Required;
+    let (state, session, _output) = qbit_state().await;
+    assert_eq!(
+        set_prefs(&state, r#"{"encryption":1}"#).await,
+        StatusCode::OK
+    );
+
+    for bad in ["3", "-1", "255", "1.5", r#""1""#, "true"] {
+        let json = format!(r#"{{"encryption":{bad},"announce_port":6000}}"#);
+        assert_eq!(
+            set_prefs(&state, &json).await,
+            StatusCode::BAD_REQUEST,
+            "encryption={bad}"
+        );
+    }
+    // Nothing from a refused request is applied, including its other fields.
+    assert_eq!(session.encryption_mode(), Required);
+    assert_eq!(reported_encryption(&state).await, 1);
+    assert_eq!(session.announce_port(), Some(4241));
+}
+
+#[tokio::test]
+async fn set_preferences_without_encryption_leaves_the_mode_alone() {
+    use crate::EncryptionMode::Disabled;
+    let (state, session, _output) = qbit_state().await;
+    assert_eq!(
+        set_prefs(&state, r#"{"encryption":2}"#).await,
+        StatusCode::OK
+    );
+    assert_eq!(set_prefs(&state, r#"{"dl_limit":0}"#).await, StatusCode::OK);
+    assert_eq!(session.encryption_mode(), Disabled);
+}
+
 #[tokio::test]
 async fn app_version_is_on_the_5x_line() {
     assert!(h_app_version().await.starts_with("v5."));

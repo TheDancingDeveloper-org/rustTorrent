@@ -82,11 +82,10 @@ export const NetworkSettingsForm: React.FC<{
     if (has("lsd")) settings.lsd_enabled = lsd;
     if (settings.reset) {
       // A reset forgets every saved field, so carry the other tab's ones over.
-      for (const key of ["upnp_port_forward", "dht_enabled", "lsd_enabled"] as const) {
-        if (settings[key] === undefined && pending[key] != null) {
-          settings[key] = pending[key];
-        }
-      }
+      settings.upnp_port_forward ??= pending.upnp_port_forward;
+      settings.dht_enabled ??= pending.dht_enabled;
+      settings.lsd_enabled ??= pending.lsd_enabled;
+      settings.encryption ??= pending.encryption;
     }
     send(settings, "Saved. Restart to apply.");
   };

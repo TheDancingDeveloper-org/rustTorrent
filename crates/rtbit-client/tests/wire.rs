@@ -531,6 +531,61 @@ async fn network_set_posts_only_given_fields_and_reset_posts_reset() {
     server.verify().await;
 }
 
+#[test]
+fn encryption_mode_round_trips_through_the_wire_names() {
+    use rtbit_client::EncryptionMode;
+    for mode in EncryptionMode::ALL {
+        assert_eq!(EncryptionMode::parse(mode.as_str()), Some(mode));
+        assert_eq!(
+            serde_json::to_string(&mode).unwrap(),
+            format!("\"{}\"", mode.as_str())
+        );
+        let net: rtbit_client::NetworkConfig = serde_json::from_str(&format!(
+            r#"{{"listen_ip":null,"listen_port":null,"dht_enabled":false,"pex_enabled":true,"lsd_enabled":false,"upnp_port_forward":false,"encryption":"{}"}}"#,
+            mode.as_str()
+        ))
+        .unwrap();
+        assert_eq!(
+            net.encryption.as_deref().and_then(EncryptionMode::parse),
+            Some(mode)
+        );
+    }
+    assert_eq!(EncryptionMode::parse("forced"), None);
+    assert_eq!(EncryptionMode::default(), EncryptionMode::Prefer);
+}
+
+#[tokio::test]
+async fn network_set_posts_the_encryption_mode() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("login.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/session/network"))
+        .and(body_json(serde_json::json!({"encryption": "required"})))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"restart_required":false,"message":"saved"}"#,
+            "application/json",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut client = Client::new(server.uri()).unwrap();
+    client.login("ada", "secret").await.unwrap();
+    client
+        .set_network(&rtbit_client::NetworkSettings {
+            encryption: Some(rtbit_client::EncryptionMode::Required.as_str().to_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    server.verify().await;
+}
+
 #[tokio::test]
 async fn network_save_without_persistence_is_a_daemon_error() {
     let server = MockServer::start().await;
