@@ -320,6 +320,7 @@ pub(crate) struct StreamConnector {
     utp_socket: Option<Arc<librqbit_utp::UtpSocketUdp>>,
     stats: ConnectStatsAtomic,
     ipv4_only: bool,
+    mse: crate::mse_stream::MseContext,
 }
 
 impl std::fmt::Debug for StreamConnector {
@@ -356,6 +357,7 @@ impl StreamConnector {
             bind_device: config.bind_device,
             stats: Default::default(),
             ipv4_only: config.ipv4_only,
+            mse: Default::default(),
         })
     }
 
@@ -403,6 +405,11 @@ impl StreamConnector {
 
     pub fn stats(&self) -> &ConnectStatsAtomic {
         &self.stats
+    }
+
+    /// Protocol encryption (MSE/PE) policy, fallback memory and counters.
+    pub(crate) fn mse(&self) -> &crate::mse_stream::MseContext {
+        &self.mse
     }
 
     pub(crate) fn set_proxy(&self, proxy: Option<ProxyConfig>) {
@@ -580,6 +587,7 @@ mod proxy_config_tests {
             utp_socket: None,
             stats: Default::default(),
             ipv4_only: false,
+            mse: Default::default(),
         };
         let shown = format!("{connector:?}");
         assert!(!shown.contains(password), "{shown}");

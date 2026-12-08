@@ -57,12 +57,19 @@ pub struct SessionDatabase {
     pub(crate) torrents: HashMap<TorrentId, ManagedTorrentHandle>,
     /// Reverse index for O(1) lookup by info_hash (used in incoming peer handshakes).
     pub(crate) info_hash_to_id: HashMap<Id20, TorrentId>,
+    /// MSE/PE: `HASH('req2', info_hash)` → info hash, so an incoming
+    /// encrypted handshake finds its torrent in O(1).
+    pub(crate) mse_req2_to_info_hash: HashMap<[u8; 20], Id20>,
 }
 
 impl SessionDatabase {
     pub(crate) fn add_torrent(&mut self, torrent: ManagedTorrentHandle, id: TorrentId) {
         let info_hash = torrent.info_hash();
         self.info_hash_to_id.insert(info_hash, id);
+        self.mse_req2_to_info_hash.insert(
+            peer_binary_protocol::mse::req2_hash(&info_hash.0),
+            info_hash,
+        );
         self.torrents.insert(id, torrent);
     }
 
@@ -70,6 +77,8 @@ impl SessionDatabase {
         let removed = self.torrents.remove(id);
         if let Some(ref handle) = removed {
             self.info_hash_to_id.remove(&handle.info_hash());
+            self.mse_req2_to_info_hash
+                .remove(&peer_binary_protocol::mse::req2_hash(&handle.info_hash().0));
         }
         removed
     }
@@ -82,6 +91,11 @@ impl SessionDatabase {
         let id = self.info_hash_to_id.get(&info_hash)?;
         let handle = self.torrents.get(id)?;
         Some((*id, handle))
+    }
+
+    /// The info hash whose `HASH('req2', info_hash)` is `req2` (MSE SKEY).
+    pub(crate) fn info_hash_for_mse_req2(&self, req2: &[u8; 20]) -> Option<Id20> {
+        self.mse_req2_to_info_hash.get(req2).copied()
     }
 }
 
@@ -381,6 +395,24 @@ pub struct SessionOptions {
     /// A folder to move completed torrents to. If set, when a torrent finishes
     /// downloading, its files will be moved from the output folder to this folder.
     pub completed_folder: Option<PathBuf>,
+
+    /// Peer protocol encryption (MSE/PE). Defaults to [`EncryptionMode::Prefer`].
+    pub encryption: EncryptionMode,
+}
+
+/// Peer protocol encryption (MSE/PE) policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EncryptionMode {
+    /// Plaintext only. Incoming MSE handshakes are closed.
+    Disabled,
+    /// Try MSE first on outgoing connections and fall back to plaintext once
+    /// (remembering the peer for an hour). Accept both incoming.
+    #[default]
+    Prefer,
+    /// MSE with an RC4 payload only, in both directions. Never sends
+    /// plaintext, and rejects plaintext incoming handshakes.
+    Required,
 }
 
 pub(crate) fn torrent_file_from_info_bytes(

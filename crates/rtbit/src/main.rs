@@ -1040,6 +1040,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         runtime_worker_threads: Some(opts.max_blocking_threads as usize),
         ipv4_only: opts.ipv4_only,
         completed_folder: None,
+        encryption: Default::default(),
     };
 
     // Refuses to start if credentials.json exists but is corrupt, rather than running unauthenticated.
