@@ -511,7 +511,9 @@ export interface AdvancedConfig {
   keep_alive_secs: number | null;
 }
 
-/** Startup-only peer and discovery settings. `encryption` is null: unsupported. */
+/** Peer protocol encryption (MSE/PE) mode. A change applies to new connections only. */
+export type EncryptionMode = "disabled" | "prefer" | "required";
+
 
 export interface ProxyConfig {
   proxy_url: string | null;
@@ -528,7 +530,8 @@ export interface NetworkConfig {
   pex_enabled: boolean;
   lsd_enabled: boolean;
   upnp_port_forward: boolean;
-  encryption: string | null;
+  // The running mode. Null from an older daemon that has no switch.
+  encryption: EncryptionMode | null;
   http_api_listen: string;
   // Values saved for the next start. Null when nothing is saved.
   pending?: NetworkSettings | null;
@@ -545,6 +548,8 @@ export interface NetworkSettings {
   dht_enabled?: boolean | null;
   lsd_enabled?: boolean | null;
   upnp_port_forward?: boolean | null;
+  // Applies to new connections at once, and is saved for the next start.
+  encryption?: EncryptionMode | null;
   // Forget every saved value first, so the next start uses the startup flags.
   reset?: boolean;
 }

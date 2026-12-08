@@ -364,7 +364,8 @@ impl Client {
         self.authed_post_json_as("session/advanced", body).await
     }
 
-    /// `POST /session/network`. Saved for the next start; nothing changes live.
+    /// `POST /session/network`. Saved for the next start; only `encryption` also
+    /// applies live (to new connections).
     /// The daemon answers 409 when session persistence is off.
     pub async fn set_network(&mut self, body: &crate::types::NetworkSettings) -> Result<(), Error> {
         self.authed_post_json("session/network", body).await

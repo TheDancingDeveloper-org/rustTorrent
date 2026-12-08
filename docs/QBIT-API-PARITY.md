@@ -53,6 +53,13 @@ of H4, and tag persistence):
   applies `max_ratio*`, `max_seeding_time*`, `max_inactive_seeding_time*`
   (global limits, used by torrents without their own) and `dht`/`lsd` (saved
   for the next start; `pex` is always on).
+- **Encryption (MSE/PE)**: `app/preferences` reports `encryption` and
+  `app/setPreferences` accepts it with WebUI API v2 values: 0 = prefer,
+  1 = require, 2 = disable. Any other value returns 400 and applies nothing
+  from that request. A change applies to new connections at once and is saved
+  for the next start. The native API takes `disabled`, `prefer` or `required`
+  in `POST /session/network`, and the CLI has `--encryption` /
+  `RTBIT_ENCRYPTION` / `[network] encryption`.
 - **`app/setPreferences`**: unknown and unsupported fields are ignored, and
   `announce_port` is optional. Read-modify-write clients that post the whole
   preferences object now succeed. A present but invalid `announce_port` still

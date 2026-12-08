@@ -415,6 +415,56 @@ pub enum EncryptionMode {
     Required,
 }
 
+impl EncryptionMode {
+    /// The wire name used by the config file, the native API and the CLI.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EncryptionMode::Disabled => "disabled",
+            EncryptionMode::Prefer => "prefer",
+            EncryptionMode::Required => "required",
+        }
+    }
+
+    /// The value the WebUI API v2 compat layer uses: 0 = prefer, 1 = require,
+    /// 2 = disable.
+    pub fn to_qbit(self) -> u32 {
+        match self {
+            EncryptionMode::Prefer => 0,
+            EncryptionMode::Required => 1,
+            EncryptionMode::Disabled => 2,
+        }
+    }
+
+    /// Inverse of [`Self::to_qbit`]. Any other value is `None`.
+    pub fn from_qbit(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(EncryptionMode::Prefer),
+            1 => Some(EncryptionMode::Required),
+            2 => Some(EncryptionMode::Disabled),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for EncryptionMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for EncryptionMode {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "disabled" => Ok(EncryptionMode::Disabled),
+            "prefer" => Ok(EncryptionMode::Prefer),
+            "required" => Ok(EncryptionMode::Required),
+            _ => Err("encryption must be one of: disabled, prefer, required"),
+        }
+    }
+}
+
 pub(crate) fn torrent_file_from_info_bytes(
     info_bytes: &[u8],
     trackers: &[url::Url],
