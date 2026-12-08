@@ -114,6 +114,9 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
                         }),
                         root_span: Some(error_span!(parent: None, "server", id = i)),
                         disable_local_service_discovery: true,
+                        // Pinned until WI-5291 (flaky teardown with MSE Prefer).
+                        // MSE end to end is covered by tests/mse_matrix.rs.
+                        encryption: crate::EncryptionMode::Disabled,
                         ..Default::default()
                     },
                 )
@@ -230,6 +233,8 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
                 }),
                 fastresume: true,
                 disable_local_service_discovery: true,
+                // Pinned until WI-5291, as for the servers above.
+                encryption: crate::EncryptionMode::Disabled,
                 root_span: Some(error_span!("client")),
                 ..Default::default()
             },
