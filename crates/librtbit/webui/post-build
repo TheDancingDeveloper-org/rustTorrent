@@ -2,29 +2,47 @@
 
 import fs from 'fs';
 import path from 'path';
+import { checkDist } from './check-dist.mjs';
 
 // Change directory to 'dist'
 process.chdir('dist');
 
-// Read and parse the manifest file
 const manifestPath = path.join('.vite', 'manifest.json');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
 
-// Read the 'index.html' file
-let indexHtml = fs.readFileSync('index.html', 'utf-8');
-
-// List of files to process
+// Entry files get stable, unhashed names (the server serves them no-cache).
 const files = [
     { dst: 'assets/logo.svg', src: manifest['assets/logo.svg'].file },
     { dst: 'assets/index.css', src: manifest['index.html'].css[0] },
     { dst: 'assets/index.js', src: manifest['index.html'].file }
 ];
 
-// Replace and rename files
-files.forEach(({ dst, src }) => {
-    indexHtml = indexHtml.replace(`/${src}`, dst);
-    fs.renameSync(src, dst);
-});
+function walk(dir) {
+    return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const p = path.join(dir, e.name);
+        return e.isDirectory() ? walk(p) : [p];
+    });
+}
 
-// Write the updated 'index.html'
-fs.writeFileSync('index.html', indexHtml, 'utf-8');
+for (const { dst, src } of files) {
+    fs.renameSync(src, dst);
+}
+
+// Lazy chunks import the entry chunk by its hashed name, so rewrite every
+// reference in every text file, not just index.html.
+const textExts = new Set(['.js', '.css', '.html', '.json']);
+for (const file of walk('.')) {
+    if (!textExts.has(path.extname(file))) continue;
+    let text = fs.readFileSync(file, 'utf-8');
+    const original = text;
+    for (const { dst, src } of files) {
+        text = text.split(path.basename(src)).join(path.basename(dst));
+    }
+    if (text !== original) fs.writeFileSync(file, text, 'utf-8');
+}
+
+const missing = checkDist(path.resolve('.'));
+if (missing.length) {
+    console.error('post-build: dist references missing assets:\n' + missing.join('\n'));
+    process.exit(1);
+}
