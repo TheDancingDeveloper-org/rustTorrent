@@ -4,6 +4,11 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+    ignore:
+      # bincode 3.0.0 is a tombstone release (lib.rs is only compile_error!);
+      # stay on 2.x. See WI-5282.
+      - dependency-name: "bincode"
+        update-types: ["version-update:semver-major"]
     groups:
       cargo:
         patterns: ["*"]
