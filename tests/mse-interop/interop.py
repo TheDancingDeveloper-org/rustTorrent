@@ -197,6 +197,23 @@ class Rtbit:
             return json.loads(r.read())
 
 
+def diagnose(rt, tid):
+    """Print what both sides think happened; called only when a cell has problems."""
+    def show(what, fn):
+        try:
+            out = fn()
+            text = out if isinstance(out, str) else json.dumps(out)
+            print(f"   diag {what}: {text[:3000]}", file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 - diagnostics must never mask the failure
+            print(f"   diag {what}: unavailable ({e})", file=sys.stderr)
+
+    show("rtbit peer_stats", lambda: rt.call("GET", f"/torrents/{tid}/peer_stats?state=all"))
+    show("rtbit stats", lambda: rt.call("GET", f"/torrents/{tid}/stats/v1"))
+    show("qbit torrent", lambda: json.loads(qbit("GET", "/api/v2/torrents/info")))
+    show("qbit peers", lambda: json.loads(qbit("GET", "/api/v2/log/peers")))
+    show("qbit log", lambda: json.loads(qbit("GET", "/api/v2/log/main")))
+
+
 def check_counter(name, expr, value):
     ok = value >= int(expr[2:]) if expr.startswith(">=") else value == int(expr)
     return ok, f"mse_{name}={value} (want {expr})"
@@ -256,6 +273,9 @@ def cell(rt_mode, qb_mode):
     for name in ("in_ok", "in_rejected_plain"):  # qBittorrent never connects to rtbit here
         if snap[f"mse_{name}"] != 0:
             problems.append(f"mse_{name}={snap[f'mse_{name}']} (want 0)")
+
+    if problems:
+        diagnose(rt, tid)
 
     result = dict(cell=label, rtbit=rt_mode, qbit=qb_mode, expect=exp, mse=snap, problems=problems)
     with open(os.path.join(WORK, f"cell-{rt_mode}-{qb_mode}.json"), "w") as f:

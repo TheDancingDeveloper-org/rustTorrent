@@ -100,6 +100,7 @@ for cell in "${cells[@]}"; do
   docker run --detach --name "$rtbit" --network "$net" \
     -e PUID="$uid" -e PGID="$gid" \
     -e RTBIT_ENCRYPTION="$rt" \
+    -e RUST_LOG="info,librtbit=debug" \
     -e RTBIT_HTTP_API_LISTEN_ADDR=0.0.0.0:3030 \
     -e RTBIT_HTTP_BASIC_AUTH_USERPASS=mse:interop-password \
     -e RTBIT_LISTEN_PORT=4240 \
@@ -126,7 +127,11 @@ for cell in "${cells[@]}"; do
     driver_mounts=(-v "$pcap:/pcap:ro")
     driver check-pcap "/work/cell-$rt-$qb.json" /pcap/cell.pcap || status=1
   else
-    docker logs --tail 30 "$rtbit" 2>&1 | sed 's/^/   rtbit: /' >&2 || true
+    # Peer-level debug lines (why connections ended), not the start-up banner.
+    docker logs "$rtbit" 2>&1 | grep -v -e 'rss' -e 'ls.io' -e '^ *$' | tail -60 | sed 's/^/   rtbit: /' >&2 || true
+    # Wire summary: SYN/FIN/RST and the first packets, so a drop after the handshake is visible.
+    docker run --rm -v "$pcap:/pcap:ro" --entrypoint tcpdump "$CAPTURE_IMAGE" -nn -r /pcap/cell.pcap 2>&1 | head -60 | sed 's/^/   pcap: /' >&2 || true
+    docker logs --tail 20 "$qbit" 2>&1 | sed 's/^/   qbit: /' >&2 || true
   fi
   docker rm --force "$dump" "$rtbit" >/dev/null
   [ "$status" -eq 0 ] || failed+=("$cell")
