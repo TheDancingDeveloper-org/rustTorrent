@@ -125,7 +125,7 @@ mime_guess = { version = "2", default-features = false }
 tokio-socks = "0.5"
 async-trait = "0.1"
 async-backtrace = { version = "0.2", optional = true }
-notify = { version = "8", optional = true }
+notify = { version = "9", optional = true }
 walkdir = "2"
 arc-swap = "1.9"
 intervaltree = "0.2"
