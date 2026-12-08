@@ -330,19 +330,11 @@ struct QbitFileInfo {
 }
 
 fn qbit_save_path(handle: &crate::torrent_state::ManagedTorrentHandle) -> String {
-    let shared = handle.shared();
-    // After a relocation the override diverges from the add-time output_folder;
-    // report the current root. Otherwise keep the qbit-savepath (output_folder_root)
-    // behaviour used for multi-file name prefixing.
-    let current_root = shared.output_folder_override.read();
-    if *current_root != shared.options.output_folder {
-        return current_root.to_string_lossy().into_owned();
-    }
-    shared
-        .options
-        .output_folder_root
-        .as_ref()
-        .unwrap_or(&shared.options.output_folder)
+    // The root above the torrent's own subfolder, following a completed-folder
+    // move or relocation; otherwise the current output folder.
+    handle
+        .output_folder_root()
+        .unwrap_or_else(|| handle.output_folder())
         .to_string_lossy()
         .into_owned()
 }
