@@ -526,7 +526,10 @@ struct ServerStartOptions {
     watch_folder: Option<String>,
 
     /// Move completed torrents to this folder. When a torrent finishes downloading,
-    /// its files will be moved from the output folder to this folder.
+    /// its files will be moved from the output folder to this folder, keeping the
+    /// torrent's subfolder. Only torrents whose data is inside the download folder
+    /// are moved: torrents created or shared from an existing path, or added onto
+    /// data elsewhere, keep seeding in place.
     #[arg(long = "completed-folder", env = "RTBIT_COMPLETED_FOLDER")]
     completed_folder: Option<String>,
 }

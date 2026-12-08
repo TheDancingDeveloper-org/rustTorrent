@@ -148,6 +148,14 @@ pub struct AddTorrentOptions {
     /// semantics and is mutually exclusive with `output_folder` and
     /// `sub_folder`.
     pub output_folder_root: Option<String>,
+    /// With `output_folder`: when it ends with a multi-file torrent's own
+    /// folder name (the Web UI add dialog sends `<downloads>/<name>`), record
+    /// the parent as the save-path root, so the WebUI API v2 reports
+    /// save_path as the parent and content_path as the torrent's folder.
+    /// The WebUI API v2 `NoSubfolder` add leaves this off: there the folder
+    /// is the save path itself.
+    #[serde(default)]
+    pub output_folder_root_from_name: bool,
     /// Sub-folder within session's default output folder. Will error if "output_folder" if also set.
     /// By default, multi-torrent files are downloaded to a sub-folder.
     pub sub_folder: Option<String>,

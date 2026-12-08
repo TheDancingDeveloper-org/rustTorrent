@@ -37,7 +37,13 @@ export interface SettingDefinition {
 // applies it live, so it is not marked.
 export const SETTINGS: readonly SettingDefinition[] = [
   { id: "download-folder", tab: "folders", label: "Default download folder" },
-  { id: "completed-folder", tab: "folders", label: "Completed folder" },
+  {
+    id: "completed-folder",
+    tab: "folders",
+    label: "Completed folder",
+    description:
+      "Finished downloads move here, keeping their subfolder. Only torrents whose data is in the download folder move; created or shared torrents, and torrents added onto data elsewhere, keep seeding in place.",
+  },
   {
     id: "data-directory",
     tab: "folders",

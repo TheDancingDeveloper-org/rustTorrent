@@ -1374,7 +1374,8 @@ impl Session {
 
         let default_output_folder =
             expand_folder_template(&self.output_folder.read().clone(), opts.category.as_deref());
-        let output_folder_root = opts
+        let root_from_name = opts.output_folder_root_from_name && opts.output_folder.is_some();
+        let mut output_folder_root = opts
             .output_folder_root
             .as_ref()
             .map(|root| expand_folder_template(&PathBuf::from(root), opts.category.as_deref()));
@@ -1402,6 +1403,16 @@ impl Session {
                 bail!("output_folder, output_folder_root, and sub_folder are mutually exclusive")
             }
         };
+        if root_from_name
+            && let Some(name) =
+                self.get_default_subfolder_for_torrent(&metadata.info, name.as_deref())?
+            && output_folder.ends_with(&name)
+        {
+            output_folder_root = output_folder
+                .ancestors()
+                .nth(name.components().count())
+                .map(Path::to_path_buf);
+        }
 
         if opts.list_only {
             return Ok(AddTorrentResponse::ListOnly(ListOnlyResponse {
@@ -2208,6 +2219,19 @@ impl Session {
         let session_output =
             expand_folder_template(&self.output_folder.read().clone(), category.as_deref());
 
+        // Only data that was downloaded into the download folder is moved. A
+        // torrent created or shared from an existing path, or added onto data
+        // elsewhere, seeds in place: moving it would take the user's files away
+        // (and, with no subfolder to keep, flatten them into the target root).
+        if !current_output.starts_with(&session_output) {
+            debug!(
+                id,
+                ?current_output,
+                "torrent data is outside the download folder, not moving it"
+            );
+            return Ok(());
+        }
+
         // A restart restores the persisted post-move location, so skip torrents
         // already under the target, unless the download folder is nested in it.
         let in_download_folder = current_output.starts_with(&session_output)
@@ -2230,9 +2254,10 @@ impl Session {
         // the session's default output_folder, it means there's a subfolder (e.g. for
         // multi-file torrents). We want to replicate the relative structure under the
         // completed folder.
+        // Checked above: `current_output` is under `session_output`.
         let relative_path = current_output
             .strip_prefix(&session_output)
-            .unwrap_or(Path::new(""));
+            .context("torrent data is outside the download folder")?;
 
         let dest_base = if relative_path == Path::new("") {
             target_folder.clone()
