@@ -103,6 +103,7 @@ impl TorrentAddQueryParams {
             only_files_regex: self.only_files_regex,
             only_files: self.only_files.map(|o| o.0),
             output_folder: self.output_folder,
+            output_folder_root_from_name: true,
             sub_folder: self.sub_folder,
             list_only: self.list_only.unwrap_or(false),
             initial_peers: self.initial_peers.map(|i| i.0),

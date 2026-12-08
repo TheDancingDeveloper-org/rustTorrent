@@ -2016,6 +2016,17 @@ mod completed_move {
         data: &Path,
         files: &[&str],
     ) -> crate::torrent_state::ManagedTorrentHandle {
+        add_finished_opts(session, data, files, false).await
+    }
+
+    /// As `add_finished`; `root_from_name` is what a native-API (Web UI)
+    /// add sets.
+    async fn add_finished_opts(
+        session: &Arc<Session>,
+        data: &Path,
+        files: &[&str],
+        root_from_name: bool,
+    ) -> crate::torrent_state::ManagedTorrentHandle {
         for f in files {
             let p = data.join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -2041,6 +2052,7 @@ mod completed_move {
                     paused: true,
                     overwrite: true,
                     output_folder: Some(data.to_string_lossy().into_owned()),
+                    output_folder_root_from_name: root_from_name,
                     ..Default::default()
                 }),
             )
@@ -2058,7 +2070,8 @@ mod completed_move {
 
     async fn check_move_updates_reported_paths(files: &[&str]) {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
+        // The payload sits in the download folder: only such data is moved.
+        let data = dir.path().join("out");
         let completed = dir.path().join("completed");
         let session =
             session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
@@ -2109,7 +2122,8 @@ mod completed_move {
     #[tokio::test]
     async fn failed_completed_move_keeps_old_location() {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
+        // The payload sits in the download folder: only such data is moved.
+        let data = dir.path().join("out");
         let session =
             session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
         let handle = add_finished(&session, &data, &["single.bin"]).await;
@@ -2131,7 +2145,8 @@ mod completed_move {
     #[tokio::test]
     async fn completion_watcher_moves_and_reports_new_location() {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
+        // The payload sits in the download folder: only such data is moved.
+        let data = dir.path().join("out");
         let completed = dir.path().join("completed");
         let session = session_with_persistence(
             &dir.path().join("out"),
@@ -2175,7 +2190,8 @@ mod completed_move {
     #[tokio::test]
     async fn cross_device_fallback_reanchors_live_torrent_storage() {
         let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
+        // The payload sits in the download folder: only such data is moved.
+        let data = dir.path().join("out");
         let completed = dir.path().join("completed");
         let session =
             session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
@@ -2231,6 +2247,117 @@ mod completed_move {
             );
         }
         session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn created_torrent_outside_download_folder_is_not_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let completed = dir.path().join("completed");
+        let shared = dir.path().join("seed").join("sample-two");
+        for f in ["a.mkv", "b.nfo"] {
+            std::fs::create_dir_all(&shared).unwrap();
+            std::fs::write(shared.join(f), vec![0x37; 20 * 1024]).unwrap();
+        }
+        let session =
+            session_with_persistence(&out, &dir.path().join("db"), Some(completed.clone())).await;
+        let (_, handle) = session
+            .create_and_serve_torrent(
+                &shared,
+                CreateTorrentOptions {
+                    piece_length: Some(16_384),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        let before = handle.output_folder();
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(handle.output_folder(), before, "seeds in place");
+        for f in ["a.mkv", "b.nfo"] {
+            assert!(
+                shared.join(f).exists(),
+                "{f} must stay in the shared folder"
+            );
+            assert!(
+                !completed.join(f).exists(),
+                "{f} must not be flattened into the completed root"
+            );
+        }
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn torrent_added_onto_data_outside_download_folder_is_not_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("library");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        let handle = add_finished(&session, &elsewhere, &["a.bin", "sub/b.bin"]).await;
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(handle.output_folder(), elsewhere);
+        assert!(elsewhere.join("a.bin").exists());
+        assert!(elsewhere.join("sub/b.bin").exists());
+        assert!(!completed.join("a.bin").exists());
+        session.stop().await;
+    }
+
+    /// A Web UI add: no `output_folder_root`, the output folder is
+    /// `<downloads>/<name>`.
+    #[tokio::test]
+    async fn web_ui_add_reports_single_level_content_path_after_move_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let completed = dir.path().join("complete");
+        let session = session_with_persistence(&out, &dir.path().join("db"), None).await;
+        let album = out.join("Album");
+        let handle = add_finished_opts(&session, &album, &["01.flac", "sub/02.flac"], true).await;
+        assert_eq!(name_of(&handle), "Album");
+        assert_eq!(qbit_save_path(&handle), out.to_string_lossy());
+        assert_eq!(qbit_content_path(&handle, "Album"), album.to_string_lossy());
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        let moved = completed.join("Album");
+        assert_eq!(handle.output_folder(), moved);
+        assert!(moved.join("01.flac").exists());
+        assert!(moved.join("sub/02.flac").exists());
+        assert_eq!(qbit_save_path(&handle), completed.to_string_lossy());
+        assert_eq!(
+            qbit_content_path(&handle, "Album"),
+            moved.to_string_lossy(),
+            "content_path must be complete/Album, not complete/Album/Album"
+        );
+
+        session.stop().await;
+        drop(handle);
+        drop(session);
+        let restarted = session_with_persistence(&out, &dir.path().join("db"), None).await;
+        let restored = restarted.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
+        assert_eq!(restored.len(), 1);
+        restored[0].wait_until_initialized().await.unwrap();
+        assert_eq!(restored[0].output_folder(), moved);
+        assert_eq!(qbit_save_path(&restored[0]), completed.to_string_lossy());
+        assert_eq!(
+            qbit_content_path(&restored[0], "Album"),
+            moved.to_string_lossy()
+        );
+        restarted.stop().await;
     }
 
     /// A finished multi-file torrent added with `output_folder_root = root`, so
