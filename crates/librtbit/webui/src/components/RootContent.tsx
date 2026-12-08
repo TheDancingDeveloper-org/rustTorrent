@@ -7,6 +7,7 @@ import { useUIStore } from "../stores/uiStore";
 import { useIsLargeScreen } from "../hooks/useIsLargeScreen";
 import { CompactLayout } from "./compact/CompactLayout";
 import { Spinner } from "./Spinner";
+import { LazyRouteBoundary } from "./LazyRouteBoundary";
 
 // Feature pages are loaded on first visit so they stay out of the main chunk.
 const IndexarrBrowse = lazy(() =>
@@ -43,9 +44,11 @@ export const RootContent = () => {
         />
         <ErrorComponent error={otherError} />
         <div className="flex-1 min-h-0">
-          <Suspense fallback={<Spinner />}>
-            <IndexarrBrowse />
-          </Suspense>
+          <LazyRouteBoundary>
+            <Suspense fallback={<Spinner />}>
+              <IndexarrBrowse />
+            </Suspense>
+          </LazyRouteBoundary>
         </div>
       </div>
     );
@@ -60,9 +63,11 @@ export const RootContent = () => {
         />
         <ErrorComponent error={otherError} />
         <div className="flex-1 min-h-0">
-          <Suspense fallback={<Spinner />}>
-            <StatisticsPage />
-          </Suspense>
+          <LazyRouteBoundary>
+            <Suspense fallback={<Spinner />}>
+              <StatisticsPage />
+            </Suspense>
+          </LazyRouteBoundary>
         </div>
       </div>
     );
@@ -77,9 +82,11 @@ export const RootContent = () => {
         />
         <ErrorComponent error={otherError} />
         <div className="flex-1 min-h-0">
-          <Suspense fallback={<Spinner />}>
-            <RSSPage />
-          </Suspense>
+          <LazyRouteBoundary>
+            <Suspense fallback={<Spinner />}>
+              <RSSPage />
+            </Suspense>
+          </LazyRouteBoundary>
         </div>
       </div>
     );
