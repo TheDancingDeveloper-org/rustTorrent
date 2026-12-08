@@ -20,6 +20,19 @@ pub enum TrackerRequestEvent {
     Completed,
 }
 
+/// Peer-protocol encryption advertised to HTTP trackers (`supportcrypto` /
+/// `requirecrypto`). UDP trackers have no such field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackerCrypto {
+    /// Send neither parameter (encryption disabled).
+    #[default]
+    None,
+    /// `supportcrypto=1`
+    Support,
+    /// `requirecrypto=1`
+    Require,
+}
+
 pub struct TrackerRequest<'a> {
     pub info_hash: &'a Id20,
     pub peer_id: &'a Id20,
@@ -35,6 +48,7 @@ pub struct TrackerRequest<'a> {
     pub numwant: Option<usize>,
     pub key: Option<u32>,
     pub trackerid: Option<&'a str>,
+    pub crypto: TrackerCrypto,
 }
 
 #[derive(Deserialize, Debug)]
@@ -201,6 +215,11 @@ impl TrackerRequest<'_> {
         if let Some(trackerid) = &self.trackerid {
             write!(s, "&trackerid={trackerid}").unwrap();
         }
+        match self.crypto {
+            TrackerCrypto::None => {}
+            TrackerCrypto::Support => s.push_str("&supportcrypto=1"),
+            TrackerCrypto::Require => s.push_str("&requirecrypto=1"),
+        }
         s
     }
 }
@@ -228,8 +247,41 @@ mod tests {
             numwant: None,
             key: None,
             trackerid: None,
+            crypto: TrackerCrypto::None,
         };
         dbg!(request.as_querystring());
+    }
+
+    #[test]
+    fn querystring_crypto_params_per_mode() {
+        let id = Id20::new([7u8; 20]);
+        let qs = |crypto| {
+            TrackerRequest {
+                info_hash: &id,
+                peer_id: &id,
+                port: 6881,
+                uploaded: 0,
+                downloaded: 0,
+                left: 1,
+                compact: true,
+                no_peer_id: false,
+                event: None,
+                ip: None,
+                numwant: None,
+                key: None,
+                trackerid: None,
+                crypto,
+            }
+            .as_querystring()
+        };
+        let none = qs(TrackerCrypto::None);
+        assert!(!none.contains("crypto"), "{none}");
+        let support = qs(TrackerCrypto::Support);
+        assert!(support.ends_with("&supportcrypto=1"), "{support}");
+        assert!(!support.contains("requirecrypto"));
+        let require = qs(TrackerCrypto::Require);
+        assert!(require.ends_with("&requirecrypto=1"), "{require}");
+        assert!(!require.contains("supportcrypto"));
     }
 
     #[test]
@@ -410,6 +462,7 @@ mod tests {
             numwant: Some(50),
             key: Some(12345),
             trackerid: Some("TRACKER001"),
+            crypto: TrackerCrypto::None,
         };
 
         let qs = request.as_querystring();
@@ -450,6 +503,7 @@ mod tests {
             numwant: None,
             key: None,
             trackerid: None,
+            crypto: TrackerCrypto::None,
         };
 
         let qs = request.as_querystring();
@@ -483,6 +537,7 @@ mod tests {
             numwant: None,
             key: None,
             trackerid: None,
+            crypto: TrackerCrypto::None,
         };
 
         let qs = make_request(Some(TrackerRequestEvent::Started)).as_querystring();
