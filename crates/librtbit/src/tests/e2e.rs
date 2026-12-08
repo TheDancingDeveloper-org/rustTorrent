@@ -30,6 +30,18 @@ async fn test_e2e_download_utp() {
     _test_e2e_download_timeout_and_cleanups(ListenerMode::UtpOnly).await
 }
 
+/// First server port for a mode. The TCP and uTP tests run in one process, and
+/// seeders learn every peer through PEX and dial it over TCP as well as uTP, so
+/// shared port numbers would let one test's peers connect into the other's
+/// sessions and keep them busy past teardown (WI-5291). Give each mode its own
+/// range (servers use base..base+num_servers, the client base-1).
+fn port_base(mode: ListenerMode) -> u16 {
+    match mode {
+        ListenerMode::TcpOnly => 15100,
+        _ => 15400,
+    }
+}
+
 async fn _test_e2e_download_timeout_and_cleanups(mode: ListenerMode) {
     let timeout = std::env::var("E2E_TIMEOUT")
         .ok()
@@ -101,7 +113,7 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
                     max_random_sleep_ms: rand::rng().random_range(0u8..16),
                 }
                 .as_peer_id();
-                let listen_port = 15100u16 + i as u16;
+                let listen_port = port_base(mode) + i as u16;
                 let session = crate::Session::new_with_opts(
                     std::env::temp_dir().join("does_not_exist"),
                     SessionOptions {
@@ -114,9 +126,6 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
                         }),
                         root_span: Some(error_span!(parent: None, "server", id = i)),
                         disable_local_service_discovery: true,
-                        // Pinned until WI-5291 (flaky teardown with MSE Prefer).
-                        // MSE end to end is covered by tests/mse_matrix.rs.
-                        encryption: crate::EncryptionMode::Disabled,
                         ..Default::default()
                     },
                 )
@@ -221,7 +230,7 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
                 listen: if mode.utp_enabled() {
                     Some(ListenerOptions {
                         mode: ListenerMode::UtpOnly,
-                        listen_addr: ([127, 0, 0, 1], 15099).into(),
+                        listen_addr: ([127, 0, 0, 1], port_base(mode) - 1).into(),
                         ..Default::default()
                     })
                 } else {
@@ -233,8 +242,6 @@ async fn _test_e2e_download(mode: ListenerMode, drop_checks: &DropChecks) {
                 }),
                 fastresume: true,
                 disable_local_service_discovery: true,
-                // Pinned until WI-5291, as for the servers above.
-                encryption: crate::EncryptionMode::Disabled,
                 root_span: Some(error_span!("client")),
                 ..Default::default()
             },
