@@ -463,15 +463,8 @@ impl RestoredState {
 }
 
 /// Where a torrent's files live now, as `(output_folder, output_folder_root)`.
-/// After a relocation the root no longer applies, so only the folder is kept.
 pub(crate) fn location_fields(torrent: &ManagedTorrentHandle) -> (PathBuf, Option<PathBuf>) {
-    let options = &torrent.shared().options;
-    let current = torrent.output_folder();
-    if current == options.output_folder {
-        (current, options.output_folder_root.clone())
-    } else {
-        (current, None)
-    }
+    (torrent.output_folder(), torrent.output_folder_root())
 }
 
 /// The persisted fields that come from the shared state of a live handle.
