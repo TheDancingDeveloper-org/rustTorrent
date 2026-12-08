@@ -2179,8 +2179,8 @@ impl Session {
 
     /// Move all files of a completed torrent from its current output folder
     /// to the target folder.
-    async fn move_completed_torrent(
-        &self,
+    pub(crate) async fn move_completed_torrent(
+        self: &Arc<Self>,
         id: TorrentId,
         handle: &ManagedTorrentHandle,
         target_folder: PathBuf,
@@ -2219,6 +2219,33 @@ impl Session {
         } else {
             target_folder.join(relative_path)
         };
+
+        // Preferred path: relocate through the torrent's own location (same
+        // filesystem). This re-anchors the storage root and the effective output
+        // folder (so the WebUI API reports the new save_path/content_path) and
+        // persists it, so a restart keeps seeding from the moved files. A failed
+        // relocation is rolled back and leaves the old location in place.
+        match self.set_location(handle, dest_base.clone()).await {
+            Ok(()) => {
+                if current_output != session_output
+                    && let Err(e) = tokio::fs::remove_dir(&current_output).await
+                {
+                    debug!(
+                        id,
+                        ?current_output,
+                        "could not remove source directory (may not be empty): {e}"
+                    );
+                }
+                info!(id, ?dest_base, "completed torrent moved successfully");
+                return Ok(());
+            }
+            Err(e) => {
+                debug!(
+                    id,
+                    "in-place relocation failed ({e:#}), falling back to copy+delete"
+                );
+            }
+        }
 
         // Create the destination base directory
         tokio::fs::create_dir_all(&dest_base)
@@ -2278,11 +2305,11 @@ impl Session {
 
         info!(id, ?dest_base, "completed torrent moved successfully");
 
-        // Note: we don't update the torrent's output_folder or persistence here because
-        // the torrent is already finished. The files are now in the completed folder.
-        // If we wanted to update persistence for the new location, the ManagedTorrentOptions
-        // output_folder would need to be mutable (wrapped in RwLock), which is a larger change.
-        // For now, the move is fire-and-forget from the torrent's perspective.
+        // The files now live under `dest_base`: make that the torrent's effective
+        // output folder and persist it. Only reached after every file moved, so a
+        // failed move (an early `?` above) keeps reporting the old location.
+        *handle.shared().output_folder_override.write() = dest_base.clone();
+        self.try_update_persistence_metadata(handle).await;
 
         Ok(())
     }
