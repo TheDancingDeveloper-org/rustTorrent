@@ -40,6 +40,18 @@ rust-version = "1.100"
 [profile.dev]
 panic = "abort"
 
+# MSE/PE crypto: a debug-built 768-bit DH modpow and RC4 are slow enough to
+# skew timing-sensitive tests (WI-5291). Optimise just these crates in dev and
+# test builds (the test profile inherits dev).
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.rc4]
+opt-level = 3
+
+[profile.dev.package.sha1]
+opt-level = 3
+
 [profile.release]
 panic = "abort"
 debug = false
