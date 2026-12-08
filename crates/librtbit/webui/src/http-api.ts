@@ -87,6 +87,9 @@ const session = createSession({
 /** Resolves the stored session (silent refresh when the access token is expired) before the first data request. */
 export const ensureSession = session.ensureFresh;
 
+/** fetch with the bearer token, one refresh and retry on 401. For streaming requests that bypass makeRequest. */
+export const authedFetch = session.authedFetch;
+
 const makeBinaryRequest = async (path: string): Promise<ArrayBuffer> => {
   const response = await session.authedFetch(apiUrl + path, {
     method: "GET",
