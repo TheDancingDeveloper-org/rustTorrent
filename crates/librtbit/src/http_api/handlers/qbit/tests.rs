@@ -2141,7 +2141,12 @@ mod completed_move {
             read_through_storage(&handle, file_id, 0, &mut buf).unwrap();
             assert!(
                 buf.iter().all(|b| *b == 0x55),
-                "file {file_id} is not read from its new location"
+                "file {file_id} is not read from its new location: first bytes {:02x?} \
+                 (0x37 = stale handle to the old file, 0x55 = new file), new file {:?}, \
+                 override {:?}",
+                &buf[..8],
+                completed.join(f),
+                handle.output_folder()
             );
         }
         session.stop().await;
