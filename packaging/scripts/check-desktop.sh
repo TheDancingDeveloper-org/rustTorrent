@@ -8,8 +8,8 @@
 # digest-pinned container that build-desktop.sh uses.
 set -euo pipefail
 
-# rust:1.95-bookworm, pinned by index digest. Keep in step with build-desktop.sh.
-image="docker.io/library/rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1"
+# rust:1.100-bookworm, pinned by index digest. Keep in step with build-desktop.sh.
+image="docker.io/library/rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85"
 
 command -v docker >/dev/null 2>&1 || { echo "::error::docker is required for the desktop build"; exit 1; }
 # The runner may itself run in a container that talks to the host's docker
