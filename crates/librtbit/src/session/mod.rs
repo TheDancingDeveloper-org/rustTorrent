@@ -2533,7 +2533,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn test_magnet_resolution_timeout() {
         use std::net::SocketAddr;
-        use std::str::FromStr;
         use std::time::Instant;
 
         use crate::{AddTorrent, AddTorrentOptions, SessionOptions};
@@ -2554,6 +2553,19 @@ mod tests {
         // A random info hash with no real peers -- resolution will hang.
         let magnet = "magnet:?xt=urn:btih:0000000000000000000000000000000000000001";
 
+        // A local peer that accepts connections and never answers, so the
+        // handshake hangs until the resolution timeout on any host. (A
+        // TEST-NET address is refused at once on some networks, which ends
+        // resolution with "address stream exhausted" before the timeout.)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_peer: SocketAddr = listener.local_addr().unwrap();
+        let acceptor = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+
         let start = Instant::now();
         let result = session
             .add_torrent(
@@ -2561,15 +2573,17 @@ mod tests {
                 Some(AddTorrentOptions {
                     // Set a short timeout so the test doesn't wait long.
                     magnet_resolution_timeout_secs: Some(2),
-                    // Provide an unreachable peer so peer discovery doesn't
-                    // immediately fail with "no known way to resolve peers".
-                    initial_peers: Some(vec![SocketAddr::from_str("192.0.2.1:6881").unwrap()]),
+                    // Provide a peer that never answers so peer discovery
+                    // doesn't immediately fail with "no known way to resolve
+                    // peers".
+                    initial_peers: Some(vec![silent_peer]),
                     ..Default::default()
                 }),
             )
             .await;
 
         let elapsed = start.elapsed();
+        acceptor.abort();
         assert!(result.is_err(), "expected a timeout error");
         let err_msg = format!("{:#}", result.err().unwrap());
         assert!(
