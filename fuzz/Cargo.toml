@@ -30,3 +30,9 @@ name = "dht_message"
 path = "fuzz_targets/dht_message.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "mse_receiver"
+path = "fuzz_targets/mse_receiver.rs"
+test = false
+doc = false
