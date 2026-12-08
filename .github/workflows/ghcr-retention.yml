@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   retention:
-    uses: TheDancingDeveloper-org/github-policy/.github/workflows/ghcr-retention-reusable.yml@48b48161921f236d0086231f8f28ccc8fa8c5cef # main
+    uses: TheDancingDeveloper-org/github-policy/.github/workflows/ghcr-retention-reusable.yml@95b06a3f9a9ac1d8fc0b6e49bc4e027be932d8f2 # main
     with:
       packages: "rusttorrent"
       apply: ${{ inputs.apply || false }}
