@@ -1,0 +1,164 @@
+// @ts-nocheck
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const backing = new Map();
+globalThis.localStorage = {
+  getItem: (key) => (backing.has(key) ? backing.get(key) : null),
+  setItem: (key, value) => backing.set(key, String(value)),
+  removeItem: (key) => backing.delete(key),
+  clear: () => backing.clear(),
+};
+const { useAuthStore } = await import("../stores/authStore.ts");
+const { createSession } = await import("./authSession.ts");
+const { isEngineUnreachable } = await import("./engineReachability.ts");
+
+const json = (status, body) =>
+  new Response(JSON.stringify(body ?? {}), { status });
+
+// A fake engine: /auth/refresh accepts only "good-refresh" and issues
+// "fresh-access"; data routes accept only "fresh-access".
+const makeEngine = ({ refreshOk = true } = {}) => {
+  const calls = [];
+  const fetchFn = async (url, init = {}) => {
+    const auth = init.headers?.Authorization ?? null;
+    calls.push({ url, auth });
+    if (url.endsWith("/auth/refresh")) {
+      return refreshOk
+        ? json(200, {
+            access_token: "fresh-access",
+            refresh_token: "good-refresh",
+            expires_in: 3600,
+          })
+        : json(401);
+    }
+    return auth === "Bearer fresh-access" ? json(200, { ok: true }) : json(401);
+  };
+  return { calls, fetchFn };
+};
+
+const holdExpiredSession = () => {
+  useAuthStore.setState({
+    state: "loading",
+    accessToken: "stale-access",
+    refreshToken: "good-refresh",
+    tokenExpiry: Date.now() - 60_000,
+    sessionExpired: false,
+  });
+};
+
+const sessionFor = (fetchFn) =>
+  createSession({ store: useAuthStore, apiUrl: "", fetchFn });
+
+test("boot with an expired token refreshes before the first data request", async () => {
+  holdExpiredSession();
+  const { calls, fetchFn } = makeEngine();
+  const session = sessionFor(fetchFn);
+
+  assert.equal(await session.ensureFresh(), "refreshed");
+  const response = await session.authedFetch("/torrents", {});
+
+  // The data request never went out with a stale token, so there was no 401
+  // for the shell to misreport as an unreachable engine.
+  assert.equal(response.status, 200);
+  assert.deepEqual(
+    calls.map((c) => [c.url, c.auth]),
+    [
+      ["/auth/refresh", null],
+      ["/torrents", "Bearer fresh-access"],
+    ],
+  );
+  assert.equal(useAuthStore.getState().state, "authenticated");
+});
+
+test("a token inside the 30 s margin counts as expired", async () => {
+  useAuthStore.setState({
+    accessToken: "stale-access",
+    refreshToken: "good-refresh",
+    tokenExpiry: Date.now() + 10_000,
+  });
+  const { fetchFn } = makeEngine();
+  assert.equal(await sessionFor(fetchFn).ensureFresh(), "refreshed");
+});
+
+test("a 401 on a data request refreshes and retries once", async () => {
+  // Token looks valid locally but the server rejects it
+  useAuthStore.setState({
+    accessToken: "revoked-access",
+    refreshToken: "good-refresh",
+    tokenExpiry: Date.now() + 3_600_000,
+    sessionExpired: false,
+  });
+  const { calls, fetchFn } = makeEngine();
+  const response = await sessionFor(fetchFn).authedFetch("/torrents", {});
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(
+    calls.map((c) => [c.url, c.auth]),
+    [
+      ["/torrents", "Bearer revoked-access"],
+      ["/auth/refresh", null],
+      ["/torrents", "Bearer fresh-access"],
+    ],
+  );
+});
+
+test("a refused refresh expires the session and returns the 401", async () => {
+  holdExpiredSession();
+  const { fetchFn } = makeEngine({ refreshOk: false });
+  const response = await sessionFor(fetchFn).authedFetch("/torrents", {});
+
+  assert.equal(response.status, 401);
+  assert.equal(useAuthStore.getState().state, "login_required");
+  assert.equal(useAuthStore.getState().sessionExpired, true);
+});
+
+test("concurrent requests share one refresh", async () => {
+  holdExpiredSession();
+  const { calls, fetchFn } = makeEngine();
+  const session = sessionFor(fetchFn);
+  const responses = await Promise.all([
+    session.authedFetch("/torrents", {}),
+    session.authedFetch("/version", {}),
+    session.authedFetch("/stats", {}),
+  ]);
+
+  assert.deepEqual(
+    responses.map((r) => r.status),
+    [200, 200, 200],
+  );
+  assert.equal(calls.filter((c) => c.url === "/auth/refresh").length, 1);
+});
+
+test("an unreachable engine during refresh keeps the session", async () => {
+  holdExpiredSession();
+  const fetchFn = async () => {
+    throw new TypeError("fetch failed");
+  };
+  await assert.rejects(sessionFor(fetchFn).authedFetch("/torrents", {}));
+  assert.equal(useAuthStore.getState().sessionExpired, false);
+  assert.equal(useAuthStore.getState().refreshToken, "good-refresh");
+});
+
+test("no session held: no refresh is attempted", async () => {
+  useAuthStore.setState({
+    accessToken: null,
+    refreshToken: null,
+    tokenExpiry: null,
+  });
+  const { calls, fetchFn } = makeEngine();
+  assert.equal(await sessionFor(fetchFn).ensureFresh(), "none");
+  assert.equal(calls.length, 0);
+});
+
+test("a 401 is never classified as an unreachable engine", () => {
+  assert.equal(isEngineUnreachable({ status: 401 }), false);
+  assert.equal(
+    isEngineUnreachable({ status: 401, text: "network error" }),
+    false,
+  );
+  assert.equal(isEngineUnreachable({ text: "network error" }), true);
+  assert.equal(isEngineUnreachable({ status: 503 }), true);
+  assert.equal(isEngineUnreachable({ status: 404 }), true);
+  assert.equal(isEngineUnreachable({ status: 400 }), false);
+});
