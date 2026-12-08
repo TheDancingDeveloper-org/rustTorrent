@@ -1913,3 +1913,176 @@ async fn free_space_at_path_answers_only_under_download_roots() {
         assert_eq!(ask(refused).await.status(), StatusCode::BAD_REQUEST);
     }
 }
+
+mod completed_move {
+    use super::*;
+    use crate::SessionPersistenceConfig;
+    use crate::http_api::handlers::qbit::{qbit_content_path, qbit_save_path};
+
+    async fn session_with_persistence(
+        output: &Path,
+        db: &Path,
+        completed: Option<std::path::PathBuf>,
+    ) -> Arc<Session> {
+        Session::new_with_opts(
+            output.to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_local_service_discovery: true,
+                persistence: Some(SessionPersistenceConfig::Json {
+                    folder: Some(db.to_owned()),
+                }),
+                completed_folder: completed,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// A finished torrent whose payload (`files`, as relative names) already
+    /// sits in `data`; the torrent is added paused so nothing else races.
+    async fn add_finished(
+        session: &Arc<Session>,
+        data: &Path,
+        files: &[&str],
+    ) -> crate::torrent_state::ManagedTorrentHandle {
+        for f in files {
+            let p = data.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![0x37; 20 * 1024]).unwrap();
+        }
+        let torrent = create_torrent(
+            data,
+            CreateTorrentOptions {
+                piece_length: Some(16_384),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap()
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent),
+                Some(AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    output_folder: Some(data.to_string_lossy().into_owned()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        handle
+    }
+
+    fn name_of(handle: &crate::torrent_state::ManagedTorrentHandle) -> String {
+        handle.name().unwrap()
+    }
+
+    async fn check_move_updates_reported_paths(files: &[&str]) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        let handle = add_finished(&session, &data, files).await;
+        let old_save = qbit_save_path(&handle);
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        for f in files {
+            assert!(completed.join(f).exists(), "{f} should be in completed");
+            assert!(!data.join(f).exists(), "{f} should be gone from source");
+        }
+        let save = qbit_save_path(&handle);
+        assert_ne!(save, old_save);
+        assert_eq!(save, completed.to_string_lossy());
+        assert_eq!(
+            qbit_content_path(&handle, &name_of(&handle)),
+            completed.join(name_of(&handle)).to_string_lossy()
+        );
+
+        // The new location is persisted: a restarted session restores the
+        // torrent at the completed folder.
+        session.stop().await;
+        drop(handle);
+        drop(session);
+        let restarted =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        let restored = restarted.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].output_folder(), completed);
+        assert_eq!(qbit_save_path(&restored[0]), completed.to_string_lossy());
+        restarted.stop().await;
+    }
+
+    #[tokio::test]
+    async fn completed_move_updates_qbit_paths_single_file() {
+        check_move_updates_reported_paths(&["single.bin"]).await;
+    }
+
+    #[tokio::test]
+    async fn completed_move_updates_qbit_paths_multi_file() {
+        check_move_updates_reported_paths(&["a.bin", "sub/b.bin"]).await;
+    }
+
+    #[tokio::test]
+    async fn failed_completed_move_keeps_old_location() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        let handle = add_finished(&session, &data, &["single.bin"]).await;
+        let old_save = qbit_save_path(&handle);
+
+        // A regular file where a directory is needed makes the move fail.
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let result = session
+            .move_completed_torrent(handle.id(), &handle, blocker.join("completed"))
+            .await;
+        assert!(result.is_err());
+        assert!(data.join("single.bin").exists());
+        assert_eq!(qbit_save_path(&handle), old_save);
+        assert_eq!(handle.output_folder(), data);
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn completion_watcher_moves_and_reports_new_location() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let completed = dir.path().join("completed");
+        let session = session_with_persistence(
+            &dir.path().join("out"),
+            &dir.path().join("db"),
+            Some(completed.clone()),
+        )
+        .await;
+        let handle = add_finished(&session, &data, &["single.bin"]).await;
+        session.unpause(&handle).await.unwrap();
+
+        // Completion is detected on start; wait for the resulting move.
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while handle.output_folder() != completed {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("torrent was not moved to the completed folder");
+        assert_eq!(qbit_save_path(&handle), completed.to_string_lossy());
+        assert!(completed.join("single.bin").exists());
+        session.stop().await;
+    }
+}
