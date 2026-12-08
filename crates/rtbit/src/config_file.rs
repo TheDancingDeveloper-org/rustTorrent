@@ -57,6 +57,9 @@ pub struct NetworkSection {
     pub disable_tcp_connect: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipv4_only: Option<bool>,
+    /// Same as `--encryption`: disabled, prefer or required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<crate::EncryptionArg>,
 }
 
 #[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -159,6 +162,11 @@ pub fn apply(opts: &mut Opts, matches: &clap::ArgMatches, file: &ConfigFile) -> 
         {
             opts.ipv4_only = v;
         }
+        if from_file("encryption")
+            && let Some(v) = section.encryption
+        {
+            opts.encryption = v;
+        }
     }
 
     if let Some(section) = &file.limits {
@@ -226,6 +234,7 @@ pub fn dump(opts: &Opts) -> ConfigFile {
             disable_tcp_listen: Some(opts.disable_tcp_listen),
             disable_tcp_connect: Some(opts.disable_tcp_connect),
             ipv4_only: Some(opts.ipv4_only),
+            encryption: Some(opts.encryption),
         }),
         limits: Some(LimitsSection {
             download_bps: opts.ratelimit_download_bps,
@@ -314,6 +323,56 @@ mod tests {
             "the file sets what the command line does not"
         );
         assert_eq!(opts.peer_limit, Some(9));
+    }
+
+    #[test]
+    fn encryption_defaults_to_prefer_and_follows_flag_then_file() {
+        use crate::EncryptionArg::{Disabled, Prefer, Required};
+        let none = ConfigFile::default();
+        let (mut opts, matches) = parse_cli(&["rtbit", "completions", "bash"]);
+        apply(&mut opts, &matches, &none).expect("apply");
+        assert_eq!(opts.encryption, Prefer);
+
+        for (name, mode) in [
+            ("disabled", Disabled),
+            ("prefer", Prefer),
+            ("required", Required),
+        ] {
+            let file: ConfigFile =
+                toml::from_str(&format!("[network]\nencryption = \"{name}\"\n")).expect("parse");
+            let (mut opts, matches) = parse_cli(&["rtbit", "completions", "bash"]);
+            apply(&mut opts, &matches, &file).expect("apply");
+            assert_eq!(opts.encryption, mode, "from the file: {name}");
+
+            let (opts, _) = parse_cli(&["rtbit", "--encryption", name, "completions", "bash"]);
+            assert_eq!(opts.encryption, mode, "from the flag: {name}");
+        }
+
+        let file: ConfigFile =
+            toml::from_str("[network]\nencryption = \"required\"\n").expect("parse");
+        let (mut opts, matches) =
+            parse_cli(&["rtbit", "--encryption", "disabled", "completions", "bash"]);
+        apply(&mut opts, &matches, &file).expect("apply");
+        assert_eq!(opts.encryption, Disabled, "the command line wins");
+    }
+
+    #[test]
+    fn invalid_encryption_is_rejected_by_flag_and_file() {
+        assert!(
+            Opts::command()
+                .try_get_matches_from(["rtbit", "--encryption", "forced", "completions", "bash"])
+                .is_err()
+        );
+        assert!(toml::from_str::<ConfigFile>("[network]\nencryption = \"forced\"\n").is_err());
+    }
+
+    #[test]
+    fn dump_includes_encryption_and_round_trips() {
+        let (opts, _) = parse_cli(&["rtbit", "--encryption", "required", "completions", "bash"]);
+        let text = toml::to_string_pretty(&dump(&opts)).expect("serialize");
+        assert!(text.contains("encryption = \"required\""), "{text}");
+        let reparsed: ConfigFile = toml::from_str(&text).expect("dump is valid config");
+        assert_eq!(reparsed, dump(&opts));
     }
 
     #[test]

@@ -467,6 +467,10 @@ struct SetPreferences {
     dht: Option<bool>,
     #[serde(default)]
     lsd: Option<bool>,
+    /// 0 = prefer, 1 = require, 2 = disable (WebUI API v2). Read as a plain
+    /// number so a bad value is a 400 rather than silently ignored.
+    #[serde(default)]
+    encryption: Option<serde_json::Value>,
 }
 
 /// A preferences byte-rate limit as rtbit stores it: 0 or negative means

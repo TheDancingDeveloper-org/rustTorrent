@@ -206,6 +206,10 @@ pub struct NetworkSettings {
     pub lsd_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upnp_port_forward: Option<bool>,
+    /// Peer protocol encryption mode. Unlike the other fields this one also
+    /// applies to the running session; it is saved so it survives a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<crate::EncryptionMode>,
 }
 
 impl NetworkSettings {
