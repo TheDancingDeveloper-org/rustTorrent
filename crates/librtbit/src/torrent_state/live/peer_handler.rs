@@ -39,7 +39,7 @@ use crate::{
 };
 
 use super::{
-    TorrentStateLive, TorrentStateLocked, make_piece_bitfield,
+    TorrentStateLive, TorrentStateLocked, make_full_piece_bitfield, make_piece_bitfield,
     peer::{PeerState, PeerTx, stats::atomic::PeerCountersAtomic as AtomicPeerCounters},
 };
 
@@ -128,7 +128,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                 trace!("received optional BEP 6 message");
             }
             Message::HaveAll => self.on_bitfield(
-                make_piece_bitfield(&self.state.lengths)
+                make_full_piece_bitfield(&self.state.lengths)
                     .as_raw_slice()
                     .to_vec()
                     .into(),
@@ -1227,6 +1227,22 @@ impl PeerHandler {
 #[cfg(test)]
 mod tests {
     use super::apply_extended_handshake_privacy;
+    use crate::torrent_state::live::{make_full_piece_bitfield, make_piece_bitfield};
+    use librtbit_core::lengths::Lengths;
+
+    #[test]
+    fn have_all_bitfield_sets_every_piece_and_clears_spare_bits() {
+        // 7 pieces: one byte, with the last bit spare.
+        let l = Lengths::new(7 * 16384 - 100, 16384).unwrap();
+        let full = make_full_piece_bitfield(&l);
+        assert_eq!(full.as_raw_slice(), &[0b1111_1110]);
+        assert!(full[..7].all());
+        // HaveNone stays all zeros.
+        assert!(make_piece_bitfield(&l).not_any());
+        // Exact multiple of 8: every bit set.
+        let l = Lengths::new(16 * 16384, 16384).unwrap();
+        assert_eq!(make_full_piece_bitfield(&l).as_raw_slice(), &[0xff, 0xff]);
+    }
     use peer_binary_protocol::extended::handshake::ExtendedHandshake;
 
     #[test]

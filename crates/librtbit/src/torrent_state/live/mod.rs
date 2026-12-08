@@ -108,6 +108,14 @@ pub(crate) fn make_piece_bitfield(lengths: &Lengths) -> BF {
     BF::from_boxed_slice(vec![0; lengths.piece_bitfield_bytes()].into_boxed_slice())
 }
 
+/// A piece bitfield with every piece set: what a BEP 6 `HaveAll` means.
+/// Spare bits past `total_pieces` in the last byte stay clear.
+pub(crate) fn make_full_piece_bitfield(lengths: &Lengths) -> BF {
+    let mut bf = make_piece_bitfield(lengths);
+    bf[..lengths.total_pieces() as usize].fill(true);
+    bf
+}
+
 pub(crate) struct TorrentStateLocked {
     // Coordinates piece state: what chunks we have, need, and what pieces are in-flight.
     // If this is None, the torrent was paused, and this live state is useless, and needs to be dropped.
