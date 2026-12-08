@@ -130,7 +130,7 @@ quick-xml = "0.42"
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false }
-rlimit = "0.11"
+rlimit = "0.12"
 rusqlite = { version = "0.39", features = ["bundled"] }
 serde = "1"
 serde_derive = "1"
