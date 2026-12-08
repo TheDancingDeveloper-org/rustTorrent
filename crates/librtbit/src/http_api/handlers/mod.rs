@@ -50,7 +50,18 @@ async fn h_api_root(parts: Parts) -> impl IntoResponse {
         }
     }
 
-    let json = serde_json::json!({
+    (
+        [("Content-Type", "application/json")],
+        axum::Json(api_listing()),
+    )
+        .into_response()
+}
+
+/// The JSON body of `GET /`. The `GET /web/` entry is listed only when the
+/// web UI is compiled in, because without it the router has no such route.
+fn api_listing() -> serde_json::Value {
+    #[allow(unused_mut)]
+    let mut json = serde_json::json!({
         "apis": {
             "GET /": "list all available APIs",
             "GET /dht/stats": "DHT stats",
@@ -60,7 +71,6 @@ async fn h_api_root(parts: Parts) -> impl IntoResponse {
             "GET /stats": "Global session stats",
             "GET /metrics": "Prometheus metrics",
             "GET /stream_logs": "Continuously stream logs",
-            "GET /web/": "Web UI",
             "GET /torrents/playlist": "Playlist for supported players",
             "GET /torrents/{id_or_infohash}": "Torrent details",
             "GET /torrents/{id_or_infohash}/metadata": "Download the corresponding torrent file",
@@ -96,7 +106,12 @@ async fn h_api_root(parts: Parts) -> impl IntoResponse {
         "version": env!("CARGO_PKG_VERSION"),
     });
 
-    ([("Content-Type", "application/json")], axum::Json(json)).into_response()
+    #[cfg(feature = "webui")]
+    {
+        json["apis"]["GET /web/"] = serde_json::Value::from("Web UI");
+    }
+
+    json
 }
 
 pub fn make_api_router(state: ApiState) -> Router {
@@ -351,4 +366,16 @@ pub fn make_api_router(state: ApiState) -> Router {
     }
 
     api_router.with_state(state)
+}
+
+#[cfg(test)]
+mod api_listing_tests {
+    use super::api_listing;
+
+    #[test]
+    fn web_ui_is_listed_only_when_compiled_in() {
+        let listing = api_listing();
+        let advertised = listing["apis"].get("GET /web/").is_some();
+        assert_eq!(advertised, cfg!(feature = "webui"));
+    }
 }
