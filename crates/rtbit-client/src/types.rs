@@ -536,7 +536,42 @@ pub struct AdvancedSaved {
     pub restart_required: bool,
 }
 
-/// `GET /session/network`. A POST saves values for the next start; they never apply live.
+/// Peer protocol encryption (MSE/PE) mode, as the daemon spells it in
+/// `GET`/`POST /session/network`. A change applies to new connections only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EncryptionMode {
+    /// Plaintext only. Incoming encrypted handshakes are closed.
+    Disabled,
+    /// Try encryption first, fall back to plaintext.
+    #[default]
+    Prefer,
+    /// Encrypted connections only.
+    Required,
+}
+
+impl EncryptionMode {
+    pub const ALL: [EncryptionMode; 3] = [Self::Disabled, Self::Prefer, Self::Required];
+
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Prefer => "prefer",
+            Self::Required => "required",
+        }
+    }
+
+    /// Parse the wire name. `None` for anything the daemon does not send.
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.as_str() == raw.trim())
+    }
+}
+
+/// `GET /session/network`. A POST saves values for the next start, except
+/// `encryption`, which also applies to new connections at once.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct NetworkConfig {
     pub listen_ip: Option<String>,
@@ -545,6 +580,8 @@ pub struct NetworkConfig {
     pub pex_enabled: bool,
     pub lsd_enabled: bool,
     pub upnp_port_forward: bool,
+    /// `disabled`, `prefer` or `required`; see [`EncryptionMode`]. Null from a
+    /// daemon that has no encryption switch.
     pub encryption: Option<String>,
     #[serde(default)]
     pub http_api_listen: String,
@@ -596,6 +633,10 @@ pub struct NetworkSettings {
     pub lsd_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upnp_port_forward: Option<bool>,
+    /// Peer protocol encryption: `disabled`, `prefer` or `required`. Applies to
+    /// new connections now and is saved for the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<String>,
     /// Forget every saved value first. Other fields in the same body are saved on top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset: Option<bool>,

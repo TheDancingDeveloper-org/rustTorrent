@@ -14,8 +14,25 @@ export interface NetworkView {
     dht_enabled?: boolean | null;
     lsd_enabled?: boolean | null;
     upnp_port_forward?: boolean | null;
+    encryption?: string | null;
   } | null;
 }
+
+export const ENCRYPTION_MODES = ["disabled", "prefer", "required"] as const;
+export type EncryptionModeName = (typeof ENCRYPTION_MODES)[number];
+
+// The mode the daemon reported, or null for anything it does not send (an
+// older daemon reports null: it has no switch).
+export function parseEncryption(value: unknown): EncryptionModeName | null {
+  return ENCRYPTION_MODES.find((mode) => mode === value) ?? null;
+}
+
+// What each mode does, for the setting's help text.
+export const ENCRYPTION_HELP: Record<EncryptionModeName, string> = {
+  disabled: "Plaintext only. Incoming encrypted handshakes are closed.",
+  prefer: "Try encryption first, fall back to plaintext.",
+  required: "Encrypted connections only. Plaintext peers are refused.",
+};
 
 // A blocking problem with the typed listen IP, or null. An empty value means
 // "keep the startup flag".

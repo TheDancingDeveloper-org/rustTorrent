@@ -14,12 +14,12 @@ pub use http::StatusCode;
 pub use types::{
     AdvancedConfig, AdvancedSaved, AltSpeedConfig, AltSpeedSchedule, AltSpeedStatus, AuthStatus,
     BulkEditFailure, BulkEditResponse, Category, CategoryBody, CategoryLimits, ConnectionFamily,
-    ConnectionKindStats, Connections, DownloadsConfig, FoldersConfig, IpFilterConfig, LiveSpeeds,
-    NetworkConfig, NetworkSettings, PeerCounts, PeerList, PeerView, PieceProgress, ProxyConfig,
-    RateLimits, Role, RssFeed, RssItem, RssRule, RssRuleBody, RssRuleEpisode, RssSnapshot,
-    SavedNetworkStatus, SeedLimits, SessionCounters, SessionStats, SettingsSnapshot, Speed,
-    TokenPair, Torrent, TorrentFile, TorrentList, TorrentState, TorrentStats, TrackerList,
-    TrackerState, TrackerStatus,
+    ConnectionKindStats, Connections, DownloadsConfig, EncryptionMode, FoldersConfig,
+    IpFilterConfig, LiveSpeeds, NetworkConfig, NetworkSettings, PeerCounts, PeerList, PeerView,
+    PieceProgress, ProxyConfig, RateLimits, Role, RssFeed, RssItem, RssRule, RssRuleBody,
+    RssRuleEpisode, RssSnapshot, SavedNetworkStatus, SeedLimits, SessionCounters, SessionStats,
+    SettingsSnapshot, Speed, TokenPair, Torrent, TorrentFile, TorrentList, TorrentState,
+    TorrentStats, TrackerList, TrackerState, TrackerStatus,
 };
 
 /// Caps for `AdvancedConfig`, matching the daemon's limits.

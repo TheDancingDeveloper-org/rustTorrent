@@ -2,6 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  ENCRYPTION_HELP,
+  ENCRYPTION_MODES,
+  parseEncryption,
   listenIpError,
   networkWarnings,
   savedVsRunning,
@@ -44,4 +47,15 @@ test("saved values are listed next to running values", () => {
     { label: "Listen port", running: "6881", saved: "7000", differs: true },
     { label: "DHT", running: "On", saved: "On", differs: false },
   ]);
+});
+
+test("encryption modes parse from what the daemon sends and nothing else", () => {
+  for (const mode of ["disabled", "prefer", "required"]) {
+    assert.equal(parseEncryption(mode), mode);
+    assert.ok(ENCRYPTION_HELP[mode].length > 0, mode);
+  }
+  assert.deepEqual([...ENCRYPTION_MODES], ["disabled", "prefer", "required"]);
+  for (const bad of [null, undefined, "", "forced", "Prefer", 1]) {
+    assert.equal(parseEncryption(bad), null, String(bad));
+  }
 });

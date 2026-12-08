@@ -7,6 +7,8 @@
 //! the [`SettingsChanges`] that carries only the sections the user edited.
 //! Listen address, port and the DHT/LSD/UPnP switches are saved for the next
 //! start and never change the running process; the screen says so after a save.
+//! The encryption mode is the exception: it applies to new connections at once
+//! and is saved too.
 //! The proxy section, read-only peer exchange and "Use startup flags" reset
 //! follow the settings behaviour of the previous client.
 
@@ -24,9 +26,9 @@ use gpui::{
 use rtbit_client::{
     AdvancedConfig, AltSpeedConfig, AltSpeedSchedule, CONCURRENT_INIT_LIMIT_MAX,
     CONCURRENT_INIT_LIMIT_MIN, CONNECT_TIMEOUT_SECS_MAX, CONNECT_TIMEOUT_SECS_MIN, Client,
-    DownloadsConfig, Error, FASTRESUME_VALIDATION_DENOM_MAX, FASTRESUME_VALIDATION_DENOM_MIN,
-    FoldersConfig, IpFilterConfig, KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN,
-    MAGNET_RESOLUTION_TIMEOUT_SECS_MAX, MAGNET_RESOLUTION_TIMEOUT_SECS_MIN,
+    DownloadsConfig, EncryptionMode, Error, FASTRESUME_VALIDATION_DENOM_MAX,
+    FASTRESUME_VALIDATION_DENOM_MIN, FoldersConfig, IpFilterConfig, KEEP_ALIVE_SECS_MAX,
+    KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX, MAGNET_RESOLUTION_TIMEOUT_SECS_MIN,
     MAX_CONCURRENT_HANDSHAKES_MAX, MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings,
     PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, READ_WRITE_TIMEOUT_SECS_MAX,
     READ_WRITE_TIMEOUT_SECS_MIN, RateLimits, SeedLimits, SettingsSnapshot, UPLOAD_SLOTS_MAX,
@@ -98,6 +100,8 @@ pub struct SettingsDraft {
     pub dht: bool,
     pub lsd: bool,
     pub upnp: bool,
+    /// Peer protocol encryption. A change applies to new connections only.
+    pub encryption: EncryptionMode,
     /// Read-only: peer exchange is always on in the daemon.
     pub pex: bool,
     /// The saved proxy URL, shown read-only. The daemon has already masked the password.
@@ -141,6 +145,7 @@ impl SettingsDraft {
             dht: net.dht,
             lsd: net.lsd,
             upnp: net.upnp,
+            encryption: net.encryption,
             pex: snap.network.pex_enabled,
             proxy_shown: snap.proxy.proxy_url.clone().unwrap_or_default(),
             proxy_edit: String::new(),
@@ -371,9 +376,22 @@ impl SettingsDraft {
                 upnp: self.upnp,
                 dht: self.dht,
                 lsd: self.lsd,
+                encryption: shown.encryption,
             };
+            let encryption_changed = self.encryption != shown.encryption;
             if edited != shown {
-                out.network = Some(network_body(&edited, &base.network)?);
+                let mut body = network_body(&edited, &base.network)?;
+                if encryption_changed {
+                    body.encryption = Some(self.encryption.as_str().to_owned());
+                }
+                out.network = Some(body);
+            } else if encryption_changed {
+                // Only the mode changed: send it alone, so nothing else is
+                // saved and no restart is asked for.
+                out.network = Some(NetworkSettings {
+                    encryption: Some(self.encryption.as_str().to_owned()),
+                    ..NetworkSettings::default()
+                });
             }
         }
 
@@ -449,6 +467,8 @@ struct NetworkStart {
     upnp: bool,
     dht: bool,
     lsd: bool,
+    /// Compared apart from the rest: it applies at once, the others at the next start.
+    encryption: EncryptionMode,
 }
 
 impl NetworkStart {
@@ -467,6 +487,12 @@ impl NetworkStart {
             upnp: pending.upnp_port_forward.unwrap_or(net.upnp_port_forward),
             dht: pending.dht_enabled.unwrap_or(net.dht_enabled),
             lsd: pending.lsd_enabled.unwrap_or(net.lsd_enabled),
+            encryption: pending
+                .encryption
+                .as_deref()
+                .or(net.encryption.as_deref())
+                .and_then(EncryptionMode::parse)
+                .unwrap_or_default(),
         }
     }
 }
@@ -486,6 +512,7 @@ fn network_body(edited: &NetworkStart, net: &NetworkConfig) -> Result<NetworkSet
         dht_enabled: Some(edited.dht),
         lsd_enabled: Some(edited.lsd),
         upnp_port_forward: Some(edited.upnp),
+        encryption: None,
         reset: (ip.is_empty() && saved_ip.is_some()).then_some(true),
     })
 }
@@ -665,6 +692,7 @@ pub struct SettingsScreen {
     dht: bool,
     lsd: bool,
     upnp: bool,
+    encryption: EncryptionMode,
     alt_enabled: bool,
     schedule_enabled: bool,
     /// Saved proxy, shown read-only. Set by the last load.
@@ -692,6 +720,7 @@ impl SettingsScreen {
             dht: false,
             lsd: false,
             upnp: false,
+            encryption: EncryptionMode::default(),
             proxy_shown: String::new(),
             clear_proxy: false,
             pex: false,
@@ -742,6 +771,7 @@ impl SettingsScreen {
             dht: self.dht,
             lsd: self.lsd,
             upnp: self.upnp,
+            encryption: self.encryption,
             pex: self.pex,
             proxy_shown: self.proxy_shown.clone(),
             proxy_edit: text(&self.form.proxy_edit),
@@ -796,6 +826,7 @@ impl SettingsScreen {
                 self.dht = draft.dht;
                 self.lsd = draft.lsd;
                 self.upnp = draft.upnp;
+                self.encryption = draft.encryption;
                 self.pex = draft.pex;
                 self.proxy_shown = draft.proxy_shown.clone();
                 self.clear_proxy = false;
@@ -840,7 +871,12 @@ impl SettingsScreen {
         self.error = None;
         self.notice = None;
         // Network values and the two restart knobs only apply on the next start.
-        let restart = changes.network.is_some()
+        // The encryption mode applies to new connections at once, so a body
+        // that carries only it needs no restart.
+        let restart = changes
+            .network
+            .as_ref()
+            .is_some_and(|net| net.dht_enabled.is_some() || net.reset.is_some())
             || changes.advanced.as_ref().is_some_and(|adv| {
                 adv.max_concurrent_handshakes != base.advanced.max_concurrent_handshakes
                     || adv.fastresume_validation_denom != base.advanced.fastresume_validation_denom
@@ -990,6 +1026,30 @@ fn reset_button(me: &Entity<SettingsScreen>, busy: bool) -> impl IntoElement {
         })
 }
 
+/// One button per encryption mode; the current one is accented.
+fn encryption_buttons(me: &Entity<SettingsScreen>, current: EncryptionMode) -> impl IntoElement {
+    let mut row = div().flex().gap_2();
+    for mode in EncryptionMode::ALL {
+        let me = me.clone();
+        row = row.child(
+            Button::new(("encryption-mode", mode as usize))
+                .label(mode.as_str())
+                .appearance(if mode == current {
+                    ButtonAppearance::Accent
+                } else {
+                    ButtonAppearance::Neutral
+                })
+                .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                    me.update(cx, |screen, cx| {
+                        screen.encryption = mode;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    row
+}
+
 fn switch_row(
     id: &'static str,
     label: &'static str,
@@ -1075,6 +1135,13 @@ impl Render for SettingsScreen {
                     self.lsd,
                     &me,
                     |s, v| s.lsd = v,
+                ))
+                .child(Label::new("Encryption"))
+                .child(encryption_buttons(&me, self.encryption))
+                .child(Label::new(
+                    "Encryption: disabled sends plaintext only, prefer tries encryption \
+                     and falls back, required refuses plaintext. A change applies to \
+                     new connections only.",
                 ))
                 .child(Label::new(format!(
                     "Peer exchange is always on (read-only{}).",
@@ -1503,6 +1570,58 @@ mod tests {
         assert_eq!(body.reset, Some(true));
         assert_eq!(body.listen_ip, None);
         assert_eq!(body.listen_port, Some(6881));
+    }
+
+    #[test]
+    fn encryption_alone_posts_only_the_mode() {
+        let mut snap = snapshot();
+        snap.network.can_save = true;
+        snap.network.encryption = Some("prefer".into());
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        assert_eq!(draft.encryption, EncryptionMode::Prefer);
+        assert!(draft.changes(&snap).unwrap().is_empty());
+        for mode in EncryptionMode::ALL
+            .into_iter()
+            .filter(|m| *m != EncryptionMode::Prefer)
+        {
+            draft.encryption = mode;
+            let body = draft.changes(&snap).unwrap().network.unwrap();
+            assert_eq!(
+                body,
+                NetworkSettings {
+                    encryption: Some(mode.as_str().to_owned()),
+                    ..NetworkSettings::default()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn encryption_rides_along_with_an_address_edit() {
+        let mut snap = snapshot();
+        snap.network.can_save = true;
+        snap.network.encryption = Some("prefer".into());
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        draft.listen_port = "7000".into();
+        draft.encryption = EncryptionMode::Required;
+        let body = draft.changes(&snap).unwrap().network.unwrap();
+        assert_eq!(body.listen_port, Some(7000));
+        assert_eq!(body.encryption.as_deref(), Some("required"));
+    }
+
+    #[test]
+    fn a_saved_encryption_mode_wins_over_the_running_one() {
+        let mut snap = snapshot();
+        snap.network.can_save = true;
+        snap.network.encryption = Some("prefer".into());
+        snap.network.pending = Some(NetworkSettings {
+            encryption: Some("disabled".into()),
+            ..NetworkSettings::default()
+        });
+        assert_eq!(
+            SettingsDraft::from_snapshot(&snap).encryption,
+            EncryptionMode::Disabled
+        );
     }
 
     /// Serve login and every settings GET from the client fixtures, plus a seed-limits POST.

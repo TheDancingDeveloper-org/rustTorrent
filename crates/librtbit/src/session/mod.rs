@@ -248,6 +248,9 @@ fn apply_network_settings(opts: &mut SessionOptions, net: &NetworkSettings) {
     if let Some(lsd) = net.lsd_enabled {
         opts.disable_local_service_discovery = !lsd;
     }
+    if let Some(mode) = net.encryption {
+        opts.encryption = mode;
+    }
 }
 
 /// What a start did with the network settings saved from the web UI.
@@ -295,6 +298,9 @@ fn network_overrides(opts: &SessionOptions, net: &NetworkSettings) -> Vec<String
         .filter(|l| *l == opts.disable_local_service_discovery)
     {
         out.push(format!("--disable-lsd: lsd {}", on_off(lsd)));
+    }
+    if let Some(mode) = net.encryption.filter(|m| *m != opts.encryption) {
+        out.push(format!("--encryption: {} -> {mode}", opts.encryption));
     }
     out
 }
@@ -2076,6 +2082,9 @@ impl Session {
         if update.upnp_port_forward.is_some() {
             merged.upnp_port_forward = update.upnp_port_forward;
         }
+        if update.encryption.is_some() {
+            merged.encryption = update.encryption;
+        }
         *guard = (!merged.is_empty()).then_some(merged);
         merged
     }
@@ -2453,8 +2462,10 @@ mod tests {
                 dht_enabled: Some(false),
                 lsd_enabled: Some(false),
                 upnp_port_forward: Some(true),
+                encryption: Some(crate::EncryptionMode::Required),
             },
         );
+        assert_eq!(opts.encryption, crate::EncryptionMode::Required);
         let listen = opts.listen.as_ref().unwrap();
         assert_eq!(listen.listen_addr, "127.0.0.1:6881".parse().unwrap());
         assert!(listen.enable_upnp_port_forwarding);

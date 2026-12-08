@@ -69,6 +69,29 @@ impl From<LogRotationArg> for LogRotation {
     }
 }
 
+/// Peer protocol encryption (MSE/PE), as given on the command line, in the
+/// environment or in the config file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum EncryptionArg {
+    /// Plaintext only. Incoming encrypted handshakes are closed.
+    Disabled,
+    /// Try encryption first and fall back to plaintext (default).
+    Prefer,
+    /// Encrypted connections only, in both directions.
+    Required,
+}
+
+impl From<EncryptionArg> for librtbit::EncryptionMode {
+    fn from(arg: EncryptionArg) -> Self {
+        match arg {
+            EncryptionArg::Disabled => Self::Disabled,
+            EncryptionArg::Prefer => Self::Prefer,
+            EncryptionArg::Required => Self::Required,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum LogLevel {
     Trace,
@@ -271,6 +294,17 @@ struct Opts {
         env = "RTBIT_UPNP_PORT_FORWARD_DISABLE"
     )]
     disable_upnp_port_forward: bool,
+
+    /// Peer protocol encryption (MSE/PE): disabled, prefer or required. A change
+    /// made while running applies to new connections only; existing
+    /// connections keep the mode they were made with.
+    #[arg(
+        long = "encryption",
+        env = "RTBIT_ENCRYPTION",
+        value_enum,
+        default_value = "prefer"
+    )]
+    encryption: EncryptionArg,
 
     /// Start with the peer listener, DHT and LSD flags as given, ignoring the
     /// network settings saved from the web UI. The saved values are kept, so
@@ -1040,7 +1074,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         runtime_worker_threads: Some(opts.max_blocking_threads as usize),
         ipv4_only: opts.ipv4_only,
         completed_folder: None,
-        encryption: Default::default(),
+        encryption: opts.encryption.into(),
     };
 
     // Refuses to start if credentials.json exists but is corrupt, rather than running unauthenticated.
