@@ -545,6 +545,36 @@ impl ManagedTorrent {
         Ok(())
     }
 
+    /// Re-anchor a stopped torrent whose files were already copied under
+    /// `new_root` (e.g. across filesystems, where [`Self::set_location`]'s rename
+    /// can't work): point the effective output folder at `new_root` and re-open
+    /// the storage there, so the torrent reads from the new files without a
+    /// restart. On failure the old folder and storage are left in place.
+    pub(crate) fn reopen_storage_at(&self, new_root: std::path::PathBuf) -> anyhow::Result<()> {
+        let mut g = self.locked.write();
+        let paused = match &mut g.state {
+            ManagedTorrentState::Paused(paused) => paused,
+            _ => bail!("torrent must be stopped before re-opening its storage"),
+        };
+        let metadata = paused.metadata.clone();
+        let old_root =
+            std::mem::replace(&mut *self.shared.output_folder_override.write(), new_root);
+        match self
+            .shared
+            .storage_factory
+            .create_and_init(&self.shared, &metadata)
+        {
+            Ok(files) => {
+                paused.files = files;
+                Ok(())
+            }
+            Err(e) => {
+                *self.shared.output_folder_override.write() = old_root;
+                Err(e).context("error re-opening storage at the new location")
+            }
+        }
+    }
+
     pub fn shared(&self) -> &ManagedTorrentShared {
         &self.shared
     }
