@@ -6,6 +6,8 @@ import svgr from "vite-plugin-svgr";
 
 // https://vitejs.dev/config/
 export default defineConfig({
+  // Relative URLs: the UI is served under /web/ (and other mount points).
+  base: "./",
   plugins: [react(), svgr(), tailwindcss()],
   server: {
     host: true,
