@@ -167,7 +167,7 @@ jobs:
           tool: cargo-nextest
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.100"
           components: rustfmt,clippy
       - run: cargo fmt --all -- --check
       - name: Check

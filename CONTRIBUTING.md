@@ -16,7 +16,7 @@ that your contribution is licensed under the same terms.
 
 ## Building and testing
 
-Install a recent stable Rust toolchain (CI builds with 1.95) and Node.js 24 for
+Install a recent stable Rust toolchain (CI builds with 1.100) and Node.js 24 for
 the web UI.
 
 ```sh
