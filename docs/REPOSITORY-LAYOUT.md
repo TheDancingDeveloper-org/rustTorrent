@@ -73,5 +73,6 @@ repository. `benchv2/` replaces it. Neither is run by CI.
 | `scripts/` | Release, publishing and maintenance scripts, including `check-repo-hygiene.sh`. |
 | `systemd/` | Unit and socket files for running `rtbit` as a system service. |
 | `website/` | Static site for rusttorrent.dev, its live demo and deployment files. |
+| `tests/mse-interop/` | Docker harness: rtbit against qBittorrent in every protocol-encryption mode pair, with a pcap check. |
 | `tests/sonarr-e2e/` | Docker Compose setup for an end-to-end run with Sonarr against rustTorrent. |
 | `design/`, `LOGOS/`, `resources/` | Design audits, logo assets and a macOS entitlements file for debugging. |

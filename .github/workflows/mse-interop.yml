@@ -1,0 +1,33 @@
+name: MSE interop
+
+# Protocol encryption (MSE/PE) against a libtorrent-based client: rtbit in
+# disabled / prefer / required against qBittorrent in the same three modes,
+# with a pcap check. It runs in the merge queue and on manual dispatch only.
+# It has no pull_request trigger and is not a required check (docs/ci.md).
+on:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Each queue entry has its own gh-readonly-queue/... ref.
+  group: mse-interop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  interop:
+    name: rtbit x qBittorrent, 3x3
+    runs-on: [self-hosted, linux, docker]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run the interop matrix
+        shell: bash
+        env:
+          # Concurrent runs on one runner must not share container names.
+          MSE_INTEROP_PROJECT: mse-interop-${{ github.run_id }}-${{ github.run_attempt }}
+          MSE_INTEROP_WORKDIR: ${{ runner.temp }}/mse-interop
+        # With no RTBIT_IMAGE the harness builds this commit's Dockerfile.
+        run: tests/mse-interop/run.sh
