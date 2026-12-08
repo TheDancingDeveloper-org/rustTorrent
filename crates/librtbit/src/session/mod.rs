@@ -2194,9 +2194,16 @@ impl Session {
         // Use the torrent's current root so a relocated torrent moves from
         // where its files actually are, not the stale add-time folder.
         let current_output = handle.output_folder();
+        let category = handle.shared().category.read().clone();
+        let session_output =
+            expand_folder_template(&self.output_folder.read().clone(), category.as_deref());
 
-        // Don't move if already in the target folder
-        if current_output == target_folder {
+        // A restart restores the persisted post-move location, so skip torrents
+        // already under the target, unless the download folder is nested in it.
+        let in_download_folder = current_output.starts_with(&session_output)
+            && session_output.starts_with(&target_folder)
+            && session_output != target_folder;
+        if current_output.starts_with(&target_folder) && !in_download_folder {
             debug!(
                 id,
                 "torrent is already in the completed folder, skipping move"
@@ -2213,9 +2220,6 @@ impl Session {
         // the session's default output_folder, it means there's a subfolder (e.g. for
         // multi-file torrents). We want to replicate the relative structure under the
         // completed folder.
-        let category = handle.shared().category.read().clone();
-        let session_output =
-            expand_folder_template(&self.output_folder.read().clone(), category.as_deref());
         let relative_path = current_output
             .strip_prefix(&session_output)
             .unwrap_or(Path::new(""));

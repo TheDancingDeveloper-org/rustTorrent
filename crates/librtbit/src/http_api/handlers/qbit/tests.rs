@@ -2146,4 +2146,154 @@ mod completed_move {
         }
         session.stop().await;
     }
+
+    /// A finished multi-file torrent added with `output_folder_root = root`, so
+    /// its files sit under `root/<name>` (an add-time subfolder).
+    async fn add_finished_with_root(
+        session: &Arc<Session>,
+        root: &Path,
+        name: &str,
+        files: &[&str],
+    ) -> crate::torrent_state::ManagedTorrentHandle {
+        let payload = root.join(name);
+        for f in files {
+            let p = payload.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, vec![0x37; 20 * 1024]).unwrap();
+        }
+        let torrent = create_torrent(
+            &payload,
+            CreateTorrentOptions {
+                piece_length: Some(16_384),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap()
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent),
+                Some(AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    output_folder_root: Some(root.to_string_lossy().into_owned()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        handle
+    }
+
+    #[tokio::test]
+    async fn completed_move_of_subfolder_torrent_reports_completed_root_and_album_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let completed = dir.path().join("complete");
+        let session = session_with_persistence(&out, &dir.path().join("db"), None).await;
+        let handle = add_finished_with_root(&session, &out, "Album", &["01.flac", "02.flac"]).await;
+        assert_eq!(handle.output_folder(), out.join("Album"));
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        let moved = completed.join("Album");
+        assert_eq!(handle.output_folder(), moved);
+        assert!(moved.join("01.flac").exists());
+        assert_eq!(qbit_save_path(&handle), completed.to_string_lossy());
+        assert_eq!(
+            qbit_content_path(&handle, "Album"),
+            moved.to_string_lossy(),
+            "content_path must be complete/Album, not complete/Album/Album"
+        );
+        assert_eq!(
+            crate::session_persistence::location_fields(&handle),
+            (moved.clone(), Some(completed.clone()))
+        );
+
+        // The same holds after a restart.
+        session.stop().await;
+        drop(handle);
+        drop(session);
+        let restarted = session_with_persistence(&out, &dir.path().join("db"), None).await;
+        let restored = restarted.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].output_folder(), moved);
+        assert_eq!(qbit_save_path(&restored[0]), completed.to_string_lossy());
+        assert_eq!(
+            qbit_content_path(&restored[0], "Album"),
+            moved.to_string_lossy()
+        );
+        restarted.stop().await;
+    }
+
+    #[tokio::test]
+    async fn restored_complete_torrent_is_not_moved_again_or_flattened() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let completed = dir.path().join("complete");
+        let session = session_with_persistence(&out, &dir.path().join("db"), None).await;
+        let handle =
+            add_finished_with_root(&session, &out, "Album", &["01.flac", "sub/02.flac"]).await;
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+        session.stop().await;
+        drop(handle);
+        drop(session);
+
+        // Restart with the completed folder configured: the restored, already
+        // complete torrent re-runs the completion path.
+        let restarted =
+            session_with_persistence(&out, &dir.path().join("db"), Some(completed.clone())).await;
+        let restored = restarted.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>());
+        let handle = &restored[0];
+        handle.wait_until_initialized().await.unwrap();
+        restarted
+            .move_completed_torrent(handle.id(), handle, completed.clone())
+            .await
+            .unwrap();
+
+        let moved = completed.join("Album");
+        assert_eq!(handle.output_folder(), moved);
+        assert!(moved.join("01.flac").exists());
+        assert!(moved.join("sub/02.flac").exists());
+        assert!(
+            !completed.join("01.flac").exists() && !completed.join("sub").exists(),
+            "files must not be flattened into the completed root"
+        );
+        assert_eq!(qbit_save_path(handle), completed.to_string_lossy());
+        restarted.stop().await;
+    }
+
+    #[tokio::test]
+    async fn download_folder_nested_in_completed_folder_is_still_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let completed = dir.path().join("complete");
+        let out = completed.join("incoming");
+        let session = session_with_persistence(&out, &dir.path().join("db"), None).await;
+        let handle = add_finished_with_root(&session, &out, "Album", &["01.flac"]).await;
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        let moved = completed.join("Album");
+        assert_eq!(handle.output_folder(), moved);
+        assert!(moved.join("01.flac").exists());
+        assert!(!out.join("Album").join("01.flac").exists());
+        assert_eq!(qbit_save_path(&handle), completed.to_string_lossy());
+        session.stop().await;
+    }
 }
