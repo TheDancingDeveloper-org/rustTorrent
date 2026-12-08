@@ -27,6 +27,10 @@ pub struct ExtendedHandshake<ByteBuf: ByteBufT> {
     pub complete_ago: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upload_only: Option<u32>,
+    /// `e`: 1 when the sender prefers or requires protocol encryption
+    /// (MSE/PE).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub e: Option<u32>,
 }
 
 impl ExtendedHandshake<ByteBuf<'_>> {

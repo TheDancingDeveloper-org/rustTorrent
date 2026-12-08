@@ -27,7 +27,9 @@ use tokio::time::timeout;
 use tracing::{Instrument, debug, trace, trace_span};
 
 use crate::{
+    mse_stream::{self, OutgoingPlan},
     read_buf::ReadBuf,
+    session::EncryptionMode,
     spawn_utils::BlockingSpawner,
     stream_connect::StreamConnector,
     type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
@@ -207,6 +209,58 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         .await
     }
 
+    /// Connect, then run the MSE handshake when the encryption mode asks for
+    /// it. In Prefer mode a failed handshake is retried once in plaintext on a
+    /// fresh connection and the peer is remembered (see
+    /// [`crate::mse_stream::MSE_UNSUPPORTED_TTL`]). Every failure here is an
+    /// ordinary connect error, never a ban.
+    async fn connect_maybe_encrypted(
+        &self,
+        connect_timeout: Duration,
+        rwtimeout: Duration,
+    ) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
+        let mse = self.connector.mse();
+        let connect = || {
+            with_timeout(
+                "connecting",
+                connect_timeout,
+                self.connector.connect(self.addr),
+            )
+        };
+        let (provide, fallback) = match mse.outgoing_plan(self.addr) {
+            OutgoingPlan::Plaintext => return connect().await,
+            OutgoingPlan::Mse { provide, fallback } => (provide, fallback),
+        };
+
+        let (ckind, mut read, mut write) = connect().await?;
+        let res = with_timeout(
+            "MSE handshake",
+            rwtimeout,
+            mse_stream::initiate(&mut read, &mut write, self.info_hash.0, provide)
+                .map_err(|e| Error::Anyhow(anyhow::Error::new(e).context("MSE handshake"))),
+        )
+        .await;
+        match res {
+            Ok(est) => {
+                mse.counters.mse_out_ok(1);
+                trace!(method = ?est.method, "outgoing MSE handshake done");
+                let (read, write) = mse_stream::wrap(read, write, est);
+                Ok((ckind, read, write))
+            }
+            Err(e) if fallback => {
+                debug!("MSE handshake failed, retrying in plaintext: {e:#}");
+                mse.counters.mse_out_fallback(1);
+                mse.mark_unsupported(self.addr);
+                drop((read, write));
+                connect().await
+            }
+            Err(e) => {
+                mse.counters.mse_fail(1);
+                Err(e)
+            }
+        }
+    }
+
     pub async fn manage_peer_outgoing(
         &self,
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
@@ -224,12 +278,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let now = Instant::now();
-        let (ckind, mut read, mut write) = with_timeout(
-            "connecting",
-            connect_timeout,
-            self.connector.connect(self.addr),
-        )
-        .await?;
+        let (ckind, mut read, mut write) = self
+            .connect_maybe_encrypted(connect_timeout, rwtimeout)
+            .await?;
 
         async move {
             self.handler.on_connected(now.elapsed());
@@ -308,6 +359,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             let mut my_extended = ExtendedHandshake::new();
             my_extended.v = Some(ByteBuf(crate::client_name_and_version().as_bytes()));
             my_extended.yourip = Some(self.addr.ip().into());
+            // BEP 10 `e`: we accept (and prefer or require) encrypted connections.
+            if self.connector.mse().mode() != EncryptionMode::Disabled {
+                my_extended.e = Some(1);
+            }
             self.handler
                 .update_my_extended_handshake(&mut my_extended)
                 .map_err(Error::Anyhow)?;

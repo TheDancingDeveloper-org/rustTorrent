@@ -12,6 +12,8 @@ use crate::{Session, torrent_state::peers::stats::AggregatePeerStatsAtomic};
 
 pub mod snapshot;
 
+pub use crate::mse_stream::MseCountersSnapshot;
+
 gen_stats!(SessionCountersAtomic SessionCountersSnapshot, [
     fetched_bytes u64,
     uploaded_bytes u64,
@@ -72,6 +74,10 @@ impl Session {
     }
 
     pub fn stats_snapshot(&self) -> SessionStatsSnapshot {
-        SessionStatsSnapshot::from((&*self.stats, self.connector.stats().snapshot()))
+        SessionStatsSnapshot::from((
+            &*self.stats,
+            self.connector.stats().snapshot(),
+            self.connector.mse().counters.snapshot(),
+        ))
     }
 }

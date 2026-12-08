@@ -15,8 +15,8 @@ use scheduler::encode_limit;
 /// How often a running session saves torrent state when no interval is configured.
 const PERSIST_INTERVAL: Duration = Duration::from_secs(60);
 pub use types::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, ListOnlyResponse, SessionOptions,
-    SessionPersistenceConfig,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, EncryptionMode, ListOnlyResponse,
+    SessionOptions, SessionPersistenceConfig,
 };
 // Public API: used by the CLI binary
 pub(crate) use types::CheckedIncomingConnection;
@@ -615,6 +615,7 @@ impl Session {
                 .await
                 .context("error creating stream connector")?,
             );
+            stream_connector.mse().set_mode(opts.encryption);
 
             crate::safe_fetch::set_allowlist(opts.fetch_allowlist.clone());
             let blocklist = if let Some(blocklist_url) = opts.blocklist_url {
