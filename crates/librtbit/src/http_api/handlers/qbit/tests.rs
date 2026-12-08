@@ -2204,17 +2204,29 @@ mod completed_move {
         // Seeding reads from the new files, not from stale handles to the
         // deleted sources: an open handle to a deleted file would still return
         // the old bytes, so change the new copies in place and expect to see that.
-        for (file_id, f) in files.iter().enumerate() {
-            std::fs::write(completed.join(f), vec![0x55u8; 20 * 1024]).unwrap();
+        // File ids follow the torrent's own file order, which comes from the
+        // directory walk at creation and differs between filesystems, so map
+        // each id to its path through the metadata rather than `files`.
+        let torrent_files: Vec<std::path::PathBuf> = handle
+            .with_metadata(|m| {
+                m.file_infos
+                    .iter()
+                    .map(|fi| fi.relative_filename.clone())
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(torrent_files.len(), files.len());
+        for (file_id, relative) in torrent_files.iter().enumerate() {
+            let new_file = completed.join(relative);
+            std::fs::write(&new_file, vec![0x55u8; 20 * 1024]).unwrap();
             let mut buf = vec![0u8; 1024];
             read_through_storage(&handle, file_id, 0, &mut buf).unwrap();
             assert!(
                 buf.iter().all(|b| *b == 0x55),
-                "file {file_id} is not read from its new location: first bytes {:02x?} \
-                 (0x37 = stale handle to the old file, 0x55 = new file), new file {:?}, \
-                 override {:?}",
+                "file {file_id} ({relative:?}) is not read from its new location: first \
+                 bytes {:#04x?} (0x37 = stale handle to the old file, 0x55 = new file), \
+                 new file {new_file:?}, override {:?}",
                 &buf[..8],
-                completed.join(f),
                 handle.output_folder()
             );
         }
