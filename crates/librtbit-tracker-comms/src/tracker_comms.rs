@@ -76,6 +76,13 @@ impl TrackerCommsStats {
 
 pub trait TorrentStatsProvider: Send + Sync {
     fn get(&self) -> TrackerCommsStats;
+
+    /// Encryption to advertise in HTTP announces. Read on every announce, so a
+    /// runtime mode change shows up in the next one. UDP trackers have no such
+    /// field and ignore it.
+    fn crypto(&self) -> tracker_comms_http::TrackerCrypto {
+        tracker_comms_http::TrackerCrypto::None
+    }
 }
 
 impl TorrentStatsProvider for () {
@@ -432,6 +439,7 @@ impl TrackerComms {
             numwant: None,
             key: Some(self.key),
             trackerid: None,
+            crypto: self.stats.crypto(),
         };
 
         let mut url = tracker_url.clone();
@@ -654,5 +662,99 @@ mod retry_tests {
         assert_eq!(tracker_retry_delay(2), Duration::from_secs(20));
         assert_eq!(tracker_retry_delay(3), Duration::from_secs(40));
         assert_eq!(tracker_retry_delay(20), TRACKER_RETRY_CAP);
+    }
+}
+
+#[cfg(test)]
+mod crypto_announce_tests {
+    use super::*;
+    use crate::tracker_comms_http::TrackerCrypto;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Stats(Arc<AtomicU8>);
+
+    impl TorrentStatsProvider for Stats {
+        fn get(&self) -> TrackerCommsStats {
+            Default::default()
+        }
+        fn crypto(&self) -> TrackerCrypto {
+            match self.0.load(Ordering::Relaxed) {
+                1 => TrackerCrypto::Support,
+                2 => TrackerCrypto::Require,
+                _ => TrackerCrypto::None,
+            }
+        }
+    }
+
+    /// Serve one canned tracker response per connection; return each request line.
+    async fn announce_once(
+        comms: &TrackerComms,
+        url: &Url,
+        lines: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) -> String {
+        comms.tracker_one_request_http(url, None).await.unwrap();
+        lines.recv().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn http_announce_carries_crypto_param_and_follows_runtime_mode() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let _ = line_tx.send(req.lines().next().unwrap_or("").to_string());
+                let body = b"d8:intervali1800e5:peers0:e";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                sock.write_all(head.as_bytes()).await.unwrap();
+                sock.write_all(body).await.unwrap();
+            }
+        });
+
+        let mode = Arc::new(AtomicU8::new(0));
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let id = Id20::new([9u8; 20]);
+        let comms = TrackerComms {
+            info_hash: id,
+            peer_id: id,
+            stats: Box::new(Stats(mode.clone())),
+            force_tracker_interval: None,
+            tx,
+            announce_port: AnnouncePort::new(std::num::NonZeroU16::new(6881)),
+            reqwest_client: reqwest::Client::new(),
+            key: 1,
+            status: None,
+        };
+        let url = Url::parse(&format!("http://{addr}/announce")).unwrap();
+
+        // Disabled: neither parameter.
+        let l = announce_once(&comms, &url, &mut line_rx).await;
+        assert!(!l.contains("crypto"), "{l}");
+        // Prefer.
+        mode.store(1, Ordering::Relaxed);
+        let l = announce_once(&comms, &url, &mut line_rx).await;
+        assert!(
+            l.contains("&supportcrypto=1") && !l.contains("requirecrypto"),
+            "{l}"
+        );
+        // Required, changed at runtime: the very next announce reflects it.
+        mode.store(2, Ordering::Relaxed);
+        let l = announce_once(&comms, &url, &mut line_rx).await;
+        assert!(
+            l.contains("&requirecrypto=1") && !l.contains("supportcrypto"),
+            "{l}"
+        );
+        // And back to disabled.
+        mode.store(0, Ordering::Relaxed);
+        let l = announce_once(&comms, &url, &mut line_rx).await;
+        assert!(!l.contains("crypto"), "{l}");
     }
 }

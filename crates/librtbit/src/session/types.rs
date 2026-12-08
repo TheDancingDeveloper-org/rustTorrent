@@ -518,6 +518,10 @@ pub(super) struct PeerRxTorrentInfo {
 }
 
 impl tracker_comms::TorrentStatsProvider for PeerRxTorrentInfo {
+    fn crypto(&self) -> tracker_comms::TrackerCrypto {
+        tracker_crypto_for(self.session.encryption_mode())
+    }
+
     fn get(&self) -> tracker_comms::TrackerCommsStats {
         let mt = self.session.with_torrents(|torrents| {
             for (_, mt) in torrents {
@@ -550,5 +554,27 @@ impl tracker_comms::TorrentStatsProvider for PeerRxTorrentInfo {
                 TS::Error => S::None,
             },
         }
+    }
+}
+
+/// Map the session's encryption mode to the HTTP announce parameter.
+pub(super) fn tracker_crypto_for(mode: EncryptionMode) -> tracker_comms::TrackerCrypto {
+    match mode {
+        EncryptionMode::Disabled => tracker_comms::TrackerCrypto::None,
+        EncryptionMode::Prefer => tracker_comms::TrackerCrypto::Support,
+        EncryptionMode::Required => tracker_comms::TrackerCrypto::Require,
+    }
+}
+
+#[cfg(test)]
+mod tracker_crypto_tests {
+    use super::*;
+
+    #[test]
+    fn mode_maps_to_announce_param() {
+        use tracker_comms::TrackerCrypto as C;
+        assert_eq!(tracker_crypto_for(EncryptionMode::Disabled), C::None);
+        assert_eq!(tracker_crypto_for(EncryptionMode::Prefer), C::Support);
+        assert_eq!(tracker_crypto_for(EncryptionMode::Required), C::Require);
     }
 }
