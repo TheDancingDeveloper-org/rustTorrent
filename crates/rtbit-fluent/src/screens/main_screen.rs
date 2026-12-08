@@ -1525,7 +1525,7 @@ impl Render for MainScreen {
         let components = &cx.theme().components;
         let (header_height, row_height) = (
             px(components.content_tab_strip_height),
-            px(components.menu_item_height),
+            px(components.list_item_height),
         );
         let geometry = self.table_geometry.clone();
         let toolbar = div()
