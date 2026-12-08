@@ -36,6 +36,9 @@ backon = "1.6"
 itertools = "0.15"
 serde_with = "3"
 
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "net", "io-util"] }
+
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 
