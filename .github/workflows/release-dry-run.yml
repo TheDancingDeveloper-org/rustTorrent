@@ -155,9 +155,11 @@ jobs:
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
-          target/release-github/rtbit server start "$work/downloads" \
-            --persistence-location "$work/session" \
-            --http-api-listen-addr 127.0.0.1:3391 --disable-dht &
+          # --http-api-listen-addr and --disable-dht are global options: they
+          # go before the `server start` subcommand.
+          target/release-github/rtbit \
+            --http-api-listen-addr 127.0.0.1:3391 --disable-dht \
+            server start --persistence-location "$work/session" "$work/downloads" &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
           code=000
