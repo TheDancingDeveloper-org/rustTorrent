@@ -3,6 +3,7 @@ name = "rtbit"
 version = "0.2.0-beta.5"
 authors = ["AusAgentSmith <admin@rusttorrent.dev>"]
 edition = "2024"
+rust-version.workspace = true
 description = "A bittorrent command line client and server."
 license = "Apache-2.0"
 documentation = "https://rusttorrent.dev"
