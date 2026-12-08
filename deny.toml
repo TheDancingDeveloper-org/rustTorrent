@@ -28,7 +28,6 @@ ignore = [
     { id = "RUSTSEC-2026-0543", reason = "Accepted 2026-12-08: chrono is flagged unmaintained with no safe upgrade; used directly by swarmforge/swarmforge-dht and via the pinned gpui tree. Plan a migration (e.g. jiff) separately." },
     { id = "RUSTSEC-2026-0542", reason = "Accepted 2026-12-08: humantime is flagged unmaintained with no safe upgrade; used only by the rtbit CLI crate. Replace separately." },
     { id = "RUSTSEC-2024-0429", reason = "Accepted 2026-12-08: glib VariantStrIter unsoundness is transitive through the desktop (gtk/tauri) tree; rustTorrent does not call VariantStrIter. Needs a gtk-rs major from upstream." },
-    { id = "RUSTSEC-2026-0459", reason = "Accepted 2026-12-08: libsqlite3-sys 0.37 bundles the affected SQLite; the fix needs >=0.39.0, which requires a rusqlite major bump beyond this semver-compatible change. Migrate separately." },
 ]
 
 [licenses]
