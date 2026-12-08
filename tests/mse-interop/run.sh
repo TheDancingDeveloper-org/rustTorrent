@@ -35,7 +35,7 @@ driver() {
   docker run --rm --network "$net" --user "$uid:$gid" \
     -v "$dir/interop.py:/interop.py:ro" -v "$work:/work" ${driver_mounts[@]+"${driver_mounts[@]}"} \
     -e QBIT_HOST="$qbit" -e RTBIT_HOST="$rtbit" \
-    -e MSE_INTEROP_DEADLINE="${MSE_INTEROP_DEADLINE:-180}" \
+    -e MSE_INTEROP_DEADLINE="${MSE_INTEROP_DEADLINE:-90}" \
     -e MSE_INTEROP_STALL_WINDOW="${MSE_INTEROP_STALL_WINDOW:-20}" \
     "$DRIVER_IMAGE" python3 -I /interop.py "$@"
 }
@@ -100,7 +100,7 @@ for cell in "${cells[@]}"; do
   docker run --detach --name "$rtbit" --network "$net" \
     -e PUID="$uid" -e PGID="$gid" \
     -e RTBIT_ENCRYPTION="$rt" \
-    -e RUST_LOG="info,librtbit=debug" \
+    -e RUST_LOG="info,librtbit=debug,librtbit::peer_connection=trace,librtbit::mse_stream=trace" \
     -e RTBIT_HTTP_API_LISTEN_ADDR=0.0.0.0:3030 \
     -e RTBIT_HTTP_BASIC_AUTH_USERPASS=mse:interop-password \
     -e RTBIT_LISTEN_PORT=4240 \
@@ -128,7 +128,7 @@ for cell in "${cells[@]}"; do
     driver check-pcap "/work/cell-$rt-$qb.json" /pcap/cell.pcap || status=1
   else
     # Peer-level debug lines (why connections ended), not the start-up banner.
-    docker logs "$rtbit" 2>&1 | grep -v -e 'rss' -e 'ls.io' -e '^ *$' | tail -60 | sed 's/^/   rtbit: /' >&2 || true
+    docker logs "$rtbit" 2>&1 | grep -v -e 'rss' -e 'ls.io' -e '^ *$' | tail -200 | sed 's/^/   rtbit: /' >&2 || true
     # Wire summary: SYN/FIN/RST and the first packets, so a drop after the handshake is visible.
     docker run --rm -v "$pcap:/pcap:ro" --entrypoint tcpdump "$CAPTURE_IMAGE" -nn -r /pcap/cell.pcap 2>&1 | head -60 | sed 's/^/   pcap: /' >&2 || true
     docker logs --tail 20 "$qbit" 2>&1 | sed 's/^/   qbit: /' >&2 || true

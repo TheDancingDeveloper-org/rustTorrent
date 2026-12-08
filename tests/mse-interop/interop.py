@@ -28,7 +28,7 @@ QBIT_API_PORT = 8080
 QBIT_BT_PORT = 6881
 RTBIT_HOST = os.environ.get("RTBIT_HOST", "rtbit")
 RTBIT_USERPASS = os.environ.get("RTBIT_USERPASS", "mse:interop-password")
-DEADLINE = float(os.environ.get("MSE_INTEROP_DEADLINE", "180"))
+DEADLINE = float(os.environ.get("MSE_INTEROP_DEADLINE", "90"))
 STALL_WINDOW = float(os.environ.get("MSE_INTEROP_STALL_WINDOW", "20"))
 PLAIN_MARK = b"BitTorrent protocol"
 PAYLOAD_SIZE = 3 * 1024 * 1024
@@ -105,7 +105,7 @@ def make_torrent(directory):
         f.write(hashlib.sha256(data).hexdigest() + "\n")
 
 
-def retry(what, fn, deadline=DEADLINE):
+def retry(what, fn, deadline=120.0):
     end = time.monotonic() + deadline
     last = None
     while time.monotonic() < end:
@@ -146,26 +146,47 @@ def qbit(method, path, form=None, files=None):
         return r.read()
 
 
-def qbit_set_mode(mode):
+def qbit_set_base():
+    """Settings that never change between cells; set once, before the torrent is added.
+
+    Re-sending listen_port per cell made libtorrent rebind its listen sockets
+    right before rtbit dialled in, so only the encryption policy is per cell.
+    """
     prefs = {
-        "encryption": QBIT_PREF[mode],
         "dht": False,
         "pex": False,
         "lsd": False,
         "upnp": False,
+        "natpmp": False,
         "queueing_enabled": False,
         "listen_port": QBIT_BT_PORT,
         "max_ratio_enabled": False,
+        "max_seeding_time_enabled": False,
+        "anonymous_mode": False,
+        "ip_filter_enabled": False,
+        "limit_lan_peers": False,
+        "dl_limit": 0,
+        "up_limit": 0,
+        "alt_dl_limit": 0,
+        "alt_up_limit": 0,
+        "scheduler_enabled": False,
+        "max_connec_per_torrent": 0,
+        "max_uploads_per_torrent": 0,
     }
     qbit("POST", "/api/v2/app/setPreferences", form={"json": json.dumps(prefs)})
+
+
+def qbit_set_mode(mode):
+    qbit("POST", "/api/v2/app/setPreferences", form={"json": json.dumps({"encryption": QBIT_PREF[mode]})})
     got = json.loads(qbit("GET", "/api/v2/app/preferences"))
     if got.get("encryption") != QBIT_PREF[mode]:
         fail(f"qBittorrent did not take encryption={QBIT_PREF[mode]} (got {got.get('encryption')})")
 
 
 def seed():
-    qbit_set_mode("prefer")
     retry("qBittorrent API", lambda: qbit("GET", "/api/v2/app/version"))
+    qbit_set_base()
+    qbit_set_mode("prefer")
     with open(os.path.join(WORK, "payload.torrent"), "rb") as f:
         torrent = f.read()
     qbit(
@@ -210,7 +231,12 @@ def diagnose(rt, tid):
     show("rtbit peer_stats", lambda: rt.call("GET", f"/torrents/{tid}/peer_stats?state=all"))
     show("rtbit stats", lambda: rt.call("GET", f"/torrents/{tid}/stats/v1"))
     show("qbit torrent", lambda: json.loads(qbit("GET", "/api/v2/torrents/info")))
-    show("qbit peers", lambda: json.loads(qbit("GET", "/api/v2/log/peers")))
+    def qbit_torrent_peers():
+        h = json.loads(qbit("GET", "/api/v2/torrents/info"))[0]["hash"]
+        return json.loads(qbit("GET", f"/api/v2/sync/torrentPeers?hash={h}&rid=0"))
+
+    show("qbit torrent peers", qbit_torrent_peers)
+    show("qbit peer log", lambda: json.loads(qbit("GET", "/api/v2/log/peers")))
     show("qbit log", lambda: json.loads(qbit("GET", "/api/v2/log/main")))
 
 

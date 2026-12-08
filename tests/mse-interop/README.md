@@ -32,7 +32,7 @@ Asserted per cell (`interop.py`, table `CELLS`):
    appears on the wire. Plaintext cells must show it, which proves the capture
    works.
 
-Deadlines (`MSE_INTEROP_DEADLINE`, default 180 s) only guard failures. The
+Deadlines (`MSE_INTEROP_DEADLINE`, default 90 s) only guard failures. The
 "stalls" cells need a fixed window (`MSE_INTEROP_STALL_WINDOW`, default 20 s)
 because absence cannot be observed any other way; `required` x `disable` also
 waits for `mse_fail`.
