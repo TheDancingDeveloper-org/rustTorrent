@@ -100,6 +100,13 @@ that label was retired on 2026-10-21. No workflow targets GCP or spot labels.
 The runner-policy gate only requires a literal `self-hosted` and no dynamic
 `runs-on`, so the new labels need no allowlist change.
 
+## MSE interop runs in the merge queue and on dispatch only
+
+`mse-interop.yml` runs `tests/mse-interop/run.sh` (rtbit against qBittorrent in
+all nine protocol-encryption mode pairs, plus a pcap check) on `merge_group`
+and `workflow_dispatch`, on `[self-hosted, linux, docker]`. It has no
+`pull_request` trigger and is not a required check, so it never gates a PR.
+
 ## CodeQL runs on tagged releases and manual dispatch only
 
 `codeql.yml` (advanced setup, `rust` and `javascript-typescript`) has no

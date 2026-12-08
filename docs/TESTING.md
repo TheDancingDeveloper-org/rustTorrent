@@ -121,6 +121,14 @@ and rustTorrent. Through Sonarr's API it configures rustTorrent as a
 qBittorrent download client, runs Sonarr's own connection test, saves the
 client, and checks Sonarr's health reports no download-client problem.
 
+**MSE/PE interop (merge queue).** `tests/mse-interop/run.sh` runs rtbit in each
+of `--encryption disabled|prefer|required` against qBittorrent (libtorrent) in
+the same three modes, transfers a small torrent per cell, and asserts the
+outcome, rtbit's `/stats` mse counters and a pcap showing `BitTorrent protocol`
+never crosses the wire where MSE is used. It needs docker and runs in
+`.github/workflows/mse-interop.yml` on `merge_group` and `workflow_dispatch`
+only. See `tests/mse-interop/README.md`.
+
 Both container checks run in `.github/workflows/compat-nightly.yml` (nightly
 and on dispatch, against `:staging` by default). The diff job reports without
 failing until the known gaps are closed. Dispatch it with `strict_diff` to gate
