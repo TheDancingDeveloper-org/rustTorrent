@@ -44,7 +44,34 @@ export function checkDist(root) {
       }
     }
   }
+  missing.push(...checkIndexHtml(root));
   return missing;
+}
+
+/**
+ * index.html is served under /web/, so every src/href must be relative to the
+ * page and resolve to a file in dist. Absolute paths ("/assets/x.js") and
+ * URLs with a scheme or host resolve against the server root and 404.
+ * @param {string} root
+ * @returns {string[]}
+ */
+export function checkIndexHtml(root) {
+  const index = path.join(root, "index.html");
+  if (!fs.existsSync(index)) return ["index.html: missing"];
+  const html = fs.readFileSync(index, "utf-8");
+  /** @type {string[]} */
+  const bad = [];
+  for (const m of html.matchAll(/\b(?:src|href)\s*=\s*["']([^"']*)["']/gi)) {
+    const ref = m[1];
+    if (ref.startsWith("#") || ref.startsWith("data:")) continue;
+    if (ref.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(ref)) {
+      bad.push(`index.html -> ${ref} (not relative to the page)`);
+      continue;
+    }
+    const target = path.resolve(root, ref.split(/[?#]/)[0]);
+    if (!fs.existsSync(target)) bad.push(`index.html -> ${ref} (missing)`);
+  }
+  return bad;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

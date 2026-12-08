@@ -89,6 +89,18 @@ jobs:
             sleep 1
           done
           test "$code" = 200 || { echo "::error::GET /web/ returned $code, expected 200"; exit 1; }
+          # A 200 index.html is not enough: every src/href it references must
+          # also load relative to /web/ (an absolute /assets/ path 404s, WI-5316).
+          index="$(curl -fsS http://127.0.0.1:3391/web/)"
+          refs="$(printf '%s' "$index" | grep -oE '(src|href)="[^"]+"' | sed -E 's/^(src|href)="//; s/"$//')"
+          test -n "$refs" || { echo "::error::/web/ index.html references no assets"; exit 1; }
+          for ref in $refs; do
+            case "$ref" in
+              /* | *://*) echo "::error::index.html references non-relative URL $ref"; exit 1 ;;
+            esac
+            acode="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:3391/web/${ref#./}" || true)"
+            test "$acode" = 200 || { echo "::error::GET /web/${ref#./} returned $acode, expected 200"; exit 1; }
+          done
       - name: Build Windows artifact
         shell: bash
         run: |
