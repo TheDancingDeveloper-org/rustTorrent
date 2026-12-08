@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use tracing::{info, warn};
 
@@ -156,7 +156,18 @@ impl RssMonitor {
                 .unwrap_or(0);
 
             // Extract published date
-            let published_at = entry.published.or(entry.updated);
+            // feed-rs 3.1 reports jiff timestamps; the stored model uses chrono.
+            let published_at = entry
+                .published
+                .as_ref()
+                .or(entry.updated.as_ref())
+                .and_then(|d| {
+                    let ts = d.timestamp();
+                    DateTime::<Utc>::from_timestamp(
+                        ts.as_second(),
+                        ts.subsec_nanosecond().max(0) as u32,
+                    )
+                });
 
             // Persist ALL items to DB (regardless of filter)
             let item = RssItem {
