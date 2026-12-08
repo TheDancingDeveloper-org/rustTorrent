@@ -130,7 +130,7 @@ librqbit-utp = "0.7"
 lru = "0.19"
 memchr = "2"
 memmap2 = "0.9"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 mime_guess = { version = "2", default-features = false }
 network-interface = "2"
 nix = "0.32"
@@ -175,4 +175,4 @@ uuid = "1"
 walkdir = "2"
 tauri-plugin-notification = "2"
 open = "5"
-windows = "0.62"
+windows = "0.101"
