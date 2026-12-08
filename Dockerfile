@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Multi-stage build: compile rtbit with webui from source, output minimal scratch image.
 
-FROM rust:1.99-alpine AS builder
+FROM rust:1.100-alpine AS builder
 
 RUN apk update && apk add clang lld npm pkgconf musl-dev openssl-dev openssl-libs-static curl git
 

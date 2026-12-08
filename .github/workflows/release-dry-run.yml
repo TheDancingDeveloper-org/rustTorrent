@@ -57,21 +57,21 @@ jobs:
           echo %CARGO_HOME%\bin>> %GITHUB_PATH%
           echo C:\Program Files\Git\bin>> %GITHUB_PATH%
       # CARGO_HOME and RUSTUP_HOME come from the runner's .env. The toolchain
-      # matches the Linux jobs (1.95); MSVC and the Windows SDK are on the box.
+      # matches the Linux jobs (1.100); MSVC and the Windows SDK are on the box.
       - name: Install Rust toolchain
         # cmd, not powershell: the runner writes a temp .ps1, which the box's
         # execution policy refuses to run.
         shell: cmd
         run: |
-          rustup toolchain install 1.95 --profile minimal --target x86_64-pc-windows-msvc
+          rustup toolchain install 1.100 --profile minimal --target x86_64-pc-windows-msvc
           if errorlevel 1 exit /b 1
-          rustc +1.95 --version
+          rustc +1.100 --version
       - name: Build rtbit-fluent (native Windows)
         # Git\bin is first on PATH (Add cargo to PATH), so `bash` is Git Bash,
         # not the System32 WSL launcher; the first run lines assert that.
         shell: bash
         env:
-          RUSTUP_TOOLCHAIN: "1.95"
+          RUSTUP_TOOLCHAIN: "1.100"
         run: |
           set -euo pipefail
           echo "BASH_VERSION=$BASH_VERSION uname=$(uname -s)"
@@ -122,7 +122,7 @@ jobs:
           printf 'dry run for v%s\n' "$version"
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: "1.95"
+          toolchain: "1.100"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24

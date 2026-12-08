@@ -42,7 +42,7 @@ See [TESTING.md](TESTING.md#webui-api-v2-compatibility-client-replay-and-differe
 
 The `rust` job excludes `rtbit-desktop` because the shared runners have no
 webkit. The `desktop` job builds, lints (clippy `-D warnings`) and tests
-`rtbit-desktop` and `rtbit-desktop-menu` inside the pinned `rust:1.95-bookworm`
+`rtbit-desktop` and `rtbit-desktop-menu` inside the pinned `rust:1.100-bookworm`
 container with the webkit and GTK `-dev` packages
 (`packaging/scripts/check-desktop.sh`). The merge queue runs it on every
 entry. It is not a required check yet.
