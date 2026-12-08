@@ -2085,4 +2085,65 @@ mod completed_move {
         assert!(completed.join("single.bin").exists());
         session.stop().await;
     }
+
+    /// Read `buf.len()` bytes at `offset` of file `file_id` through the
+    /// torrent's own storage handles (what seeding reads from).
+    fn read_through_storage(
+        handle: &crate::torrent_state::ManagedTorrentHandle,
+        file_id: usize,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> anyhow::Result<()> {
+        let g = handle.locked.read();
+        let files = match &g.state {
+            crate::ManagedTorrentState::Paused(p) => &*p.files,
+            crate::ManagedTorrentState::Live(l) => &*l.files,
+            s => anyhow::bail!("unexpected state {}", s.name()),
+        };
+        files.pread_exact(file_id, offset, buf)
+    }
+
+    #[tokio::test]
+    async fn cross_device_fallback_reanchors_live_torrent_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        // Force the copy+delete fallback (as for separate volumes).
+        session
+            .force_copy_fallback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let files = ["a.bin", "sub/b.bin"];
+        let handle = add_finished(&session, &data, &files).await;
+        session.unpause(&handle).await.unwrap();
+        assert!(handle.live().is_some(), "torrent should be seeding");
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        for f in files {
+            assert!(completed.join(f).exists());
+            assert!(!data.join(f).exists(), "{f} should be deleted from source");
+        }
+        assert!(!data.join("sub").exists(), "emptied subdir is pruned");
+        assert!(handle.live().is_some(), "torrent resumes seeding");
+        assert_eq!(qbit_save_path(&handle), completed.to_string_lossy());
+
+        // Seeding reads from the new files, not from stale handles to the
+        // deleted sources: an open handle to a deleted file would still return
+        // the old bytes, so change the new copies in place and expect to see that.
+        for (file_id, f) in files.iter().enumerate() {
+            std::fs::write(completed.join(f), vec![0x55u8; 20 * 1024]).unwrap();
+            let mut buf = vec![0u8; 1024];
+            read_through_storage(&handle, file_id, 0, &mut buf).unwrap();
+            assert!(
+                buf.iter().all(|b| *b == 0x55),
+                "file {file_id} is not read from its new location"
+            );
+        }
+        session.stop().await;
+    }
 }

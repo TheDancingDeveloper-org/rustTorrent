@@ -142,6 +142,10 @@ pub struct Session {
 
     // Runtime settings
     output_folder: RwLock<PathBuf>,
+    /// Test seam: skip the same-filesystem relocation so the cross-device
+    /// copy fallback runs.
+    #[cfg(test)]
+    pub(crate) force_copy_fallback: std::sync::atomic::AtomicBool,
     peer_opts: PeerConnectionOptions,
     /// Live overrides of the session peer timeouts, in seconds. 0 means unset
     /// (the startup value in `peer_opts` applies). Set from the Advanced tab.
@@ -729,6 +733,8 @@ impl Session {
                 startup_advanced: saved_advanced,
                 spawner: spawner.clone(),
                 output_folder: RwLock::new(resolved_output_folder),
+                #[cfg(test)]
+                force_copy_fallback: Default::default(),
                 next_id: AtomicUsize::new(0),
                 db: RwLock::new(Default::default()),
                 _cancellation_token_drop_guard: token.clone().drop_guard(),
@@ -2225,7 +2231,18 @@ impl Session {
         // folder (so the WebUI API reports the new save_path/content_path) and
         // persists it, so a restart keeps seeding from the moved files. A failed
         // relocation is rolled back and leaves the old location in place.
-        match self.set_location(handle, dest_base.clone()).await {
+        #[cfg(test)]
+        let skip_relocation = self
+            .force_copy_fallback
+            .load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let skip_relocation = false;
+        let relocated = if skip_relocation {
+            Err(anyhow::anyhow!("same-filesystem relocation skipped"))
+        } else {
+            self.set_location(handle, dest_base.clone()).await
+        };
+        match relocated {
             Ok(()) => {
                 if current_output != session_output
                     && let Err(e) = tokio::fs::remove_dir(&current_output).await
@@ -2247,52 +2264,75 @@ impl Session {
             }
         }
 
-        // Create the destination base directory
+        // Cross-device fallback: copy every file under `dest_base` first (the
+        // sources stay in place), then re-open the torrent's storage there, and
+        // only then delete the sources. The torrent keeps seeding from the new
+        // files with no restart, and any failure before the re-open leaves the
+        // old location (and its files) untouched.
         tokio::fs::create_dir_all(&dest_base)
             .await
             .with_context(|| format!("error creating completed directory {dest_base:?}"))?;
 
-        // Move each file
+        let mut copied: Vec<PathBuf> = Vec::new();
+        let copy_result: anyhow::Result<()> = async {
+            for fi in metadata.file_infos.iter() {
+                if fi.attrs.padding {
+                    continue;
+                }
+                let src = current_output.join(&fi.relative_filename);
+                let dst = dest_base.join(&fi.relative_filename);
+                if let Some(parent) = dst.parent() {
+                    tokio::fs::create_dir_all(parent)
+                        .await
+                        .with_context(|| format!("error creating directory {parent:?}"))?;
+                }
+                tokio::fs::copy(&src, &dst)
+                    .await
+                    .with_context(|| format!("error copying {src:?} to {dst:?}"))?;
+                copied.push(dst);
+            }
+            Ok(())
+        }
+        .await;
+        let reopen_result = match copy_result {
+            Ok(()) => {
+                self.with_writes_paused(handle, |h| h.reopen_storage_at(dest_base.clone()))
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = reopen_result {
+            for dst in &copied {
+                let _ = tokio::fs::remove_file(dst).await;
+            }
+            return Err(e);
+        }
+
+        // The torrent now reads from `dest_base` and the new location is
+        // persisted; drop the old copies.
         for fi in metadata.file_infos.iter() {
             if fi.attrs.padding {
                 continue;
             }
-
             let src = current_output.join(&fi.relative_filename);
-            let dst = dest_base.join(&fi.relative_filename);
-
-            // Create parent directories for the destination if needed
-            if let Some(parent) = dst.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .with_context(|| format!("error creating directory {parent:?}"))?;
-            }
-
-            // Try rename first (fast, same filesystem)
-            match tokio::fs::rename(&src, &dst).await {
-                Ok(()) => {
-                    debug!(id, ?src, ?dst, "moved file via rename");
-                }
-                Err(rename_err) => {
-                    // Rename failed (likely cross-device), fall back to copy + delete
-                    debug!(
-                        id,
-                        ?src,
-                        ?dst,
-                        "rename failed ({rename_err}), falling back to copy+delete"
-                    );
-                    tokio::fs::copy(&src, &dst)
-                        .await
-                        .with_context(|| format!("error copying {src:?} to {dst:?}"))?;
-                    tokio::fs::remove_file(&src).await.with_context(|| {
-                        format!("error removing source file {src:?} after copy")
-                    })?;
-                    debug!(id, ?src, ?dst, "moved file via copy+delete");
-                }
+            if let Err(e) = tokio::fs::remove_file(&src).await {
+                warn!(id, ?src, "error removing source file after copy: {e}");
             }
         }
-
-        // Try to clean up empty source directories
+        // Best-effort prune of emptied source subdirectories, deepest first.
+        let mut dirs: std::collections::BTreeSet<PathBuf> = Default::default();
+        for fi in metadata.file_infos.iter() {
+            let mut dir = fi.relative_filename.parent();
+            while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
+                dirs.insert(d.to_owned());
+                dir = d.parent();
+            }
+        }
+        let mut dirs: Vec<_> = dirs.into_iter().collect();
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for d in dirs {
+            let _ = tokio::fs::remove_dir(current_output.join(d)).await;
+        }
         if current_output != session_output
             && let Err(e) = tokio::fs::remove_dir(&current_output).await
         {
@@ -2304,12 +2344,6 @@ impl Session {
         }
 
         info!(id, ?dest_base, "completed torrent moved successfully");
-
-        // The files now live under `dest_base`: make that the torrent's effective
-        // output folder and persist it. Only reached after every file moved, so a
-        // failed move (an early `?` above) keeps reporting the old location.
-        *handle.shared().output_folder_override.write() = dest_base.clone();
-        self.try_update_persistence_metadata(handle).await;
 
         Ok(())
     }
