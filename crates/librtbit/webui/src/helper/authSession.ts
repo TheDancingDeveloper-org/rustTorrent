@@ -1,0 +1,119 @@
+// Session handling for API requests: resolving an expired access token before
+// a request goes out, and one silent refresh + retry after a 401.
+//
+// Kept free of browser globals so it runs under `node --test`; the store, the
+// fetch function and the API base are injected.
+
+export interface SessionStore {
+  getState: () => {
+    refreshToken: string | null;
+    getAccessToken: () => string | null;
+    setTokens: (access: string, refresh: string, expiresIn: number) => void;
+    expireSession: () => void;
+  };
+}
+
+export interface TokenPayload {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+}
+
+export type RefreshOutcome =
+  // New tokens are stored
+  | "refreshed"
+  // The server refused the refresh token (or none is held): the session is over
+  | "rejected"
+  // No answer from the server: the session may still be fine
+  | "unreachable";
+
+export const createSession = (deps: {
+  store: SessionStore;
+  apiUrl: string;
+  fetchFn: typeof fetch;
+}) => {
+  const { store, apiUrl, fetchFn } = deps;
+  let inFlight: Promise<RefreshOutcome> | null = null;
+
+  const doRefresh = async (): Promise<RefreshOutcome> => {
+    const { refreshToken, setTokens, expireSession } = store.getState();
+    if (!refreshToken) return "rejected";
+    let response: Response;
+    try {
+      response = await fetchFn(apiUrl + "/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+    } catch {
+      return "unreachable";
+    }
+    if (!response.ok) {
+      // 5xx is an engine problem, not a verdict on the refresh token
+      if (response.status >= 500) return "unreachable";
+      expireSession();
+      return "rejected";
+    }
+    const tokens: TokenPayload = await response.json();
+    setTokens(tokens.access_token, tokens.refresh_token, tokens.expires_in);
+    return "refreshed";
+  };
+
+  // Concurrent callers share one refresh: refresh tokens rotate, so a second
+  // call with the old token would be refused and log the user out.
+  const refresh = (): Promise<RefreshOutcome> => {
+    if (!inFlight) {
+      inFlight = doRefresh().finally(() => {
+        inFlight = null;
+      });
+    }
+    return inFlight;
+  };
+
+  // Resolves the session before the first data request. With a stored session
+  // whose access token is expired or inside the 30 s margin, refreshes it
+  // silently. Does nothing when no session is held (auth off, or logged out).
+  const ensureFresh = async (): Promise<RefreshOutcome | "fresh" | "none"> => {
+    const { refreshToken, getAccessToken } = store.getState();
+    if (!refreshToken) return "none";
+    if (getAccessToken() !== null) return "fresh";
+    return refresh();
+  };
+
+  // fetch with the bearer token. A 401 triggers one refresh and one retry; the
+  // returned response is then the retry's. If the refresh is refused the
+  // session is expired and the 401 response is returned for the caller to map.
+  const authedFetch = async (
+    url: string,
+    init: RequestInit,
+  ): Promise<Response> => {
+    const send = () => {
+      const token = store.getState().getAccessToken();
+      const headers = {
+        ...(init.headers as Record<string, string> | undefined),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+      return fetchFn(url, { ...init, headers });
+    };
+
+    await ensureFresh();
+    const response = await send();
+    if (response.status !== 401) return response;
+
+    const outcome = await refresh();
+    if (outcome === "refreshed") {
+      const retry = await send();
+      if (retry.status !== 401) return retry;
+      store.getState().expireSession();
+      return retry;
+    }
+    if (outcome === "unreachable") {
+      // Not a session verdict; surface as a network failure
+      throw new TypeError("network error");
+    }
+    store.getState().expireSession();
+    return response;
+  };
+
+  return { refresh, ensureFresh, authedFetch };
+};

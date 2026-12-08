@@ -39,6 +39,7 @@ import {
   WebSeedEntry,
 } from "./api-types";
 import { useAuthStore } from "./stores/authStore";
+import { createSession } from "./helper/authSession";
 
 // --- Auth API types ---
 export interface AuthStatus {
@@ -77,63 +78,22 @@ const apiUrl = (() => {
   return path;
 })();
 
-// Get auth headers if token is available
-const getAuthHeaders = (): Record<string, string> => {
-  const token = useAuthStore.getState().getAccessToken();
-  if (token) {
-    return { Authorization: `Bearer ${token}` };
-  }
-  return {};
-};
+const session = createSession({
+  store: useAuthStore,
+  apiUrl,
+  fetchFn: (input, init) => fetch(input, init),
+});
 
-// Try to refresh the token, returns true if successful
-const tryRefreshToken = async (): Promise<boolean> => {
-  const { refreshToken, setTokens, expireSession } = useAuthStore.getState();
-  if (!refreshToken) return false;
-
-  try {
-    const url = apiUrl + "/auth/refresh";
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-    });
-    if (!response.ok) {
-      expireSession();
-      return false;
-    }
-    const tokens: TokenResponse = await response.json();
-    setTokens(tokens.access_token, tokens.refresh_token, tokens.expires_in);
-    return true;
-  } catch {
-    expireSession();
-    return false;
-  }
-};
+/** Resolves the stored session (silent refresh when the access token is expired) before the first data request. */
+export const ensureSession = session.ensureFresh;
 
 const makeBinaryRequest = async (path: string): Promise<ArrayBuffer> => {
-  const url = apiUrl + path;
-  const response = await fetch(url, {
+  const response = await session.authedFetch(apiUrl + path, {
     method: "GET",
-    headers: {
-      Accept: "application/octet-stream",
-      ...getAuthHeaders(),
-    },
+    headers: { Accept: "application/octet-stream" },
   });
 
   if (response.status === 401) {
-    // Try refresh
-    if (await tryRefreshToken()) {
-      const retry = await fetch(url, {
-        method: "GET",
-        headers: {
-          Accept: "application/octet-stream",
-          ...getAuthHeaders(),
-        },
-      });
-      if (retry.ok) return retry.arrayBuffer();
-    }
-    useAuthStore.getState().expireSession();
     throw new Error("Authentication required");
   }
 
@@ -156,12 +116,11 @@ const postTagForm = async (
   if (tags.length > 0 || extra === undefined) body.set("tags", tags.join(","));
   if (extra) for (const [k, v] of Object.entries(extra)) body.set(k, v);
   const url = apiUrl + path;
-  const response = await fetch(url, {
+  const response = await session.authedFetch(url, {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/x-www-form-urlencoded",
-      ...getAuthHeaders(),
     },
     body: body.toString(),
   });
@@ -185,24 +144,13 @@ const makeRequest = async (
 ): Promise<any> => {
   console.log(method, path);
   const url = apiUrl + path;
-  const authHeaders = getAuthHeaders();
   const options: RequestInit = {
     method,
-    headers: {
-      Accept: "application/json",
-      ...authHeaders,
-    },
+    headers: isJson
+      ? { Accept: "application/json", "Content-Type": "application/json" }
+      : { Accept: "application/json" },
+    body: isJson ? JSON.stringify(data) : data,
   };
-  if (isJson) {
-    options.headers = {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      ...authHeaders,
-    };
-    options.body = JSON.stringify(data);
-  } else {
-    options.body = data;
-  }
 
   const error: ErrorDetails = {
     method: method,
@@ -213,39 +161,16 @@ const makeRequest = async (
   let response: Response;
 
   try {
-    response = await fetch(url, options);
+    // Refreshes an expired token first, and on a 401 refreshes and retries once
+    response = await session.authedFetch(url, options);
   } catch (e) {
     error.text = "network error";
     return Promise.reject(error);
   }
 
-  // Handle 401 — try token refresh
   if (response.status === 401) {
-    if (await tryRefreshToken()) {
-      // Retry with new token
-      const retryHeaders = getAuthHeaders();
-      const retryOptions: RequestInit = {
-        ...options,
-        headers: isJson
-          ? {
-              Accept: "application/json",
-              "Content-Type": "application/json",
-              ...retryHeaders,
-            }
-          : { Accept: "application/json", ...retryHeaders },
-      };
-      try {
-        response = await fetch(url, retryOptions);
-      } catch (e) {
-        error.text = "network error";
-        return Promise.reject(error);
-      }
-      if (response.ok) {
-        return response.json();
-      }
-    }
-    // Refresh failed or retry failed
-    useAuthStore.getState().expireSession();
+    // Refresh was refused or the retry was still rejected; the session is
+    // expired and the login screen takes over. Never an "unreachable" error.
     error.status = 401;
     error.statusText = "401 Unauthorized";
     error.text = "Session expired. Please log in again.";
@@ -322,12 +247,9 @@ export const AuthAPI = {
 
   logout: async (refreshToken: string): Promise<void> => {
     const url = apiUrl + "/auth/logout";
-    await fetch(url, {
+    await session.authedFetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...getAuthHeaders(),
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refresh_token: refreshToken }),
     });
   },
@@ -338,12 +260,9 @@ export const AuthAPI = {
     newPassword?: string,
   ): Promise<void> => {
     const url = apiUrl + "/auth/change_credentials";
-    const response = await fetch(url, {
+    const response = await session.authedFetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...getAuthHeaders(),
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         current_password: currentPassword,
         new_username: newUsername || undefined,

@@ -15,6 +15,7 @@ import { LogStreamModal } from "./components/modal/LogStreamModal";
 import { Toolbar } from "./components/Toolbar";
 import { Sidebar } from "./components/Sidebar";
 import { EngineUnreachable } from "./components/ErrorComponent";
+import { isEngineUnreachable } from "./helper/engineReachability";
 import { useTorrentStore } from "./stores/torrentStore";
 import { useErrorStore } from "./stores/errorStore";
 import { AlertModal } from "./components/modal/AlertModal";
@@ -47,11 +48,6 @@ type PendingUpload =
   | { type: "multi"; files: File[] }
   | { type: "link"; link: string }
   | null;
-
-const isEngineUnreachable = (e: ApiErrorDetails): boolean =>
-  e.status === undefined
-    ? e.text === "network error"
-    : e.status === 404 || e.status >= 500;
 
 // Shown over the last known torrent list while the engine cannot be reached
 const ConnectionLostBanner = (props: { onRetry: () => void }) => (
@@ -338,7 +334,8 @@ export const RtbitWebUI = (props: {
 
   // The API base is the stream-logs URL without its path (null in mock mode)
   const apiBase =
-    API.getStreamLogsUrl()?.replace(/\/stream_logs$/, "") ??
+    // Same-origin deployments resolve to "", which would print an empty line
+    API.getStreamLogsUrl()?.replace(/\/stream_logs$/, "") ||
     window.location.origin;
 
   return (
