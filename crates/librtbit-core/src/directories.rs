@@ -52,6 +52,19 @@ pub fn get_configuration_directory_linux(
     Ok(new_dir)
 }
 
+pub fn get_configuration_directory(application: &str) -> anyhow::Result<directories::ProjectDirs> {
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        get_configuration_directory_linux(application)
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        directories::ProjectDirs::from("com", "rtbit", application).with_context(|| {
+            format!("cannot determine project directory for com.rtbit.{application}")
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::migrate_directory;
@@ -71,18 +84,5 @@ mod tests {
             std::fs::read_to_string(current.join("session.json")).unwrap(),
             "legacy state"
         );
-    }
-}
-
-pub fn get_configuration_directory(application: &str) -> anyhow::Result<directories::ProjectDirs> {
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        get_configuration_directory_linux(application)
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        directories::ProjectDirs::from("com", "rtbit", application).with_context(|| {
-            format!("cannot determine project directory for com.rtbit.{application}")
-        })
     }
 }
