@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import { RtbitWebUI } from "./rtbit-web";
 import { customSetInterval } from "./helper/customSetInterval";
 import { APIContext } from "./context";
-import { API, AuthAPI } from "./http-api";
+import { API, AuthAPI, ensureSession } from "./http-api";
 import { useAuthStore } from "./stores/authStore";
 import { LoginPage } from "./components/auth/LoginPage";
 import { SetupPage } from "./components/auth/SetupPage";
@@ -32,10 +32,16 @@ const AuthGate = ({ children }: { children: React.ReactNode }) => {
         }
 
         // Auth is enabled — check if we have a valid token
-        if (accessToken) {
-          setState("authenticated");
-        } else {
+        // Resolve a stored session first (silent refresh when the access
+        // token is expired), so no data request goes out unauthenticated.
+        // A refused refresh expires the session, which shows the login page.
+        const outcome = await ensureSession();
+        if (outcome === "rejected") {
           setState("login_required");
+        } else if (outcome === "none" && !useAuthStore.getState().accessToken) {
+          setState("login_required");
+        } else {
+          setState("authenticated");
         }
       } catch {
         // Can't reach server or /auth/status not available — assume no auth
