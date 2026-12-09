@@ -6,6 +6,7 @@ pub mod mutable_item_store;
 mod peer_store;
 mod persistence;
 mod routing_table;
+mod timestamp;
 mod utils;
 
 use std::sync::Arc;
