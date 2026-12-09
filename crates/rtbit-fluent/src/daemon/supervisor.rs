@@ -17,7 +17,7 @@ use super::locate::locate_rtbit;
 use super::paths::DaemonPaths;
 use super::port::{pick_port, port_is_free};
 use super::restart::{CRASH_WINDOW, CrashTracker, MAX_CRASHES, RestartDecision};
-use super::state::{DaemonState, LocalDaemonSettings, lock_is_held, read_state};
+use super::state::{DaemonState, LocalDaemonSettings, read_state};
 
 /// `rtbit server start` exit code when another server holds the run-dir lock (WI-5410).
 const EXIT_ALREADY_RUNNING: i32 = 3;
@@ -84,6 +84,17 @@ impl RunningDaemon {
     pub fn base_url(&self) -> String {
         format!("http://{}", self.connect_addr())
     }
+}
+
+/// The daemon serving `run_dir`, if one is up: its `daemon.json` names an address that answers
+/// `/healthz`.
+///
+/// This never touches `rtbit.lock`. Probing the lock means briefly taking it, and a concurrent
+/// `rtbit server start` that tried its own lock in that instant would exit 3 (WI-5424). A daemon
+/// that holds the lock but is not healthy yet is not reported; spawning ours then exits 3, and
+/// [`Worker::await_attach`] waits for the other one.
+fn live_state(run_dir: &std::path::Path) -> Option<DaemonState> {
+    read_state(run_dir).filter(|state| http::healthz(connect_addr(state.http_addr)))
 }
 
 fn connect_addr(addr: SocketAddr) -> SocketAddr {
@@ -465,8 +476,8 @@ impl Worker {
     fn bring_up(&self) -> Result<Live, String> {
         let launcher = &self.config.launcher;
         let run_dir = launcher.paths.run_dir();
-        if lock_is_held(&run_dir) {
-            return self.await_attach().map(Live::Attached);
+        if let Some(state) = live_state(&run_dir) {
+            return Ok(Live::Attached(state));
         }
 
         let settings_file = launcher.paths.settings_file();
@@ -524,12 +535,7 @@ impl Worker {
         let run_dir = self.config.launcher.paths.run_dir();
         let deadline = Instant::now() + self.config.start_timeout;
         while Instant::now() < deadline {
-            if !lock_is_held(&run_dir) {
-                return Err("the running daemon exited before it was ready".into());
-            }
-            if let Some(state) = read_state(&run_dir)
-                && http::healthz(connect_addr(state.http_addr))
-            {
+            if let Some(state) = live_state(&run_dir) {
                 return Ok(state);
             }
             std::thread::sleep(STEP);
@@ -553,9 +559,11 @@ impl Worker {
                         return Ended::Crashed(format!("rtbit exited ({status})"));
                     }
                 }
-                Live::Attached(_) => {
-                    if !lock_is_held(&run_dir) {
-                        return Ended::Crashed("the attached daemon exited".into());
+                Live::Attached(state) => {
+                    // Another daemon took the run dir (the old one exited and something
+                    // started a new one): attach again rather than watch a stale address.
+                    if read_state(&run_dir).is_some_and(|now| now.pid != state.pid) {
+                        return Ended::Crashed("the attached daemon was replaced".into());
                     }
                 }
             }
@@ -591,7 +599,6 @@ impl Worker {
 
     /// `POST /api/v2/app/shutdown`, wait up to the shutdown timeout, then kill.
     fn graceful_stop(&self, mut live: Live) -> StopOutcome {
-        let run_dir = self.config.launcher.paths.run_dir();
         let password = self.shared.lock().password.clone();
         let asked = password.is_some_and(|password| {
             http::shutdown(
@@ -608,7 +615,7 @@ impl Worker {
             while Instant::now() < deadline {
                 let exited = match &mut live {
                     Live::Owned(spawned, _) => matches!(spawned.child.try_wait(), Ok(Some(_))),
-                    Live::Attached(_) => !lock_is_held(&run_dir),
+                    Live::Attached(state) => !http::healthz(connect_addr(state.http_addr)),
                 };
                 if exited {
                     return StopOutcome::Graceful;
@@ -639,7 +646,89 @@ fn running(live: &Live) -> RunningDaemon {
 
 #[cfg(test)]
 mod tests {
-    use super::connect_addr;
+    use super::{connect_addr, live_state};
+    use crate::daemon::state::STATE_FILE;
+    use std::fs::{File, TryLockError};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// Held by a running `rtbit server start`.
+    const LOCK_FILE: &str = "rtbit.lock";
+
+    /// A loopback listener that answers every request with `200 OK`, like rtbit's `/healthz`.
+    fn healthy_server() -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        addr
+    }
+
+    fn write_state(dir: &std::path::Path, addr: std::net::SocketAddr) {
+        std::fs::write(
+            dir.join(STATE_FILE),
+            format!(r#"{{"pid":7,"http_addr":"{addr}","version":"0.2.0","started_at":"x"}}"#),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn live_state_needs_a_healthy_daemon_json() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(live_state(dir.path()), None, "no daemon.json");
+        let dead = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        write_state(dir.path(), dead);
+        assert_eq!(live_state(dir.path()), None, "stale daemon.json");
+        let addr = healthy_server();
+        write_state(dir.path(), addr);
+        assert_eq!(live_state(dir.path()).unwrap().http_addr, addr);
+    }
+
+    /// WI-5424: the probe used to take `rtbit.lock` for an instant, so a daemon starting at that
+    /// moment found it held and exited 3. Probing must never make a lock attempt fail.
+    #[test]
+    fn probing_never_blocks_a_starting_daemon_from_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        File::create(dir.path().join(LOCK_FILE)).unwrap();
+        write_state(dir.path(), healthy_server());
+        let stop = Arc::new(AtomicBool::new(false));
+        let prober = {
+            let dir = dir.path().to_owned();
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = live_state(&dir);
+                }
+            })
+        };
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let mut blocked = 0;
+        while Instant::now() < deadline {
+            let file = File::open(dir.path().join(LOCK_FILE)).unwrap();
+            match file.try_lock() {
+                Ok(()) => drop(file),
+                Err(TryLockError::WouldBlock) => blocked += 1,
+                Err(TryLockError::Error(err)) => panic!("{err}"),
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        prober.join().unwrap();
+        assert_eq!(blocked, 0, "a probe held the run-dir lock");
+    }
 
     #[test]
     fn wildcard_binds_are_reached_over_loopback() {
