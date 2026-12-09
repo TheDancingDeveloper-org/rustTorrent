@@ -103,6 +103,8 @@ pub enum LocalPhase {
     Starting,
     Running {
         url: String,
+        /// [`RunningDaemon::run`]: a re-attach to the same URL is still a new `Running`.
+        run: u64,
     },
     Restarting {
         crashes: usize,
@@ -127,6 +129,7 @@ impl LocalPhase {
             DaemonStatus::Starting => Self::Starting,
             DaemonStatus::Running(daemon) => Self::Running {
                 url: daemon.base_url(),
+                run: daemon.run,
             },
             DaemonStatus::Restarting {
                 crashes,
@@ -383,7 +386,7 @@ impl LocalDaemon {
     /// edited in the form) is not the local one. Returns whether it was kept.
     pub fn remember_sign_in(&self, url: &str, username: &str, password: AdminPassword) -> bool {
         let same = |a: &str| a.trim().trim_end_matches('/') == url.trim().trim_end_matches('/');
-        let ours = matches!(&self.phase, LocalPhase::Running { url } if same(url));
+        let ours = matches!(&self.phase, LocalPhase::Running { url, .. } if same(url));
         if !ours || username != self.config.username {
             return false;
         }
@@ -455,7 +458,7 @@ impl LocalDaemon {
             cx.emit(LocalEvent::Notice(notice));
         }
         if next != self.phase {
-            if let LocalPhase::Running { url } = &next {
+            if let LocalPhase::Running { url, .. } = &next {
                 cx.emit(LocalEvent::Ready { url: url.clone() });
             }
             self.set_phase(next, cx);
@@ -597,6 +600,8 @@ pub(crate) mod fake {
         pub foreign: bool,
         /// Identity checks run so far.
         pub identity_checks: usize,
+        /// Runs so far; each [`Fake::running`] is a new one.
+        pub runs: u64,
     }
 
     #[derive(Clone, Default)]
@@ -659,11 +664,15 @@ pub(crate) mod fake {
         }
 
         pub fn running(&self, url_port: u16) {
-            self.state().status = Some(DaemonStatus::Running(RunningDaemon {
+            let mut state = self.state();
+            state.runs += 1;
+            let run = state.runs;
+            state.status = Some(DaemonStatus::Running(RunningDaemon {
                 http_addr: ([127, 0, 0, 1], url_port).into(),
                 pid: 1,
                 version: "test".into(),
                 attached: false,
+                run,
             }));
         }
 
@@ -810,6 +819,29 @@ mod tests {
             .detach();
         });
         events
+    }
+
+    /// WI-5455 item b: the supervisor ended a run and re-attached to the same URL between two
+    /// polls. That is a new run, so Ready goes out again and the shell signs in again, rather
+    /// than leaving "the local engine changed; reconnecting" on the Connect screen.
+    #[gpui::test]
+    fn a_re_attach_to_the_same_url_within_one_poll_is_ready_again(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let daemon = cx.new(|_| fake.daemon(dir.path()));
+        let events = record(&daemon, cx);
+        daemon.update(cx, |d, cx| d.start(cx));
+        fake.running(3030);
+        daemon.update(cx, |d, cx| d.poll(cx));
+        fake.running(3030);
+        daemon.update(cx, |d, cx| d.poll(cx));
+        daemon.update(cx, |d, cx| d.poll(cx));
+        let ready = events
+            .borrow()
+            .iter()
+            .filter(|e| matches!(e, LocalEvent::Ready { .. }))
+            .count();
+        assert_eq!(ready, 2);
     }
 
     #[gpui::test]

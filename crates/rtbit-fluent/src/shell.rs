@@ -193,7 +193,7 @@ impl Shell {
                 // The local daemon's session ended (a restart): sign in again on our own.
                 if self.route == Route::Local
                     && let Some(local) = &self.local
-                    && let LocalPhase::Running { url } = local.read(cx).phase().clone()
+                    && let LocalPhase::Running { url, .. } = local.read(cx).phase().clone()
                 {
                     self.sign_in_local(&url, cx);
                 }
@@ -289,7 +289,7 @@ impl Shell {
         self.route = Route::LocalSignIn;
         self.screen = Screen::Connect;
         if let Some(local) = &self.local
-            && let LocalPhase::Running { url } = local.read(cx).phase().clone()
+            && let LocalPhase::Running { url, .. } = local.read(cx).phase().clone()
         {
             self.connect
                 .update(cx, |connect, cx| connect.set_url(&url, cx));

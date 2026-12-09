@@ -58,16 +58,22 @@ const INSTANCE_ID_HEADER: &str = "x-rtbit-instance";
 /// `GET /healthz`: the instance id it returned, when it answered 200 with one. Anything else
 /// that answers on the address (no header, another id, another status) gives `None`.
 pub fn healthz_instance(addr: SocketAddr) -> Option<String> {
-    let reply = request(addr, "GET", "/healthz", &[], b"").ok()?;
+    healthz_probe(addr).ok().flatten()
+}
+
+/// Like [`healthz_instance`], but tells "could not ask" (`Err`: refused, timed out, a malformed
+/// reply) apart from "something answered without our id" (`Ok(None)`).
+pub fn healthz_probe(addr: SocketAddr) -> std::io::Result<Option<String>> {
+    let reply = request(addr, "GET", "/healthz", &[], b"")?;
     if reply.status != 200 {
-        return None;
+        return Ok(None);
     }
-    reply
+    Ok(reply
         .headers
         .into_iter()
         .find(|(name, _)| name == INSTANCE_ID_HEADER)
         .map(|(_, value)| value)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty()))
 }
 
 /// The result of a sign-in attempt.
