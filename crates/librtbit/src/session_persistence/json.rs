@@ -862,4 +862,75 @@ mod tests {
         assert_eq!(opts.file_renames, vec![(0, new_rel.clone())]);
         assert!(new_root.join(&new_rel).exists());
     }
+    /// A background delete of id 0 that runs after the same torrent was added
+    /// again as id 1 must keep the files both ids share (WI-5341). Re-adding
+    /// first and deleting second is the deterministic form of that race: the
+    /// delete's recheck sees the re-add exactly as it would mid-flush.
+    #[tokio::test]
+    async fn delete_keeps_files_of_a_torrent_added_again() {
+        use crate::{AddTorrent, AddTorrentOptions, CreateTorrentOptions, Session, create_torrent};
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::write(data.join("payload.bin"), vec![0x42; 32 * 1024]).unwrap();
+        let torrent = create_torrent(
+            &data,
+            CreateTorrentOptions {
+                piece_length: Some(16_384),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap()
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+        let session = Session::new(data.clone()).await.unwrap();
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent),
+                Some(AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    output_folder_root: Some(data.to_string_lossy().into_owned()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+
+        let store =
+            JsonSessionPersistenceStore::new(dir.path().join("db"), BlockingSpawner::new(1))
+                .await
+                .unwrap();
+        let h = handle.info_hash();
+        store.store(0, &handle).await.unwrap();
+        std::fs::write(store.bitv_filename(&h), b"bitv").unwrap();
+        // The re-add under a new id lands before the old id's delete gets to
+        // its file cleanup.
+        store.store(1, &handle).await.unwrap();
+        store.delete(0).await.unwrap();
+
+        assert!(
+            store.torrent_bytes_filename(&h).exists(),
+            "re-added torrent lost its .torrent"
+        );
+        assert!(
+            store.bitv_filename(&h).exists(),
+            "re-added torrent lost its .bitv"
+        );
+        assert!(store.get(0).await.is_err(), "id 0 is gone");
+        assert_eq!(*store.get(1).await.unwrap().info_hash(), h);
+
+        // Deleting the last id for the hash removes its files.
+        store.delete(1).await.unwrap();
+        assert!(!store.torrent_bytes_filename(&h).exists());
+        assert!(!store.bitv_filename(&h).exists());
+        session.stop().await;
+    }
 }
