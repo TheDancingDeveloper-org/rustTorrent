@@ -1,3 +1,4 @@
+import { throwOnBulkEditFailures } from "./helper/bulkEditFailures";
 import {
   AddTorrentResponse,
   AltSpeedConfig,
@@ -427,7 +428,12 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
     return makeRequest("POST", "/tags/rename", { from, to }, true);
   },
   addTorrentTags: (ids: number[], tags: string[]): Promise<void> => {
-    return makeRequest("POST", "/torrents/bulk/tags/add", { ids, tags }, true);
+    return makeRequest(
+      "POST",
+      "/torrents/bulk/tags/add",
+      { ids, tags },
+      true,
+    ).then(throwOnBulkEditFailures);
   },
   removeTorrentTags: (ids: number[], tags: string[]): Promise<void> => {
     return makeRequest(
@@ -435,10 +441,15 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
       "/torrents/bulk/tags/remove",
       { ids, tags },
       true,
-    );
+    ).then(throwOnBulkEditFailures);
   },
   setTorrentTags: (ids: number[], tags: string[]): Promise<void> => {
-    return makeRequest("POST", "/torrents/bulk/tags/set", { ids, tags }, true);
+    return makeRequest(
+      "POST",
+      "/torrents/bulk/tags/set",
+      { ids, tags },
+      true,
+    ).then(throwOnBulkEditFailures);
   },
 
   // Alt speed
