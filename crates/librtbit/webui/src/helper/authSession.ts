@@ -36,7 +36,29 @@ export const createSession = (deps: {
   const { store, apiUrl, fetchFn } = deps;
   let inFlight: Promise<RefreshOutcome> | null = null;
 
+  // Logout bookkeeping. `logoutGeneration` increments when a logout begins, so
+  // a refresh that started earlier can tell it must not store its result;
+  // `loggingOut` stops a refresh from starting while a logout is under way.
+  let logoutGeneration = 0;
+  let loggingOut = false;
+
+  // Best-effort revoke of a token a refresh obtained after logout began. Never
+  // goes through authedFetch (that could refresh again) and never throws.
+  const revokeQuietly = async (refreshToken: string): Promise<void> => {
+    try {
+      await fetchFn(apiUrl + "/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+    } catch {
+      // The local session is already gone; nothing more to do
+    }
+  };
+
   const doRefresh = async (): Promise<RefreshOutcome> => {
+    if (loggingOut) return "rejected";
+    const generation = logoutGeneration;
     const { refreshToken, setTokens, expireSession } = store.getState();
     if (!refreshToken) return "rejected";
     let response: Response;
@@ -48,6 +70,19 @@ export const createSession = (deps: {
       });
     } catch {
       return "unreachable";
+    }
+    if (generation !== logoutGeneration) {
+      // Logout began while this refresh was in flight. Don't store anything;
+      // revoke the rotated token if the server issued one.
+      try {
+        const body = await response.json();
+        if (response.ok && typeof body?.refresh_token === "string") {
+          await revokeQuietly(body.refresh_token);
+        }
+      } catch {
+        // unparseable: nothing to revoke
+      }
+      return "rejected";
     }
     if (!response.ok) {
       // 5xx is an engine problem, not a verdict on the refresh token
@@ -71,6 +106,11 @@ export const createSession = (deps: {
       tokens = body;
     } catch {
       return "unreachable";
+    }
+    if (generation !== logoutGeneration) {
+      // Logout began while the body was being read
+      await revokeQuietly(tokens.refresh_token);
+      return "rejected";
     }
     setTokens(tokens.access_token, tokens.refresh_token, tokens.expires_in);
     return "refreshed";
@@ -139,6 +179,10 @@ export const createSession = (deps: {
   // fails; a failure is rethrown afterwards for the caller to ignore.
   const logout = async (): Promise<void> => {
     if (inFlight) await inFlight.catch(() => undefined);
+    // From here on a refresh may not log the user back in: one already
+    // running discards its result, and none starts until logout is done.
+    logoutGeneration++;
+    loggingOut = true;
     const { refreshToken, clearTokens } = store.getState();
     try {
       if (refreshToken) {
@@ -150,6 +194,7 @@ export const createSession = (deps: {
       }
     } finally {
       clearTokens();
+      loggingOut = false;
     }
   };
 
