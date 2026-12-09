@@ -6366,6 +6366,7 @@ dependencies = [
  "swarmforge",
  "swarmforge-core",
  "swarmforge-upnp-serve",
+ "tempfile",
  "tokio",
  "tokio-util",
  "toml",
