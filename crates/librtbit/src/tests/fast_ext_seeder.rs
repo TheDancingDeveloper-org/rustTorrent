@@ -4,9 +4,11 @@
 //!
 //! The seeder is a minimal raw-TCP peer: it answers the handshake with the
 //! Fast Extension bit set, sends its availability and `Unchoke`, then serves
-//! every `Request` from the payload in memory.
+//! every `Request` from the payload in memory. In reject mode it answers the
+//! first `Request` for each piece with a BEP 6 `RejectRequest` and serves
+//! later ones (WI-5320).
 
-use std::{net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{collections::HashSet, net::Ipv4Addr, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use librtbit_core::{Id20, lengths::Lengths};
@@ -37,6 +39,7 @@ const MSG_BITFIELD: u8 = 5;
 const MSG_REQUEST: u8 = 6;
 const MSG_PIECE: u8 = 7;
 const MSG_HAVE_ALL: u8 = 0x0E;
+const MSG_REJECT_REQUEST: u8 = 0x10;
 
 async fn write_msg(s: &mut TcpStream, id: u8, body: &[u8]) -> anyhow::Result<()> {
     let len = u32::try_from(body.len() + 1)?;
@@ -52,7 +55,9 @@ async fn serve_peer(
     payload: Arc<Vec<u8>>,
     lengths: Lengths,
     announce: Announce,
+    reject_first: bool,
 ) -> anyhow::Result<()> {
+    let mut rejected = HashSet::new();
     let mut hs = [0u8; 68];
     s.read_exact(&mut hs).await?;
     anyhow::ensure!(&hs[28..48] == info_hash.0.as_slice(), "wrong info hash");
@@ -88,6 +93,10 @@ async fn serve_peer(
         let index = u32::from_be_bytes(body[1..5].try_into()?);
         let begin = u32::from_be_bytes(body[5..9].try_into()?);
         let length = u32::from_be_bytes(body[9..13].try_into()?);
+        if reject_first && rejected.insert(index) {
+            write_msg(&mut s, MSG_REJECT_REQUEST, &body[1..13]).await?;
+            continue;
+        }
         let start = index as usize * PIECE_LENGTH as usize + begin as usize;
         let block = payload
             .get(start..start + length as usize)
@@ -100,7 +109,7 @@ async fn serve_peer(
     }
 }
 
-async fn download_from(announce: Announce) -> anyhow::Result<()> {
+async fn download_from(announce: Announce, reject_first: bool) -> anyhow::Result<()> {
     setup_test_logging();
     let tmp = TempDir::with_prefix("fast_ext_seeder")?;
     let src = tmp.path().join("payload.bin");
@@ -130,7 +139,14 @@ async fn download_from(announce: Announce) -> anyhow::Result<()> {
                 let Ok((s, _)) = listener.accept().await else {
                     return;
                 };
-                tokio::spawn(serve_peer(s, info_hash, payload.clone(), lengths, announce));
+                tokio::spawn(serve_peer(
+                    s,
+                    info_hash,
+                    payload.clone(),
+                    lengths,
+                    announce,
+                    reject_first,
+                ));
             }
         }
     });
@@ -181,10 +197,15 @@ async fn download_from(announce: Announce) -> anyhow::Result<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn downloads_from_have_all_seeder() {
-    download_from(Announce::HaveAll).await.unwrap();
+    download_from(Announce::HaveAll, false).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn downloads_from_full_bitfield_seeder() {
-    download_from(Announce::FullBitfield).await.unwrap();
+    download_from(Announce::FullBitfield, false).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_after_seeder_rejects_first_requests() {
+    download_from(Announce::HaveAll, true).await.unwrap();
 }

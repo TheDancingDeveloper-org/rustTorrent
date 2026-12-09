@@ -124,7 +124,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                     dht.ping(SocketAddr::new(self.addr.ip(), port)).await.ok();
                 }
             }
-            Message::SuggestPiece(_) | Message::AllowedFast(_) | Message::RejectRequest(_) => {
+            Message::RejectRequest(request) => self.on_request_rejected(request)?,
+            Message::SuggestPiece(_) | Message::AllowedFast(_) => {
                 trace!("received optional BEP 6 message");
             }
             Message::HaveAll => self.on_bitfield(
@@ -845,6 +846,52 @@ impl PeerHandler {
                 }
             }
         }
+    }
+
+    /// BEP 6: the peer will not serve a chunk we requested. Drop it from our
+    /// in-flight set, return its request permit, and put the piece back in
+    /// the queue so it can be requested again (from this peer or another).
+    /// A reject for a chunk we did not request is ignored.
+    fn on_request_rejected(&self, request: Request) -> anyhow::Result<()> {
+        let Some(chunk_info) = self
+            .state
+            .lengths
+            .validate_piece_index(request.index)
+            .and_then(|piece| {
+                self.state.lengths.chunk_info_from_received_data(
+                    piece,
+                    request.begin,
+                    request.length,
+                )
+            })
+        else {
+            debug!(?request, "ignoring reject for an invalid request");
+            return Ok(());
+        };
+
+        let removed = self
+            .state
+            .peers
+            .with_live_mut(self.addr, "reject_request", |live| {
+                live.inflight_requests.remove(&chunk_info)
+            })
+            .unwrap_or(false);
+        if !removed {
+            debug!(?request, "ignoring reject for a chunk we did not request");
+            return Ok(());
+        }
+        trace!(?request, "peer rejected our request");
+        self.requests_sem.add_permits(1);
+
+        let released = self
+            .state
+            .lock_write("reject_request")
+            .get_pieces_mut()?
+            .release_piece_if_owned_by(chunk_info.piece_index, self.addr);
+        if released {
+            self.state.new_pieces_notify.notify_waiters();
+        }
+        Ok(())
     }
 
     fn on_i_am_choked(&self) {
