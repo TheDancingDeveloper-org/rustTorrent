@@ -203,6 +203,31 @@ fn restarts_after_the_daemon_is_killed() {
 }
 
 #[test]
+fn a_clean_exit_the_app_did_not_ask_for_is_not_restarted() {
+    let home = tempfile::tempdir().unwrap();
+    let sup = DaemonSupervisor::start(config(home.path()), MemoryStore::default());
+    let before = wait_running(&sup);
+
+    // SIGTERM is rtbit's graceful shutdown on Unix: it exits 0, like a Web UI shutdown.
+    let stopped = Command::new("kill")
+        .args(["-TERM", &before.pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    sup.wait_for(WAIT, |s| matches!(s, DaemonStatus::StoppedOutside))
+        .expect("reported as stopped outside the app");
+    // Still not restarted a few health intervals later.
+    assert_eq!(
+        sup.wait_for(Duration::from_secs(5), |s| !matches!(
+            s,
+            DaemonStatus::StoppedOutside
+        )),
+        None
+    );
+    assert_eq!(sup.stop(), StopOutcome::NotRunning);
+}
+
+#[test]
 fn a_port_held_by_another_program_moves_the_daemon_and_is_saved() {
     let home = tempfile::tempdir().unwrap();
     let config = config(home.path());

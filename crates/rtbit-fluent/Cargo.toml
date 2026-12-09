@@ -27,6 +27,12 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "ti
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# System tray (WI-5412). gpui has no tray API; kept behind src/tray. Pinned.
+tray-icon = { version = "=0.28.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# System tray over D-Bus StatusNotifierItem, no GTK (WI-5412). Kept behind src/tray. Pinned.
+ksni = { version = "=0.3.8", features = ["blocking"] }
 
 [dev-dependencies]
 gpui = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "1a4ff1967790e56ec6b3fa9f5fca44aa1bbbac5f", features = ["test-support"] }

@@ -26,6 +26,7 @@ use rtbit_ui_core::MemoryStore;
 use rtbit_ui_core::{OsKeychain, TokenStore, map_error};
 
 use crate::bridge::Bridge;
+use crate::daemon::AdminPassword;
 
 /// Address the client starts with.
 pub const DEFAULT_URL: &str = "http://127.0.0.1:3030";
@@ -219,6 +220,12 @@ impl ConnectScreen {
             .update(cx, |field, cx| field.set_value(pass, cx));
     }
 
+    /// The daemon URL field, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn url_for_test(&self, cx: &gpui::App) -> String {
+        self.url.read(cx).text().to_owned()
+    }
+
     fn build(cx: &mut Context<Self>, keychain: Keychain) -> Self {
         let url = cx.new(|_| TextInput::new().value(DEFAULT_URL));
         let username = cx.new(|_| TextInput::new().placeholder("Username"));
@@ -315,6 +322,47 @@ impl ConnectScreen {
             let _ = this.update(cx, |this, cx| this.finish(reply, cx));
         })
         .detach();
+    }
+
+    /// Sign in to the managed local daemon with the supervisor's credentials, without showing
+    /// the form. No refresh token is kept: the next start signs in with the password again.
+    /// The password is exposed only in the login call.
+    pub fn sign_in_local(
+        &mut self,
+        url: &str,
+        username: String,
+        password: AdminPassword,
+        cx: &mut Context<Self>,
+    ) {
+        let bridge = match Bridge::new(url) {
+            Ok(bridge) => bridge,
+            Err(err) => {
+                self.fail(&map_error(&err), cx);
+                return;
+            }
+        };
+        bridge.install(cx);
+        self.set_url(url, cx);
+        self.epoch.bump();
+        self.pending = true;
+        self.error = None;
+        cx.emit(ConnectEvent::Connecting);
+        cx.notify();
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.login(&username, password.expose()).await?;
+            Ok(Reply::Connected)
+        });
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let reply = reply_or_cancel(rx).await;
+            let _ = this.update(cx, |this, cx| this.finish(reply, cx));
+        })
+        .detach();
+    }
+
+    /// Put `url` in the daemon field, e.g. the local daemon's when the user must sign in to it.
+    pub fn set_url(&self, url: &str, cx: &mut Context<Self>) {
+        self.url.update(cx, |field, cx| field.set_value(url, cx));
     }
 
     /// Validate the first-run form and create the account on the bridge. The
