@@ -104,6 +104,7 @@ jobs:
       - run: bash scripts/check-repo-hygiene.sh
       - run: bash scripts/test-publish.sh
       - run: bash packaging/scripts/test-render.sh
+      - run: bash packaging/scripts/tests/verify-release-guard.sh
       - run: python3 scripts/test_import_qbit.py
 
   rust:

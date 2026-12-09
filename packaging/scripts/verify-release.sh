@@ -14,8 +14,32 @@
 # VERIFY_RELEASE_DRY_RUN=1 skips only the cosign check, for
 # release-dry-run.yml, which has no OIDC identity to sign with; every other
 # check still runs against its throwaway Authenticode certificate. It is
-# refused inside release.yml.
+# honoured only when GITHUB_WORKFLOW_REF names release-dry-run.yml; set
+# anywhere else, the script fails (tests/verify-release-guard.sh).
 set -euo pipefail
+
+# The dry-run switch is an allowlist, not a denylist. release.yml is also run
+# through workflow_call from promote-release.yml, and in a called workflow
+# GITHUB_WORKFLOW_REF is the caller's ref, so a "refuse in release.yml" check
+# would never fire on a stable promotion. release-dry-run.yml is always top
+# level, so its ref is reliable. Anywhere else the variable is an error, never
+# a silent skip of the cosign check.
+skip_cosign=0
+if [ -n "${VERIFY_RELEASE_DRY_RUN:-}" ]; then
+  case "${GITHUB_WORKFLOW_REF:-}" in
+    */.github/workflows/release-dry-run.yml@*)
+      if [ "$VERIFY_RELEASE_DRY_RUN" != 1 ]; then
+        echo "::error::VERIFY_RELEASE_DRY_RUN must be 1 or unset" >&2
+        exit 1
+      fi
+      skip_cosign=1
+      ;;
+    *)
+      echo "::error::VERIFY_RELEASE_DRY_RUN is set outside release-dry-run.yml (GITHUB_WORKFLOW_REF=${GITHUB_WORKFLOW_REF:-<unset>}); refusing" >&2
+      exit 1
+      ;;
+  esac
+fi
 
 tag="${1:?usage: verify-release.sh <tag> <dir>}"
 dir="${2:?usage: verify-release.sh <tag> <dir>}"
@@ -24,13 +48,7 @@ dir="${2:?usage: verify-release.sh <tag> <dir>}"
 sums="$dir/SHA256SUMS-$tag.txt"
 test -f "$sums"
 
-if [ "${VERIFY_RELEASE_DRY_RUN:-}" = 1 ]; then
-  case "${GITHUB_WORKFLOW_REF:-}" in
-    */.github/workflows/release.yml@*)
-      echo "::error::VERIFY_RELEASE_DRY_RUN is not allowed in release.yml" >&2
-      exit 1
-      ;;
-  esac
+if [ "$skip_cosign" = 1 ]; then
   echo "::warning::dry run: skipping the cosign signature check on $sums"
 else
   test -f "$sums.sig"
