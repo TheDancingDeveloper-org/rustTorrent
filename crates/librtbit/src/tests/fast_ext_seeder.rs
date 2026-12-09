@@ -6,9 +6,16 @@
 //! Fast Extension bit set, sends its availability and `Unchoke`, then serves
 //! every `Request` from the payload in memory. In reject mode it answers the
 //! first `Request` for each piece with a BEP 6 `RejectRequest` and serves
-//! later ones (WI-5320).
+//! later ones (WI-5320). In mid-piece reject mode the pieces hold several
+//! chunks and the seeder rejects one chunk in the middle of one piece once;
+//! only that chunk may be requested again (WI-5335).
 
-use std::{collections::HashSet, net::Ipv4Addr, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    net::Ipv4Addr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use anyhow::Context;
 use librtbit_core::{Id20, lengths::Lengths};
@@ -24,9 +31,34 @@ use crate::{
 };
 
 const GUARD: Duration = Duration::from_secs(30);
-const PIECE_LENGTH: u32 = 16384;
+const CHUNK: u32 = 16384;
 // 7 pieces: the last bitfield byte has one spare bit.
-const FILE_SIZE: usize = 7 * PIECE_LENGTH as usize - 1000;
+const PIECES: usize = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reject {
+    None,
+    /// Reject the first request for each piece (one chunk per piece).
+    FirstPerPiece,
+    /// Pieces of 4 chunks; reject chunk `MID_REJECT.1` of piece
+    /// `MID_REJECT.0` once.
+    OneMidPiece,
+}
+
+/// (piece index, chunk offset) rejected once in `Reject::OneMidPiece` mode.
+const MID_REJECT: (u32, u32) = (1, 2 * CHUNK);
+
+impl Reject {
+    fn piece_length(self) -> u32 {
+        match self {
+            Reject::OneMidPiece => 4 * CHUNK,
+            _ => CHUNK,
+        }
+    }
+}
+
+/// Requests the seeder received, counted per (piece index, chunk offset).
+type RequestCounts = Arc<Mutex<HashMap<(u32, u32), u32>>>;
 
 #[derive(Clone, Copy, Debug)]
 enum Announce {
@@ -55,8 +87,10 @@ async fn serve_peer(
     payload: Arc<Vec<u8>>,
     lengths: Lengths,
     announce: Announce,
-    reject_first: bool,
+    reject: Reject,
+    counts: RequestCounts,
 ) -> anyhow::Result<()> {
+    let piece_length = reject.piece_length();
     let mut rejected = HashSet::new();
     let mut hs = [0u8; 68];
     s.read_exact(&mut hs).await?;
@@ -93,11 +127,21 @@ async fn serve_peer(
         let index = u32::from_be_bytes(body[1..5].try_into()?);
         let begin = u32::from_be_bytes(body[5..9].try_into()?);
         let length = u32::from_be_bytes(body[9..13].try_into()?);
-        if reject_first && rejected.insert(index) {
+        *counts
+            .lock()
+            .expect("request counts lock")
+            .entry((index, begin))
+            .or_default() += 1;
+        let do_reject = match reject {
+            Reject::None => false,
+            Reject::FirstPerPiece => rejected.insert(index),
+            Reject::OneMidPiece => (index, begin) == MID_REJECT && rejected.insert(index),
+        };
+        if do_reject {
             write_msg(&mut s, MSG_REJECT_REQUEST, &body[1..13]).await?;
             continue;
         }
-        let start = index as usize * PIECE_LENGTH as usize + begin as usize;
+        let start = index as usize * piece_length as usize + begin as usize;
         let block = payload
             .get(start..start + length as usize)
             .context("request out of range")?;
@@ -109,11 +153,14 @@ async fn serve_peer(
     }
 }
 
-async fn download_from(announce: Announce, reject_first: bool) -> anyhow::Result<()> {
+async fn download_from(announce: Announce, reject: Reject) -> anyhow::Result<RequestCounts> {
     setup_test_logging();
+    let piece_length = reject.piece_length();
+    let file_size = PIECES * piece_length as usize - 1000;
+    let counts = RequestCounts::default();
     let tmp = TempDir::with_prefix("fast_ext_seeder")?;
     let src = tmp.path().join("payload.bin");
-    let payload: Vec<u8> = (0..FILE_SIZE)
+    let payload: Vec<u8> = (0..file_size)
         .map(|i| u8::try_from(i * 31 % 251).expect("a value mod 251 fits in u8"))
         .collect();
     std::fs::write(&src, &payload)?;
@@ -121,21 +168,22 @@ async fn download_from(announce: Announce, reject_first: bool) -> anyhow::Result
     let torrent = crate::create_torrent(
         &src,
         CreateTorrentOptions {
-            piece_length: Some(PIECE_LENGTH),
+            piece_length: Some(piece_length),
             ..Default::default()
         },
         &crate::spawn_utils::BlockingSpawner::new(1),
     )
     .await?;
     let info_hash = torrent.info_hash();
-    let lengths = Lengths::new(FILE_SIZE as u64, PIECE_LENGTH)?;
-    assert_eq!(lengths.total_pieces(), 7);
+    let lengths = Lengths::new(file_size as u64, piece_length)?;
+    assert_eq!(lengths.total_pieces() as usize, PIECES);
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let seeder_addr = listener.local_addr()?;
     let payload = Arc::new(payload);
     let seeder = tokio::spawn({
         let payload = payload.clone();
+        let counts = counts.clone();
         async move {
             loop {
                 let Ok((s, _)) = listener.accept().await else {
@@ -147,7 +195,8 @@ async fn download_from(announce: Announce, reject_first: bool) -> anyhow::Result
                     payload.clone(),
                     lengths,
                     announce,
-                    reject_first,
+                    reject,
+                    counts.clone(),
                 ));
             }
         }
@@ -194,20 +243,47 @@ async fn download_from(announce: Announce, reject_first: bool) -> anyhow::Result
 
     let got = std::fs::read(out_dir.join("payload.bin"))?;
     anyhow::ensure!(got == *payload, "downloaded bytes differ");
-    Ok(())
+    Ok(counts)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn downloads_from_have_all_seeder() {
-    download_from(Announce::HaveAll, false).await.unwrap();
+    download_from(Announce::HaveAll, Reject::None)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn downloads_from_full_bitfield_seeder() {
-    download_from(Announce::FullBitfield, false).await.unwrap();
+    download_from(Announce::FullBitfield, Reject::None)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn downloads_after_seeder_rejects_first_requests() {
-    download_from(Announce::HaveAll, true).await.unwrap();
+    download_from(Announce::HaveAll, Reject::FirstPerPiece)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mid_piece_reject_requeues_only_the_rejected_chunk() {
+    let counts = download_from(Announce::HaveAll, Reject::OneMidPiece)
+        .await
+        .unwrap();
+    let counts = counts.lock().expect("request counts lock");
+    assert_eq!(
+        counts.get(&MID_REJECT),
+        Some(&2),
+        "the rejected chunk is requested again exactly once: {counts:?}"
+    );
+    let repeated: Vec<_> = counts
+        .iter()
+        .filter(|(k, n)| **k != MID_REJECT && **n > 1)
+        .collect();
+    assert!(
+        repeated.is_empty(),
+        "chunks other than the rejected one were requested again: {repeated:?}"
+    );
 }

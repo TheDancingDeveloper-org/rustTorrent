@@ -241,16 +241,11 @@ impl PieceTracker {
         self.chunks.mark_piece_broken_if_not_have(piece);
     }
 
-    /// Release one in-flight piece back to the queue if `peer` holds it.
-    /// Returns true if the piece was released.
-    pub fn release_piece_if_owned_by(&mut self, piece: ValidPieceIndex, peer: PeerHandle) -> bool {
-        match self.inflight.get(&piece) {
-            Some(info) if info.peer == peer => {}
-            _ => return false,
-        }
-        self.inflight.remove(&piece);
-        self.chunks.mark_piece_broken_if_not_have(piece);
-        true
+    /// True if `peer` currently holds the in-flight reservation for `piece`.
+    pub fn is_owned_by(&self, piece: ValidPieceIndex, peer: PeerHandle) -> bool {
+        self.inflight
+            .get(&piece)
+            .is_some_and(|info| info.peer == peer)
     }
 
     /// Release all pieces owned by a peer (on peer death).
