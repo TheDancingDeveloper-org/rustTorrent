@@ -113,7 +113,9 @@ async fn download_from(announce: Announce, reject_first: bool) -> anyhow::Result
     setup_test_logging();
     let tmp = TempDir::with_prefix("fast_ext_seeder")?;
     let src = tmp.path().join("payload.bin");
-    let payload: Vec<u8> = (0..FILE_SIZE).map(|i| (i * 31 % 251) as u8).collect();
+    let payload: Vec<u8> = (0..FILE_SIZE)
+        .map(|i| u8::try_from(i * 31 % 251).expect("a value mod 251 fits in u8"))
+        .collect();
     std::fs::write(&src, &payload)?;
 
     let torrent = crate::create_torrent(
