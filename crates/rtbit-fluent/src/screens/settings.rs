@@ -48,17 +48,29 @@ pub enum SettingsTab {
     Folders,
     Seeding,
     Advanced,
+    /// The managed daemon's Web UI / remote access (WI-5412). App-side, not a daemon setting.
+    WebUi,
+    /// Tray and start at login (WI-5412). App-side.
+    Desktop,
 }
 
 impl SettingsTab {
-    const ALL: [(Self, &'static str, &'static str); 6] = [
+    const ALL: [(Self, &'static str, &'static str); 8] = [
         (Self::General, "general", "General"),
         (Self::Connection, "connection", "Connection"),
         (Self::Speed, "speed", "Speed"),
         (Self::Folders, "folders", "Folders"),
         (Self::Seeding, "seeding", "Seeding"),
         (Self::Advanced, "advanced", "Advanced"),
+        (Self::WebUi, "web-ui", "Web UI / remote access"),
+        (Self::Desktop, "desktop", "Desktop"),
     ];
+
+    /// App-side tabs save on their own; the daemon form's Save button is hidden there.
+    #[must_use]
+    pub fn is_app_side(self) -> bool {
+        matches!(self, Self::WebUi | Self::Desktop)
+    }
 
     fn from_id(id: &str) -> Option<Self> {
         Self::ALL
@@ -684,9 +696,22 @@ impl Form {
     }
 }
 
+/// What the shell must act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsEvent {
+    /// Settings > Advanced "Connect to a remote daemon…".
+    UseRemoteDaemon,
+    /// Back to the rustTorrent engine on this computer.
+    UseLocalDaemon,
+}
+
+impl gpui::EventEmitter<SettingsEvent> for SettingsScreen {}
+
 /// Screen state. Text lives in the inputs; switches and the nav live here.
 pub struct SettingsScreen {
     tab: SettingsTab,
+    /// The Web UI and Desktop tabs.
+    pub(crate) desktop: super::desktop_settings::DesktopForm,
     form: Form,
     incomplete_suffix: bool,
     dht: bool,
@@ -715,6 +740,7 @@ impl SettingsScreen {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             tab: SettingsTab::default(),
+            desktop: super::desktop_settings::DesktopForm::new(cx),
             form: Form::new(cx),
             incomplete_suffix: false,
             dht: false,
@@ -942,9 +968,12 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(tab) = SettingsTab::from_id(id) {
             self.tab = tab;
+            if tab == SettingsTab::WebUi {
+                self.reset_web_ui(cx);
+            }
             cx.notify();
         }
     }
@@ -1343,8 +1372,22 @@ impl Render for SettingsScreen {
                 .child(Label::new(
                     "Handshake and fastresume values apply after a restart.",
                 )),
+            SettingsTab::WebUi | SettingsTab::Desktop => div(),
         };
 
+        let body = match self.tab {
+            SettingsTab::WebUi => self.web_ui_body(&me, cx),
+            SettingsTab::Desktop => self.desktop_body(&me, cx),
+            SettingsTab::Advanced => body.child(self.remote_section(cx)),
+            _ => body,
+        };
+        if self.tab.is_app_side() {
+            return div()
+                .flex()
+                .gap_4()
+                .child(div().w(px(200.0)).child(nav))
+                .child(div().flex().flex_col().gap_3().w(px(420.0)).child(body));
+        }
         let save = cx.listener(|this, _: &ClickEvent, _window, cx| this.save(cx));
         let mut panel = div().flex().flex_col().gap_3().w(px(420.0)).child(body);
         if let Some(message) = &self.error {

@@ -31,7 +31,9 @@ mod restart;
 mod state;
 mod supervisor;
 
-pub use credentials::{ADMIN_USERNAME, AdminPassword, KEYCHAIN_KEY, ProvisionOutcome};
+pub use credentials::{
+    ADMIN_USERNAME, AdminPassword, KEYCHAIN_KEY, ProvisionOutcome, reset_password,
+};
 pub use launch::Launcher;
 pub use locate::{locate_rtbit, locate_rtbit_in};
 pub use paths::DaemonPaths;

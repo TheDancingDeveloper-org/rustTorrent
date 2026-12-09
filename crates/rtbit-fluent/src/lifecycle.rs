@@ -1,0 +1,291 @@
+//! Window and app lifecycle with the tray (WI-5412).
+//!
+//! The app runs with `QuitMode::Explicit`. Closing the window either hides it to the tray (the
+//! window is closed; the shell, the supervisor and the daemon stay alive) or quits. Show opens a
+//! new window over the same root view. Quit stops the managed daemon gracefully, then exits.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use fluent_app::{WindowTitle, wrap_with_chrome};
+use fluent_core::{TextRampExt as _, Theme, ThemeProvider as _};
+use fluent_layout::{MessageIntent, Toast, ToastStack, Workspace};
+use gpui::{
+    App, AppContext as _, AsyncApp, Bounds, Context, Entity, Global, IntoElement, Render,
+    SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions,
+    div, prelude::*, px, size,
+};
+
+use crate::local::LocalPhase;
+use crate::screens::desktop_settings::{prefs, update_prefs};
+use crate::shell::Shell;
+use crate::tray::{Tray, TrayCommand};
+
+/// How often the tray's channel is read.
+const TRAY_POLL: Duration = Duration::from_millis(200);
+/// How long the first-close hint stays before the window goes to the tray.
+const HINT_DELAY: Duration = Duration::from_secs(3);
+/// The first-close hint.
+pub const TRAY_HINT: &str = "rustTorrent keeps running in the system tray, and downloads go \
+     on. Quit from the tray icon, or turn this off in Settings > Desktop.";
+
+/// What closing the window does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAction {
+    /// Close the window, keep running in the tray. `hint`: show the first-close hint first.
+    HideToTray { hint: bool },
+    /// Stop the engine and exit.
+    Quit,
+}
+
+/// Decide what a close does, and record that the hint was shown.
+pub fn decide_close(tray_available: bool, cx: &mut App) -> CloseAction {
+    let settings = prefs(cx);
+    if !(settings.close_to_tray && tray_available) {
+        return CloseAction::Quit;
+    }
+    let hint = !settings.tray_hint_shown;
+    if hint {
+        update_prefs(cx, |prefs| prefs.tray_hint_shown = true);
+    }
+    CloseAction::HideToTray { hint }
+}
+
+/// Stop the managed daemon, if any. The task ends when it is down.
+pub fn stop_engine(shell: &Entity<Shell>, cx: &mut App) -> Task<()> {
+    let Some(local) = shell.read(cx).local().cloned() else {
+        return Task::ready(());
+    };
+    let stop = local.update(cx, |local, cx| local.shutdown(LocalPhase::Stopped, cx));
+    cx.spawn(async move |_| {
+        stop.await;
+    })
+}
+
+/// Saves the window's geometry before it closes.
+pub type SaveWindow = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The app's long-lived parts, so a window can be reopened from the tray.
+pub struct Lifecycle {
+    pub shell: Entity<Shell>,
+    pub root: Entity<Workspace>,
+    pub tray: Option<Tray>,
+    pub save_window: SaveWindow,
+    quitting: bool,
+    _tray_poll: Option<Task<()>>,
+}
+
+impl Global for Lifecycle {}
+
+impl Lifecycle {
+    /// Install the lifecycle, set `QuitMode::Explicit` and start polling the tray.
+    pub fn install(
+        shell: Entity<Shell>,
+        root: Entity<Workspace>,
+        tray: Option<Tray>,
+        save_window: SaveWindow,
+        cx: &mut App,
+    ) {
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
+        let poll = tray.is_some().then(|| {
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                loop {
+                    cx.background_executor().timer(TRAY_POLL).await;
+                    let command = cx.update(|cx| {
+                        cx.try_global::<Lifecycle>()
+                            .and_then(|l| l.tray.as_ref())
+                            .and_then(Tray::poll)
+                    });
+                    match command {
+                        Some(TrayCommand::Show) => cx.update(show_window),
+                        Some(TrayCommand::Quit) => cx.update(quit),
+                        None => {}
+                    }
+                }
+            })
+        });
+        cx.set_global(Self {
+            shell,
+            root,
+            tray,
+            save_window,
+            quitting: false,
+            _tray_poll: poll,
+        });
+    }
+}
+
+/// The close handler for every main window. `true` lets the window close.
+pub fn on_close(window: &mut Window, cx: &mut App) -> bool {
+    let Some(lifecycle) = cx.try_global::<Lifecycle>() else {
+        return true;
+    };
+    if lifecycle.quitting {
+        return true;
+    }
+    let save_window = lifecycle.save_window.clone();
+    let tray_available = lifecycle.tray.is_some();
+    save_window(window, cx);
+    match decide_close(tray_available, cx) {
+        CloseAction::HideToTray { hint: false } => true,
+        CloseAction::HideToTray { hint: true } => {
+            if cx.has_global::<ToastStack>() {
+                ToastStack::push(
+                    Toast::new("tray-hint", TRAY_HINT).intent(MessageIntent::Info),
+                    cx,
+                );
+            }
+            let handle = window.window_handle();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                cx.background_executor().timer(HINT_DELAY).await;
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            })
+            .detach();
+            false
+        }
+        CloseAction::Quit => {
+            quit(cx);
+            false
+        }
+    }
+}
+
+/// Quit: stop the engine gracefully, then exit. A second Quit while stopping does nothing.
+pub fn quit(cx: &mut App) {
+    if !cx.has_global::<Lifecycle>() {
+        cx.quit();
+        return;
+    }
+    let lifecycle = cx.global_mut::<Lifecycle>();
+    if lifecycle.quitting {
+        return;
+    }
+    lifecycle.quitting = true;
+    let shell = lifecycle.shell.clone();
+    let stop = stop_engine(&shell, cx);
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        stop.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// Bring the window back: focus the open one, or open a new one over the same root view.
+pub fn show_window(cx: &mut App) {
+    if let Some(handle) = cx.windows().into_iter().next() {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    let Some(root) = cx.try_global::<Lifecycle>().map(|l| l.root.clone()) else {
+        return;
+    };
+    let title: SharedString = cx
+        .try_global::<WindowTitle>()
+        .map(|t| t.title().clone())
+        .unwrap_or_else(|| crate::WINDOW_TITLE.into());
+    let bounds = Bounds::centered(
+        None,
+        size(px(crate::WINDOW_SIZE.0), px(crate::WINDOW_SIZE.1)),
+        cx,
+    );
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            window_decorations: Some(WindowDecorations::Client),
+            ..Default::default()
+        },
+        move |window, cx| {
+            window.on_window_should_close(cx, on_close);
+            let chromed = wrap_with_chrome(root, cx);
+            cx.new(|cx| ReopenedRoot::new(cx, chromed))
+        },
+    );
+    if opened.is_ok() {
+        cx.activate(true);
+    }
+}
+
+/// The root of a window opened from the tray: what fluent-app's own (private) root does —
+/// follow the theme and the window title, and set the body text style.
+struct ReopenedRoot<V: Render + 'static> {
+    content: Entity<V>,
+    last_title: SharedString,
+}
+
+impl<V: Render + 'static> ReopenedRoot<V> {
+    fn new(cx: &mut Context<Self>, content: Entity<V>) -> Self {
+        let themed = content.clone();
+        cx.observe_global::<Theme>(move |_, cx| {
+            themed.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        })
+        .detach();
+        cx.observe_global::<WindowTitle>(|_, cx| cx.notify())
+            .detach();
+        Self {
+            content,
+            last_title: SharedString::default(),
+        }
+    }
+}
+
+impl<V: Render + 'static> Render for ReopenedRoot<V> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(title) = cx.try_global::<WindowTitle>() {
+            let next = title.title().clone();
+            if self.last_title != next {
+                window.set_window_title(next.as_ref());
+                self.last_title = next;
+            }
+        }
+        let body = cx.theme().typography.body;
+        div()
+            .size_full()
+            .text_ramp(&body)
+            .child(self.content.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::app_settings::SettingsStore;
+    use crate::local::fake::Fake;
+    use crate::screens::MainScreen;
+    use crate::widgets::status_bar::StatusBar;
+
+    #[gpui::test]
+    fn close_hides_to_tray_with_one_hint_and_leaves_the_engine_running(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(SettingsStore::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let status = cx.new(|_| StatusBar::new());
+        let main = cx.new(|cx| MainScreen::new(status.clone(), cx));
+        let shell = cx.new(|cx| Shell::new(status.clone(), main, cx));
+        let local = cx.new(|_| fake.daemon(dir.path()));
+        shell.update(cx, |s, cx| s.attach_local(local, false, cx));
+
+        let first = cx.update(|cx| decide_close(true, cx));
+        assert_eq!(first, CloseAction::HideToTray { hint: true });
+        let second = cx.update(|cx| decide_close(true, cx));
+        assert_eq!(second, CloseAction::HideToTray { hint: false });
+        assert_eq!(fake.state().stops, 0);
+
+        // No tray on this desktop: closing quits.
+        assert_eq!(cx.update(|cx| decide_close(false, cx)), CloseAction::Quit);
+        // The setting off: closing quits, and quitting stops the engine once.
+        cx.update(|cx| update_prefs(cx, |p| p.close_to_tray = false));
+        assert_eq!(cx.update(|cx| decide_close(true, cx)), CloseAction::Quit);
+        let stop = cx.update(|cx| stop_engine(&shell, cx));
+        cx.run_until_parked();
+        cx.foreground_executor().block_test(stop);
+        assert_eq!(fake.state().stops, 1);
+    }
+}

@@ -8,11 +8,17 @@ use gpui::{
 };
 use rtbit_ui_core::{Connection, Screen, Snapshot, StatusFilter};
 
+use fluent_layout::{MessageBar, MessageIntent, Toast, ToastStack};
+use fluent_primitives::{Button, ButtonAppearance};
+
+use crate::app_settings::SettingsStore;
+use crate::daemon::DaemonNotice;
+use crate::local::{LocalDaemon, LocalEvent, LocalPhase};
 use crate::screens::MainScreen;
 use crate::screens::connect::{ConnectEvent, ConnectScreen};
 use crate::screens::main_screen::MainEvent;
 use crate::screens::rss::RssScreen;
-use crate::screens::settings::SettingsScreen;
+use crate::screens::settings::{SettingsEvent, SettingsScreen};
 use crate::widgets::status_bar::StatusBar;
 use crate::window_state::WindowState;
 
@@ -46,8 +52,29 @@ const NAV: [(&str, &str, Screen); 3] = [
     ("settings", "Settings", Screen::Settings),
 ];
 
+/// Which daemon the shell talks to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The managed local daemon, signed in automatically. The default.
+    Local,
+    /// The local daemon has an account the app did not make: the user signs in to it.
+    LocalSignIn,
+    /// A remote daemon chosen under Settings > Advanced (or no local engine is installed).
+    Remote,
+}
+
+/// Shown when the local daemon already had an account (a standalone install).
+pub const EXISTING_ACCOUNT: &str = "This computer already runs a rustTorrent engine with its own \
+     account. Sign in with that account.";
+
 /// Routes the active screen and owns the sidebar state.
 pub struct Shell {
+    route: Route,
+    local: Option<Entity<LocalDaemon>>,
+    _local_events: Option<Subscription>,
+    _settings_events: Subscription,
+    /// The last notice from the local daemon, also shown as a toast.
+    notice: Option<String>,
     screen: Screen,
     filter: StatusFilter,
     status: Entity<StatusBar>,
@@ -83,6 +110,18 @@ impl Shell {
                 shell.on_connect_event(*event, cx);
             },
         );
+        let settings_events = cx.subscribe(
+            &settings,
+            |shell: &mut Self,
+             _: Entity<SettingsScreen>,
+             event: &SettingsEvent,
+             cx: &mut Context<Self>| {
+                match event {
+                    SettingsEvent::UseRemoteDaemon => shell.use_remote_daemon(cx),
+                    SettingsEvent::UseLocalDaemon => shell.use_local_daemon(cx),
+                }
+            },
+        );
         let main_events = cx.subscribe(
             &main,
             |shell: &mut Self, _: Entity<MainScreen>, event: &MainEvent, cx: &mut Context<Self>| {
@@ -90,6 +129,11 @@ impl Shell {
             },
         );
         Self {
+            route: Route::Remote,
+            local: None,
+            _local_events: None,
+            _settings_events: settings_events,
+            notice: None,
             screen: Screen::Connect,
             filter: StatusFilter::All,
             status,
@@ -142,9 +186,238 @@ impl Shell {
                 self.lost_retry_secs = None;
                 self.screen = Screen::Connect;
                 self.set_connection(Connection::Disconnected, cx);
+                // The local daemon's session ended (a restart): sign in again on our own.
+                if self.route == Route::Local
+                    && let Some(local) = &self.local
+                    && let LocalPhase::Running { url } = local.read(cx).phase().clone()
+                {
+                    self.sign_in_local(&url, cx);
+                }
             }
         }
         cx.notify();
+    }
+
+    /// Which daemon the shell talks to.
+    #[must_use]
+    pub fn route(&self) -> Route {
+        self.route
+    }
+
+    /// The local daemon controller, when the local engine is installed.
+    #[must_use]
+    pub fn local(&self) -> Option<&Entity<LocalDaemon>> {
+        self.local.as_ref()
+    }
+
+    /// The last local-daemon notice shown.
+    #[must_use]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Hand the shell the local daemon. With `remote_mode` off it starts and is signed in to
+    /// without the connect screen; on, the shell keeps the remote connect flow.
+    pub fn attach_local(
+        &mut self,
+        local: Entity<LocalDaemon>,
+        remote_mode: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let events = cx.subscribe(
+            &local,
+            |shell: &mut Self,
+             _: Entity<LocalDaemon>,
+             event: &LocalEvent,
+             cx: &mut Context<Self>| {
+                shell.on_local_event(event, cx);
+            },
+        );
+        self._local_events = Some(events);
+        self.settings.update(cx, |settings, cx| {
+            settings.set_local(Some(local.clone()), cx)
+        });
+        self.local = Some(local);
+        if remote_mode {
+            self.route = Route::Remote;
+            self.try_resume(cx);
+        } else {
+            self.start_local(cx);
+        }
+        cx.notify();
+    }
+
+    fn start_local(&mut self, cx: &mut Context<Self>) {
+        let Some(local) = self.local.clone() else {
+            return;
+        };
+        self.route = Route::Local;
+        self.screen = Screen::Connect;
+        self.set_connection(Connection::Connecting, cx);
+        local.update(cx, |local, cx| local.start(cx));
+    }
+
+    fn sign_in_local(&mut self, url: &str, cx: &mut Context<Self>) {
+        let credentials = self
+            .local
+            .as_ref()
+            .and_then(|local| local.read(cx).credentials());
+        match credentials {
+            Some((username, password)) => {
+                self.route = Route::Local;
+                self.connect.update(cx, |connect, cx| {
+                    connect.sign_in_local(url, username, password, cx);
+                });
+            }
+            None => {
+                // The daemon's account was not made by the app: the normal connect form.
+                self.route = Route::LocalSignIn;
+                self.screen = Screen::Connect;
+                self.connect
+                    .update(cx, |connect, cx| connect.set_url(url, cx));
+            }
+        }
+    }
+
+    fn on_local_event(&mut self, event: &LocalEvent, cx: &mut Context<Self>) {
+        if self.route == Route::Remote {
+            return;
+        }
+        match event {
+            LocalEvent::Ready { url } => self.sign_in_local(url, cx),
+            LocalEvent::PhaseChanged => {
+                let stopped = self
+                    .local
+                    .as_ref()
+                    .is_some_and(|local| *local.read(cx).phase() == LocalPhase::StoppedOutside);
+                if stopped && self.route == Route::Local {
+                    self.lost_retry_secs = None;
+                    self.screen = Screen::Connect;
+                    self.set_connection(Connection::Disconnected, cx);
+                }
+            }
+            LocalEvent::Notice(DaemonNotice::PortChanged { from, to }) => self.show_notice(
+                format!(
+                    "Port {from} was in use by another program, so the engine now uses port {to}."
+                ),
+                MessageIntent::Warning,
+                cx,
+            ),
+            LocalEvent::Notice(DaemonNotice::ExistingCredentials) => {
+                self.route = Route::LocalSignIn;
+                self.show_notice(EXISTING_ACCOUNT.to_owned(), MessageIntent::Info, cx);
+            }
+            LocalEvent::ApplyFailed(message) => {
+                self.show_notice(message.clone(), MessageIntent::Error, cx);
+            }
+            LocalEvent::Applied => self.show_notice(
+                "The engine restarted with the new Web UI settings.".to_owned(),
+                MessageIntent::Success,
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    fn show_notice(&mut self, text: String, intent: MessageIntent, cx: &mut Context<Self>) {
+        if cx.has_global::<ToastStack>() {
+            ToastStack::push(Toast::new("local-daemon", text.clone()).intent(intent), cx);
+        }
+        self.notice = Some(text);
+    }
+
+    /// Settings > Advanced "Connect to a remote daemon": stop managing the local daemon and
+    /// show the connect form. Saved, so the next launch stays remote.
+    pub fn use_remote_daemon(&mut self, cx: &mut Context<Self>) {
+        if cx.has_global::<SettingsStore>() {
+            cx.global_mut::<SettingsStore>()
+                .update(|s| s.remote_mode = true);
+        }
+        self.route = Route::Remote;
+        self.lost_retry_secs = None;
+        self.connect.update(cx, |connect, cx| connect.sign_out(cx));
+        if let Some(local) = self.local.clone() {
+            local
+                .update(cx, |local, cx| local.shutdown(LocalPhase::Off, cx))
+                .detach();
+        }
+        cx.notify();
+    }
+
+    /// Back to the managed local daemon from remote mode.
+    pub fn use_local_daemon(&mut self, cx: &mut Context<Self>) {
+        if self.local.is_none() {
+            return;
+        }
+        if cx.has_global::<SettingsStore>() {
+            cx.global_mut::<SettingsStore>()
+                .update(|s| s.remote_mode = false);
+        }
+        self.lost_retry_secs = None;
+        self.connect.update(cx, |connect, cx| connect.sign_out(cx));
+        self.start_local(cx);
+        cx.notify();
+    }
+
+    /// The local daemon's state while it is not running normally and the user is past sign-in.
+    #[must_use]
+    pub fn local_banner(&self, cx: &gpui::App) -> Option<String> {
+        if self.route == Route::Remote || matches!(self.screen, Screen::Connect | Screen::Setup) {
+            return None;
+        }
+        let phase = self.local.as_ref()?.read(cx).phase();
+        match phase {
+            LocalPhase::Running { .. } | LocalPhase::Off => None,
+            other => Some(other.headline()),
+        }
+    }
+
+    /// The local-engine panel shown instead of the connect form while the app signs in itself.
+    fn local_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(local) = &self.local else {
+            return div().into_any_element();
+        };
+        let phase = local.read(cx).phase().clone();
+        let log_dir = local.read(cx).log_dir();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(px(420.0))
+            .child(fluent_primitives::Label::new("rustTorrent engine"));
+        if let LocalPhase::Failed { .. } = &phase {
+            panel = panel.child(MessageBar::new(phase.headline()).intent(MessageIntent::Error));
+            if let Some(hint) = phase.hint() {
+                panel = panel.child(fluent_primitives::Label::new(hint));
+            }
+            panel = panel.child(
+                Button::new("local-open-logs")
+                    .label("Open logs")
+                    .on_click(move |_, _, cx| cx.open_with_system(&log_dir)),
+            );
+        } else {
+            panel = panel.child(fluent_primitives::Label::new(phase.headline()));
+        }
+        if phase == LocalPhase::StoppedOutside {
+            let local = local.clone();
+            panel = panel.child(
+                Button::new("local-start")
+                    .label("Start")
+                    .appearance(ButtonAppearance::Accent)
+                    .on_click(move |_, _, cx| local.update(cx, |l, cx| l.start_again(cx))),
+            );
+        }
+        if let Some(message) = self.connect.read(cx).error() {
+            panel = panel.child(MessageBar::new(message.to_owned()).intent(MessageIntent::Error));
+        }
+        panel
+            .child(
+                Button::new("local-use-remote")
+                    .label("Connect to a remote daemon…")
+                    .appearance(ButtonAppearance::Hyperlink)
+                    .on_click(cx.listener(|shell, _, _, cx| shell.use_remote_daemon(cx))),
+            )
+            .into_any_element()
     }
 
     /// The lost-connection banner text, while the daemon is unreachable.
@@ -221,13 +494,29 @@ impl Shell {
             .update(cx, |bar, cx| bar.apply_snapshot(snapshot, cx));
     }
 
-    fn body(&self) -> AnyElement {
+    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.screen, Screen::Connect | Screen::Setup) {
-            return div()
-                .flex_1()
-                .p_4()
-                .child(self.connect.clone())
-                .into_any_element();
+            if self.route == Route::Local {
+                return div()
+                    .flex_1()
+                    .p_4()
+                    .child(self.local_panel(cx))
+                    .into_any_element();
+            }
+            let mut area = div().flex_1().p_4().flex().flex_col().gap_3();
+            if self.route == Route::LocalSignIn {
+                area = area.child(fluent_primitives::Label::new(EXISTING_ACCOUNT));
+            }
+            area = area.child(self.connect.clone());
+            if self.route == Route::Remote && self.local.is_some() {
+                area = area.child(
+                    Button::new("remote-use-local")
+                        .label("Use the rustTorrent engine on this computer")
+                        .appearance(ButtonAppearance::Hyperlink)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.use_local_daemon(cx))),
+                );
+            }
+            return area.into_any_element();
         }
         if self.screen == Screen::Rss {
             return div()
@@ -327,6 +616,13 @@ impl Render for Shell {
                     .flex()
                     .flex_col()
                     .flex_1()
+                    .children(self.local_banner(cx).map(|text| {
+                        div()
+                            .id("local-daemon-banner")
+                            .px_3()
+                            .py_1()
+                            .child(fluent_primitives::Label::new(text))
+                    }))
                     .children(self.lost_banner().map(|text| {
                         div()
                             .id("daemon-lost-banner")
@@ -334,7 +630,7 @@ impl Render for Shell {
                             .py_1()
                             .child(fluent_primitives::Label::new(text))
                     }))
-                    .child(self.body()),
+                    .child(self.body(cx)),
             )
     }
 }
@@ -692,5 +988,115 @@ mod tests {
         assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Settings);
         shell.update(cx, |s, cx| s.select_screen("torrents", cx));
         assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Main);
+    }
+
+    fn local_shell(
+        cx: &mut TestAppContext,
+        fake: &crate::local::fake::Fake,
+        root: &std::path::Path,
+        remote_mode: bool,
+    ) -> Entity<Shell> {
+        let (shell, _status) = shell(cx);
+        let local = cx.new(|_| fake.daemon(root));
+        shell.update(cx, |s, cx| s.attach_local(local, remote_mode, cx));
+        shell
+    }
+
+    fn port_of(server: &MockServer) -> u16 {
+        server.address().port()
+    }
+
+    #[gpui::test]
+    fn local_mode_starts_the_daemon_and_signs_in_without_the_connect_form(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = daemon(&runtime, 200);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        fake.state().password = Some(crate::daemon::AdminPassword::from_user("pw".into()));
+        let shell = local_shell(cx, &fake, dir.path(), false);
+        assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::Local);
+        assert_eq!(fake.state().started.len(), 1);
+
+        fake.running(port_of(&server));
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        local.update(cx, |l, cx| l.poll(cx));
+        drive(cx, |cx| {
+            shell.read_with(cx, |s, _| s.screen() == Screen::Main)
+        });
+        let logins = runtime
+            .block_on(server.received_requests())
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.url.path() == "/auth/login")
+            .count();
+        assert_eq!(logins, 1);
+    }
+
+    #[gpui::test]
+    fn an_account_the_app_did_not_make_shows_the_connect_form_for_the_local_url(
+        cx: &mut TestAppContext,
+    ) {
+        install_idle_bridge(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        let shell = local_shell(cx, &fake, dir.path(), false);
+        fake.state()
+            .notices
+            .push(crate::daemon::DaemonNotice::ExistingCredentials);
+        fake.running(4040);
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        local.update(cx, |l, cx| l.poll(cx));
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::LocalSignIn);
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Connect);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.notice().map(str::to_owned)),
+            Some(EXISTING_ACCOUNT.to_owned())
+        );
+        let connect = shell.read_with(cx, |s, _| s.connect.clone());
+        connect.read_with(cx, |c, cx| {
+            assert_eq!(c.url_for_test(cx), "http://127.0.0.1:4040");
+        });
+    }
+
+    #[gpui::test]
+    fn remote_mode_leaves_the_local_daemon_alone_until_switched_back(cx: &mut TestAppContext) {
+        install_idle_bridge(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        let shell = local_shell(cx, &fake, dir.path(), true);
+        assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::Remote);
+        assert!(fake.state().started.is_empty());
+
+        shell.update(cx, |s, cx| s.use_local_daemon(cx));
+        assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::Local);
+        assert_eq!(fake.state().started.len(), 1);
+
+        shell.update(cx, |s, cx| s.use_remote_daemon(cx));
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::Remote);
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Connect);
+        assert_eq!(fake.state().stops, 1);
+        // While remote, a local Ready does not sign in.
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        assert!(!local.read_with(cx, |l, _| l.is_managing()));
+    }
+
+    #[gpui::test]
+    fn a_failed_local_engine_stays_on_the_local_panel_with_the_reason(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        let shell = local_shell(cx, &fake, dir.path(), false);
+        fake.state().status = Some(crate::daemon::DaemonStatus::Failed {
+            reason: "the OS keychain is not available to keep the daemon password".into(),
+            log_dir: dir.path().into(),
+        });
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        local.update(cx, |l, cx| l.poll(cx));
+        assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::Local);
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Connect);
+        let phase = local.read_with(cx, |l, _| l.phase().clone());
+        assert!(phase.hint().unwrap().contains("keychain"));
     }
 }
