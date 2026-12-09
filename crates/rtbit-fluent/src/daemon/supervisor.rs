@@ -72,6 +72,9 @@ pub struct RunningDaemon {
     pub version: String,
     /// `true` when the daemon was already running (a standalone or earlier app instance's).
     pub attached: bool,
+    /// Counts the supervisor's runs: a new run (a re-attach to the same address included)
+    /// differs from the last, so the shell signs in again.
+    pub run: u64,
 }
 
 impl RunningDaemon {
@@ -125,6 +128,30 @@ fn is_our_daemon(state: &DaemonState, rtbit: &std::path::Path) -> bool {
         && pid_runs(state.pid, rtbit)
         && http::healthz_instance(connect_addr(state.http_addr)).as_deref()
             == Some(state.instance_id.as_str())
+}
+
+/// What a sign-in identity check found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Identity {
+    Ours,
+    /// Positively not the daemon the supervisor runs: no instance id, a dead pid, another
+    /// executable, another id (or none) on the address, or a sign-in URL elsewhere.
+    NotOurs,
+    /// `/healthz` could not be asked (a timeout under load, a refused connection). No password
+    /// goes out, but the run is left to the health poll's `unhealthy_limit`.
+    Unknown,
+}
+
+/// [`is_our_daemon`], telling a failed probe apart from a positive mismatch.
+fn identify(state: &DaemonState, rtbit: &std::path::Path) -> Identity {
+    if state.instance_id.is_empty() || !pid_alive(state.pid) || !pid_runs(state.pid, rtbit) {
+        return Identity::NotOurs;
+    }
+    match http::healthz_probe(connect_addr(state.http_addr)) {
+        Ok(Some(id)) if id == state.instance_id => Identity::Ours,
+        Ok(_) => Identity::NotOurs,
+        Err(_) => Identity::Unknown,
+    }
 }
 
 /// Why the daemon holding the run-dir lock could not be attached to. An rtbit from before
@@ -227,6 +254,8 @@ struct Inner {
     request: Option<Request>,
     /// The daemon `Running` refers to; `None` in every other status.
     live: Option<DaemonState>,
+    /// Runs so far; see [`RunningDaemon::run`].
+    runs: u64,
     /// A sign-in's identity check failed: the monitor ends the run at once rather than after
     /// `unhealthy_limit` health polls.
     identity_failed: bool,
@@ -285,10 +314,17 @@ impl Shared {
         let Some(state) = self.lock().live.clone() else {
             return false;
         };
-        if url_addr(url) == Some(connect_addr(state.http_addr))
-            && is_our_daemon(&state, &self.rtbit)
-        {
-            return true;
+        let identity = if url_addr(url) == Some(connect_addr(state.http_addr)) {
+            identify(&state, &self.rtbit)
+        } else {
+            Identity::NotOurs
+        };
+        match identity {
+            Identity::Ours => return true,
+            // Fail closed, but one transient probe failure does not end the run (on Windows,
+            // ending an owned run kills the engine): repeated ones reach `unhealthy_limit`.
+            Identity::Unknown => return false,
+            Identity::NotOurs => {}
         }
         let mut inner = self.lock();
         if inner.live.as_ref() == Some(&state) {
@@ -302,7 +338,8 @@ impl Shared {
 
     fn set_running(&self, live: &Live) {
         let mut inner = self.lock();
-        inner.status = DaemonStatus::Running(running(live));
+        inner.runs += 1;
+        inner.status = DaemonStatus::Running(running(live, inner.runs));
         inner.live = Some(live.state().clone());
         inner.identity_failed = false;
         drop(inner);
@@ -338,6 +375,7 @@ impl DaemonSupervisor {
                 request: None,
                 live: None,
                 identity_failed: false,
+                runs: 0,
             }),
             changed: Condvar::new(),
             rtbit: config.launcher.rtbit.clone(),
@@ -793,13 +831,14 @@ impl Worker {
     }
 }
 
-fn running(live: &Live) -> RunningDaemon {
+fn running(live: &Live, run: u64) -> RunningDaemon {
     let state = live.state();
     RunningDaemon {
         http_addr: state.http_addr,
         pid: state.pid,
         version: state.version.clone(),
         attached: matches!(live, Live::Attached(_)),
+        run,
     }
 }
 
@@ -951,6 +990,7 @@ mod tests {
                     request: None,
                     live: None,
                     identity_failed: false,
+                    runs: 0,
                 }),
                 changed: Condvar::new(),
                 // The test process plays the attached daemon (its pid is in daemon.json).
@@ -1103,6 +1143,36 @@ mod tests {
         assert!(!worker.shared.check_identity(&format!("http://{elsewhere}")));
         assert!(!worker.shared.check_identity("http://localhost:1/"));
         assert_eq!(logins.load(Ordering::SeqCst), 0);
+    }
+
+    /// WI-5455 item b: a check whose `/healthz` probe cannot be made (here a refused
+    /// connection, standing in for a timeout under load) sends no password but does not end
+    /// the run; repeated failures are left to the health poll's `unhealthy_limit`.
+    #[test]
+    fn an_identity_check_that_cannot_probe_fails_closed_without_ending_the_run() {
+        let home = tempfile::tempdir().unwrap();
+        let mut worker = worker(home.path());
+        worker.config.unhealthy_limit = 2;
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = gone.local_addr().unwrap();
+        drop(gone);
+        let ours = super::DaemonState {
+            pid: std::process::id(),
+            http_addr: addr,
+            version: "0.2.0".into(),
+            started_at: "x".into(),
+            instance_id: ID.into(),
+        };
+        worker
+            .shared
+            .set_running(&super::Live::Attached(ours.clone()));
+        assert!(!worker.shared.check_identity(&format!("http://{addr}")));
+        assert_eq!(worker.shared.lock().live.as_ref(), Some(&ours));
+        assert!(!worker.shared.lock().identity_failed);
+        match worker.monitor(super::Live::Attached(ours)) {
+            super::Ended::Crashed(reason) => assert!(reason.contains("/healthz"), "{reason}"),
+            _ => panic!("expected the health poll to end the run"),
+        }
     }
 
     #[test]
