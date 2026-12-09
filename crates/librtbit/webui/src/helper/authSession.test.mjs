@@ -177,7 +177,10 @@ test("logout with an expired access token revokes the current refresh token with
   };
   await sessionFor(wrapped).logout();
   assert.deepEqual(bodies, ["good-refresh"]);
-  assert.equal(calls.some((c) => c.url.endsWith("/auth/refresh")), false);
+  assert.equal(
+    calls.some((c) => c.url.endsWith("/auth/refresh")),
+    false,
+  );
   assert.equal(useAuthStore.getState().refreshToken, null);
 });
 
@@ -223,7 +226,9 @@ test("authedFetch keeps caller headers given as a Headers instance or tuple arra
   const { calls, fetchFn } = makeEngine();
   const session = sessionFor(fetchFn);
 
-  await session.authedFetch("/a", { headers: new Headers({ "X-Test": "one" }) });
+  await session.authedFetch("/a", {
+    headers: new Headers({ "X-Test": "one" }),
+  });
   await session.authedFetch("/b", { headers: [["X-Test", "two"]] });
 
   assert.equal(calls[0].headers.get("X-Test"), "one");
@@ -234,7 +239,8 @@ test("authedFetch keeps caller headers given as a Headers instance or tuple arra
 
 test("a 200 refresh with a non-JSON body is unreachable, not a thrown error", async () => {
   holdExpiredSession();
-  const fetchFn = async () => new Response("<html>proxy</html>", { status: 200 });
+  const fetchFn = async () =>
+    new Response("<html>proxy</html>", { status: 200 });
   assert.equal(await sessionFor(fetchFn).refresh(), "unreachable");
   // The session is kept: no verdict was given on the refresh token
   assert.equal(useAuthStore.getState().refreshToken, "good-refresh");
@@ -245,4 +251,81 @@ test("a 200 refresh missing token fields is unreachable and stores nothing", asy
   const fetchFn = async () => json(200, { access_token: "x" });
   assert.equal(await sessionFor(fetchFn).refresh(), "unreachable");
   assert.equal(useAuthStore.getState().accessToken, "stale-access");
+});
+
+// An engine whose /auth/refresh answers after `delay` ms with a rotated token
+// and whose /auth/logout is recorded; `logoutDelay` holds the logout request.
+const makeRotatingEngine = ({ delay = 10, logoutDelay = 0 } = {}) => {
+  const refreshed = [];
+  const revoked = [];
+  let n = 0;
+  const fetchFn = async (url, init = {}) => {
+    if (url.endsWith("/auth/refresh")) {
+      await new Promise((r) => setTimeout(r, delay));
+      const refresh_token = `rotated-${++n}`;
+      refreshed.push(refresh_token);
+      return json(200, {
+        access_token: `a${n}`,
+        refresh_token,
+        expires_in: 3600,
+      });
+    }
+    if (url.endsWith("/auth/logout")) {
+      revoked.push(JSON.parse(init.body).refresh_token);
+      await new Promise((r) => setTimeout(r, logoutDelay));
+      return new Response(null, { status: 204 });
+    }
+    return json(200, {});
+  };
+  return { refreshed, revoked, fetchFn };
+};
+
+test("a refresh triggered while logout is under way does not log the user back in", async () => {
+  holdExpiredSession();
+  const { refreshed, revoked, fetchFn } = makeRotatingEngine({
+    logoutDelay: 20,
+  });
+  const session = sessionFor(fetchFn);
+
+  const loggingOut = session.logout();
+  // A poll's authedFetch reaches refresh() after logout read the token
+  const outcome = await session.refresh();
+  await loggingOut;
+
+  assert.equal(outcome, "rejected");
+  assert.deepEqual(refreshed, []);
+  assert.deepEqual(revoked, ["good-refresh"]);
+  assert.equal(useAuthStore.getState().refreshToken, null);
+  assert.equal(useAuthStore.getState().accessToken, null);
+});
+
+test("a refresh that began just before logout discards its result and revokes the rotated token", async () => {
+  holdExpiredSession();
+  const { refreshed, revoked, fetchFn } = makeRotatingEngine();
+  const session = sessionFor(fetchFn);
+
+  // refresh 1 is in flight; logout awaits it. A caller waiting on refresh 1
+  // starts refresh 2 in the gap before logout resumes and begins revoking.
+  const first = session.refresh();
+  let second;
+  first.then(() => {
+    second = session.refresh();
+  });
+  await session.logout();
+  assert.equal(await second, "rejected");
+
+  assert.deepEqual(refreshed, ["rotated-1", "rotated-2"]);
+  // logout revoked rotated-1; the stray refresh's rotated-2 is revoked too
+  assert.deepEqual(revoked.sort(), ["rotated-1", "rotated-2"]);
+  assert.equal(useAuthStore.getState().refreshToken, null);
+  assert.equal(useAuthStore.getState().accessToken, null);
+});
+
+test("after logout completes a new login can refresh again", async () => {
+  holdExpiredSession();
+  const { fetchFn } = makeRotatingEngine({ delay: 0 });
+  const session = sessionFor(fetchFn);
+  await session.logout();
+  holdExpiredSession();
+  assert.equal(await session.refresh(), "refreshed");
 });
