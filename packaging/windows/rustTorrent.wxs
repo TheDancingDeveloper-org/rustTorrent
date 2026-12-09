@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  rustTorrent desktop installer (WI-5409): one per-machine MSI that installs
+  the desktop app (rtbit-fluent.exe) and the daemon it supervises (rtbit.exe)
+  side by side in Program Files\rustTorrent.
+
+  Built with WiX v5 by packaging/scripts/build-msi.sh, which passes:
+    -d Version=<x.y.z>      MSI ProductVersion, mapped from the release tag
+    -d BundleDir=<dir>      folder holding the signed rtbit-fluent.exe and rtbit.exe
+  and the WixToolset.UI and WixToolset.Firewall extensions.
+
+  The UpgradeCode below must never change: it is what lets a later version
+  upgrade this one in place. Nothing under %APPDATA% or %LOCALAPPDATA% is
+  authored here, so uninstalling never touches user data (settings, session,
+  downloads).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="rustTorrent"
+           Manufacturer="TheDancingDeveloper"
+           Version="$(Version)"
+           UpgradeCode="0C5B4413-2106-42F3-B7E5-8B944D289CA6"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <!-- Same-version upgrades are allowed because pre-release tags map to the
+         same x.y.z (v0.2.0-beta.4 and v0.2.0-beta.5 are both 0.2.0). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of rustTorrent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Required feature: always installed. -->
+    <Feature Id="Main" Title="rustTorrent" Level="1" AllowAbsent="no"
+             ConfigurableDirectory="INSTALLFOLDER"
+             Description="The rustTorrent desktop app and its local daemon.">
+      <ComponentGroupRef Id="AppComponents" />
+    </Feature>
+    <!-- Optional feature, off by default (Level 2 is above the default
+         INSTALLLEVEL of 1). Silent install: msiexec /i <msi> /qn ADDLOCAL=ALL -->
+    <Feature Id="Autostart" Title="Start rustTorrent with Windows" Level="2"
+             Description="Start rustTorrent when any user signs in to Windows.">
+      <ComponentRef Id="AutostartComponent" />
+    </Feature>
+
+    <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+    <ui:WixUI Id="WixUI_FeatureTree" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="rustTorrent" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
+      <!-- The desktop app: Start-menu shortcut and .torrent association. -->
+      <Component Id="RtbitFluentComponent">
+        <File Id="RtbitFluentExe" Source="$(BundleDir)\rtbit-fluent.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="rustTorrent"
+                    Advertise="no" WorkingDirectory="INSTALLFOLDER" />
+        </File>
+        <ProgId Id="rustTorrent.torrent" Description="BitTorrent file">
+          <Extension Id="torrent" ContentType="application/x-bittorrent">
+            <Verb Id="open" Command="Open" TargetFile="RtbitFluentExe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+      </Component>
+
+      <!-- The daemon the app starts and manages, with an inbound firewall rule
+           for the program (TCP and UDP, any port) so peers can connect on the
+           BitTorrent listen port. The daemon binds the Web UI to loopback
+           unless remote access is turned on in the app. -->
+      <Component Id="RtbitComponent">
+        <File Id="RtbitExe" Source="$(BundleDir)\rtbit.exe" KeyPath="yes" />
+        <fw:FirewallException Id="RtbitFirewallRule" Name="rustTorrent daemon (rtbit)"
+                              Description="Inbound BitTorrent connections to the rustTorrent daemon"
+                              Program="[#RtbitExe]" Scope="any" Profile="all" IgnoreFailure="yes" />
+      </Component>
+
+      <!-- magnet: links open in the desktop app. -->
+      <Component Id="MagnetProtocolComponent">
+        <RegistryKey Root="HKLM" Key="Software\Classes\magnet">
+          <RegistryValue Type="string" Value="URL:Magnet Protocol" KeyPath="yes" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[#RtbitFluentExe]&quot; &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <!-- Machine-wide Run entry (every user), not HKCU: a per-machine install
+         runs elevated, so HKCU would be the installing admin's hive only.
+         rtbit-fluent has no minimized-start flag yet, so none is passed. -->
+    <Component Id="AutostartComponent" Directory="INSTALLFOLDER">
+      <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="rustTorrent" Type="string" Value="&quot;[#RtbitFluentExe]&quot;"
+                     KeyPath="yes" />
+    </Component>
+  </Package>
+</Wix>
