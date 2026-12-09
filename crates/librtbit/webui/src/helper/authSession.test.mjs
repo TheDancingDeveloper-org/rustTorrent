@@ -162,3 +162,52 @@ test("a 401 is never classified as an unreachable engine", () => {
   assert.equal(isEngineUnreachable({ status: 404 }), true);
   assert.equal(isEngineUnreachable({ status: 400 }), false);
 });
+
+test("logout with an expired access token revokes the current refresh token without rotating it", async () => {
+  holdExpiredSession();
+  const bodies = [];
+  const { calls, fetchFn } = makeEngine();
+  const wrapped = async (url, init = {}) => {
+    if (url.endsWith("/auth/logout")) {
+      bodies.push(JSON.parse(init.body).refresh_token);
+      return new Response(null, { status: 204 });
+    }
+    return fetchFn(url, init);
+  };
+  await sessionFor(wrapped).logout();
+  assert.deepEqual(bodies, ["good-refresh"]);
+  assert.equal(calls.some((c) => c.url.endsWith("/auth/refresh")), false);
+  assert.equal(useAuthStore.getState().refreshToken, null);
+});
+
+test("logout during an in-flight refresh sends the rotated token", async () => {
+  holdExpiredSession();
+  const bodies = [];
+  const fetchFn = async (url, init = {}) => {
+    if (url.endsWith("/auth/refresh")) {
+      await new Promise((r) => setTimeout(r, 10));
+      return json(200, {
+        access_token: "a2",
+        refresh_token: "rotated-refresh",
+        expires_in: 3600,
+      });
+    }
+    bodies.push(JSON.parse(init.body).refresh_token);
+    return new Response(null, { status: 204 });
+  };
+  const session = sessionFor(fetchFn);
+  const pending = session.refresh();
+  await session.logout();
+  await pending;
+  assert.deepEqual(bodies, ["rotated-refresh"]);
+  assert.equal(useAuthStore.getState().refreshToken, null);
+});
+
+test("logout clears the local session even when the request fails", async () => {
+  holdExpiredSession();
+  const fetchFn = async () => {
+    throw new TypeError("fetch failed");
+  };
+  await assert.rejects(sessionFor(fetchFn).logout());
+  assert.equal(useAuthStore.getState().refreshToken, null);
+});
