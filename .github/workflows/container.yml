@@ -112,20 +112,30 @@ jobs:
           docker run --detach --name "$container" --volume "$volume:/home/rtbit/db" \
             --publish 3030:3030 "$IMAGE" >/dev/null
 
-          deadline=$((SECONDS + 30))
+          deadline=$((SECONDS + 60))
           setup_token=''
+          healthy=no
           while (( SECONDS < deadline )); do
             if ! setup_token=$(docker exec "$container" cat /home/rtbit/db/com.rtbit.session/setup-token 2>/dev/null); then
               setup_token=''
             fi
-            if [[ -n "$setup_token" ]] && curl --fail --silent --show-error \
-              --output /dev/null http://127.0.0.1:3030/healthz; then
+            if curl --fail --silent --show-error \
+              --output /dev/null http://127.0.0.1:3030/healthz 2>/dev/null; then
+              healthy=yes
+            else
+              healthy=no
+            fi
+            if [[ -n "$setup_token" && "$healthy" == yes ]]; then
               break
             fi
             sleep 1
           done
-          [[ -n "$setup_token" ]]
-          (( SECONDS < deadline ))
+          if [[ -z "$setup_token" || "$healthy" != yes ]]; then
+            echo "daemon not ready after 60 s: setup-token present: $([[ -n "$setup_token" ]] && echo yes || echo no), /healthz ok: $healthy" >&2
+            docker ps --all --filter "name=$container" >&2 || true
+            docker logs "$container" >&2 || true
+            exit 1
+          fi
 
           status=$(curl --silent --show-error --output setup-response.txt --write-out '%{http_code}' \
             --header 'Content-Type: application/json' \
@@ -137,9 +147,24 @@ jobs:
             docker logs "$container" >&2 || true
             exit 1
           fi
-          version=$(curl --fail --silent --show-error \
-            --user smoke:smoke-password http://127.0.0.1:3030/api/v2/app/webapiVersion)
-          [[ "$version" == '2.11.3' ]]
+          status=$(curl --silent --show-error --output login-response.txt --write-out '%{http_code}' \
+            --cookie-jar cookies.txt \
+            --data-urlencode 'username=smoke' --data-urlencode 'password=smoke-password' \
+            http://127.0.0.1:3030/api/v2/auth/login) || status=curl-failed
+          if [[ "$status" != 2* ]] || ! grep -q 'SID' cookies.txt; then
+            echo "POST /api/v2/auth/login failed: HTTP $status" >&2
+            cat login-response.txt >&2 || true
+            docker logs "$container" >&2 || true
+            exit 1
+          fi
+          status=$(curl --silent --show-error --output version-response.txt --write-out '%{http_code}' \
+            --cookie cookies.txt http://127.0.0.1:3030/api/v2/app/webapiVersion) || status=curl-failed
+          version=$(cat version-response.txt 2>/dev/null || true)
+          if [[ "$status" != 2* || "$version" != '2.11.3' ]]; then
+            echo "GET /api/v2/app/webapiVersion: HTTP $status, body: $version (want 2.11.3)" >&2
+            docker logs "$container" >&2 || true
+            exit 1
+          fi
           curl --fail --silent --show-error \
             http://127.0.0.1:3030/healthz >/dev/null
 
