@@ -2299,15 +2299,9 @@ impl Session {
             let dest = dest_base.join(&fi.relative_filename);
             let dest_part = crate::storage::filesystem::part_path(&dest);
             for candidate in [&dest, &dest_part] {
-                if tokio::fs::symlink_metadata(candidate).await.is_ok() {
-                    warn!(
-                        id,
-                        ?candidate,
-                        "completed-folder move refused: destination file already exists"
-                    );
-                    anyhow::bail!(
-                        "cannot move torrent to {dest_base:?}: {candidate:?} already exists"
-                    );
+                if let Err(e) = ensure_destination_absent(candidate).await {
+                    warn!(id, ?candidate, "completed-folder move refused: {e:#}");
+                    return Err(e.context(format!("cannot move torrent to {dest_base:?}")));
                 }
             }
         }
@@ -2568,6 +2562,17 @@ impl Session {
     }
 }
 
+/// Ok only when nothing exists at `path`. An existing entry and any probe
+/// failure other than NotFound (e.g. permission denied) both refuse the move,
+/// each with its real cause.
+async fn ensure_destination_absent(path: &Path) -> anyhow::Result<()> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(_) => anyhow::bail!("{path:?} already exists"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(anyhow::Error::new(e).context(format!("cannot check {path:?}"))),
+    }
+}
+
 /// `create_dir_all` that records, outermost first, each directory it had to
 /// create, so a rollback can remove exactly those.
 async fn create_dir_all_tracked(dir: &Path, created: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -2602,6 +2607,32 @@ fn apply_file_renames(metadata: TorrentMetadata, renames: &[(usize, PathBuf)]) -
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn destination_precheck_reports_the_real_cause() {
+        let dir = tempfile::TempDir::with_prefix("dest_precheck").unwrap();
+        let free = dir.path().join("free.bin");
+        assert!(super::ensure_destination_absent(&free).await.is_ok());
+
+        // An existing entry is refused as "already exists".
+        let taken = dir.path().join("taken.bin");
+        std::fs::write(&taken, b"x").unwrap();
+        let err = super::ensure_destination_absent(&taken).await.unwrap_err();
+        assert!(format!("{err:#}").contains("already exists"), "{err:#}");
+
+        // A probe failure that is not NotFound (ENOTDIR here: a file used as
+        // a directory) is a failed move naming the I/O error, not "absent"
+        // and not "already exists".
+        let under_file = taken.join("child.bin");
+        let err = super::ensure_destination_absent(&under_file)
+            .await
+            .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("cannot check"), "{msg}");
+        assert!(!msg.contains("already exists"), "{msg}");
+        let io = err.downcast_ref::<std::io::Error>().expect("io cause");
+        assert_ne!(io.kind(), std::io::ErrorKind::NotFound);
+    }
+
     #[test]
     fn saved_network_settings_override_startup_options() {
         let mut opts = super::SessionOptions {
