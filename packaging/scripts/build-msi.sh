@@ -8,8 +8,10 @@
 # <out-dir>/rtbit-desktop-<tag>-windows-x86_64.msi (unsigned; sign-msi.sh signs
 # it on Linux).
 #
-# Needs `wix` on PATH with the UI and Firewall extensions of the same pinned
-# version (the workflows install them; see WIX_VERSION in the workflow).
+# Needs `wix` on PATH and WIX_EXT_DIR naming a directory that holds
+# WixToolset.UI.wixext.dll and WixToolset.Firewall.wixext.dll of the same
+# version; install-wix.sh sets up both. Without WIX_EXT_DIR the extensions are
+# looked up by name in wix's own extension caches.
 #
 # MSI ProductVersion must be numeric x.y.z, so the release tag maps by
 # dropping the leading "v" and any pre-release or build suffix:
@@ -62,10 +64,18 @@ rm -f "$msi"
   cp "$here/packaging/windows/rustTorrent.wxs" .
   mkdir bundle
   cp "$bundle/rtbit-fluent.exe" "$bundle/rtbit.exe" bundle/
+  exts=(WixToolset.UI.wixext WixToolset.Firewall.wixext)
+  if [ -n "${WIX_EXT_DIR:-}" ]; then
+    mkdir ext
+    for e in "${exts[@]}"; do
+      cp "$WIX_EXT_DIR/$e.dll" ext/
+    done
+    exts=(ext/WixToolset.UI.wixext.dll ext/WixToolset.Firewall.wixext.dll)
+  fi
   wix build rustTorrent.wxs \
     -arch x64 \
-    -ext WixToolset.UI.wixext \
-    -ext WixToolset.Firewall.wixext \
+    -ext "${exts[0]}" \
+    -ext "${exts[1]}" \
     -d "Version=$version" \
     -d "BundleDir=bundle" \
     -o rustTorrent.msi
