@@ -13,7 +13,6 @@ similar are kept separate. Architecture notes live in the other files under
 | `crates/librtbit-*` | Protocol building blocks: bencode, buffers, clone-to-owned, core, DHT, LSD, peer protocol, SHA-1 wrapper, tracker communication, UPnP and UPnP serving. Published as `swarmforge-*`. |
 | `crates/rtbit-fluent` | The native desktop client, built on gpui and the Fluent design system. Ships as `rtbit-fluent` (Linux binary and `.deb`). |
 | `crates/rtbit-ui-core` | Toolkit-free client state the desktop client draws from. |
-| `desktop/` | npm workspace and Tauri application (`desktop/src-tauri`). Excluded from the CI and Docker builds because it needs glib. |
 | `fuzz/` | `cargo-fuzz` targets for the protocol parsers. Outside the workspace; needs a nightly toolchain. |
 | `benchv2/` | Rust-native benchmark harness comparing rtbit with another client. Outside the workspace, with its own `Cargo.toml`, `Dockerfile` and `docker-compose.yml`. |
 
@@ -66,7 +65,7 @@ repository. `benchv2/` replaces it. Neither is run by CI.
 | Path | Purpose |
 |------|---------|
 | `Cargo.toml`, `Cargo.lock` | The Cargo workspace. |
-| `package.json`, `package-lock.json` | The npm workspace for `desktop/` and the repository's formatting tool. |
+| `package.json`, `package-lock.json` | The repository's root npm package (formatting tool). |
 | `Makefile`, `runme.md` | Developer shortcuts and a quick start for running the app locally. |
 | `.github/workflows/` | CI, container publication, release and website workflows. |
 | `ci/` | Migration policy checks and website tasks. |
