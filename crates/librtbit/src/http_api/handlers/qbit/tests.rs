@@ -2393,10 +2393,10 @@ mod completed_move {
         check_completed_move_of_only_files_torrent(false).await;
     }
 
-    /// The copy fallback never overwrites a file already in the completed
-    /// folder: the move fails and rolls back, and the user's file survives.
-    #[tokio::test]
-    async fn cross_device_move_does_not_overwrite_existing_destination_file() {
+    /// A move never overwrites a file already in the completed folder, on
+    /// either path: the move fails, the user's file survives unchanged, and
+    /// the torrent keeps its old location and source files.
+    async fn check_move_does_not_overwrite_existing_destination_file(force_copy: bool) {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("out");
         let completed = dir.path().join("completed");
@@ -2404,7 +2404,7 @@ mod completed_move {
             session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
         session
             .force_copy_fallback
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+            .store(force_copy, std::sync::atomic::Ordering::Relaxed);
         let files = ["a.bin", "sub/b.bin"];
         let handle = add_finished(&session, &data, &files).await;
         std::fs::create_dir_all(completed.join("sub")).unwrap();
@@ -2422,8 +2422,102 @@ mod completed_move {
         );
         assert_eq!(handle.output_folder(), data);
         for f in files {
+            assert_eq!(
+                std::fs::read(data.join(f)).unwrap(),
+                vec![0x37; 20 * 1024],
+                "{f} stays at the source, intact"
+            );
+            assert!(
+                !completed.join(f).exists() || f == "sub/b.bin",
+                "{f} must not be moved"
+            );
+        }
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn cross_device_move_does_not_overwrite_existing_destination_file() {
+        check_move_does_not_overwrite_existing_destination_file(true).await;
+    }
+
+    #[tokio::test]
+    async fn same_filesystem_move_does_not_overwrite_existing_destination_file() {
+        check_move_does_not_overwrite_existing_destination_file(false).await;
+    }
+
+    /// A copy that fails part-way rolls back: files already copied and the
+    /// directories the move created are removed, sources stay intact.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cross_device_copy_failure_removes_copied_files_and_created_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("out");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        session
+            .force_copy_fallback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let files = ["a.bin", "sub/b.bin"];
+        let handle = add_finished(&session, &data, &files).await;
+        let unreadable = data.join("sub/b.bin");
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&unreadable).is_ok() {
+            // Running as root: permissions don't stop the read.
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+            session.stop().await;
+            return;
+        }
+
+        let res = session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await;
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(res.is_err(), "the copy must fail");
+        assert!(
+            !completed.join("a.bin").exists(),
+            "copied file is rolled back"
+        );
+        assert!(
+            !completed.exists(),
+            "directories the move created are removed"
+        );
+        assert_eq!(handle.output_folder(), data);
+        for f in files {
             assert!(data.join(f).exists(), "{f} stays at the source");
         }
+        session.stop().await;
+    }
+
+    /// A stale `<name>.part` next to the finished `<name>` is not orphaned:
+    /// the finished file is moved and the stale `.part` is removed.
+    #[tokio::test]
+    async fn cross_device_move_drops_stale_part_next_to_finished_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("out");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        session
+            .force_copy_fallback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let files = ["a.bin", "sub/b.bin"];
+        let handle = add_finished(&session, &data, &files).await;
+        std::fs::write(data.join("a.bin.part"), b"stale").unwrap();
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read(completed.join("a.bin")).unwrap(),
+            vec![0x37; 20 * 1024]
+        );
+        assert!(!data.join("a.bin.part").exists(), "stale .part is removed");
+        assert!(!completed.join("a.bin.part").exists());
         session.stop().await;
     }
 
