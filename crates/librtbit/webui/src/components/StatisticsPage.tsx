@@ -7,7 +7,7 @@ import { formatSecondsToTime } from "../helper/formatSecondsToTime";
 import { SpeedGraph } from "./SpeedGraph";
 
 function dhtNodeCount(stats: DhtStats | null): number | null {
-  if (!stats) return null;
+  if (!stats || stats.disabled) return null;
   const v4 = Number(stats.routing_table_size ?? 0);
   const v6 = Number(stats.routing_table_size_v6 ?? 0);
   if (!Number.isFinite(v4) || !Number.isFinite(v6)) return null;

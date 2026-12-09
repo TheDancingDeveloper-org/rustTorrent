@@ -31,7 +31,10 @@ export const DHTTab: React.FC = () => {
   useEffect(() => {
     loadNetwork();
     API.getDhtStats()
-      .then(setDhtStats)
+      .then((stats) => {
+        if (stats.disabled) setError("DHT is disabled or unavailable");
+        else setDhtStats(stats);
+      })
       .catch(() => setError("DHT is disabled or unavailable"));
   }, [API, loadNetwork]);
 

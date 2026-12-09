@@ -121,6 +121,11 @@ export const ConnectionTab: React.FC = () => {
   const conns = stats.connections;
   const API = useContext(APIContext);
   const [network, setNetwork] = useState<NetworkConfig | null>(null);
+  const noConnections = [conns.tcp, conns.utp, conns.socks].every((f) =>
+    [f.v4, f.v6].every(
+      (s) => s.attempts === 0 && s.successes === 0 && s.errors === 0,
+    ),
+  );
 
   const load = useCallback(() => {
     API.getNetworkConfig()
@@ -148,6 +153,13 @@ export const ConnectionTab: React.FC = () => {
           <ProtocolRows protocol="TCP" stats={conns.tcp} />
           <ProtocolRows protocol="uTP" stats={conns.utp} />
           <ProtocolRows protocol="SOCKS" stats={conns.socks} />
+          {noConnections && (
+            <tr>
+              <td colSpan={5} className="py-3 text-tertiary">
+                No connection attempts yet.
+              </td>
+            </tr>
+          )}
         </tbody>
       </table>
       <div className="mt-6 space-y-2 text-sm">

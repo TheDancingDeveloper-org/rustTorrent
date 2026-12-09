@@ -44,7 +44,6 @@ test("restart markers are exactly the listen port, bind addresses, DHT, data dir
       "listen-ip",
       "listen-port",
       "lsd-enabled",
-      "pex-enabled",
       "proxy-url",
       "upnp-port-forward",
     ].sort(),

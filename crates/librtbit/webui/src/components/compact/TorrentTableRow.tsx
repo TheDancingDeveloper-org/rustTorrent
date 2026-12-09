@@ -308,7 +308,7 @@ const TorrentTableRowUnmemoized: React.FC<TorrentTableRowProps> = ({
             key="uploadedBytes"
             className={`${baseCls} ${alignClass} text-secondary`}
           >
-            {uploadedBytes > 0 ? formatBytes(uploadedBytes) : ""}
+            {formatBytes(uploadedBytes)}
           </td>
         );
       case "eta":

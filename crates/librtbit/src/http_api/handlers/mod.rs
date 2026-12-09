@@ -158,6 +158,7 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/speed/alt", get(speed::h_get_alt_speed))
         .route("/speed/schedule", get(speed::h_get_speed_schedule))
         .route("/torrents/categories", get(torrents::h_list_categories))
+        .route("/tags", get(torrents::h_list_tags))
         .route("/session/folders", get(configure::h_get_folders))
         .route("/session/downloads", get(configure::h_get_downloads))
         .route("/session/advanced", get(configure::h_get_advanced))

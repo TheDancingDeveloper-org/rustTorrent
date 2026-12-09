@@ -71,8 +71,11 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ torrent }) => {
   const finished = statsResponse.finished || false;
 
   const totalPieces = torrent.total_pieces ?? 0;
-  const downloadedPieces =
-    statsResponse.live?.snapshot.downloaded_and_checked_pieces ?? 0;
+  // `have_pieces` counts verified pieces incl. the initial check;
+  // `downloaded_and_checked_pieces` is this session only.
+  const downloadedPieces = finished
+    ? totalPieces
+    : (statsResponse.live?.snapshot.have_pieces ?? 0);
   const pieceSize = totalPieces > 0 ? totalBytes / totalPieces : 0;
 
   const totalUploadedBytes = statsResponse.live?.snapshot.uploaded_bytes ?? 0;
@@ -153,7 +156,13 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ torrent }) => {
           <LV label="ETA" value={finished ? "Complete" : eta} />
         </span>
         <span>
-          <LV label="Ratio" value={statsResponse.ratio?.toFixed(2) ?? "N/A"} />
+          <LV label="Ratio" value={
+              (
+                statsResponse.ratio ??
+                (totalBytes > 0 ? totalUploadedBytes / totalBytes : 0)
+              ).toFixed(2)
+            }
+          />
         </span>
       </div>
 

@@ -957,6 +957,10 @@ pub async fn h_bulk_remove_torrent_tags(
     axum::Json(BulkEditResponse { failures }).into_response()
 }
 
+pub async fn h_list_tags(State(state): State<ApiState>) -> impl IntoResponse {
+    axum::Json(state.api.api_list_tags())
+}
+
 pub async fn h_list_categories(State(state): State<ApiState>) -> impl IntoResponse {
     axum::Json(state.api.api_list_categories())
 }
@@ -1314,6 +1318,19 @@ mod tests {
         .map_err(|error| anyhow::anyhow!("{error:?}"))?;
         assert!(handle.shared().trackers.read().is_empty());
         assert!(handle.shared().tracker_status.snapshot().is_empty());
+        Ok(())
+    }
+
+    /// A torrent whose data was found complete by the initial check must report
+    /// every piece as held, not the per-session download counter (0).
+    #[tokio::test]
+    async fn live_stats_count_pieces_found_by_the_initial_check() -> anyhow::Result<()> {
+        let (state, handle, _payload) = torrent_api().await?;
+        state.api.session().unpause(&handle).await?;
+        let live = handle.live().context("expected live torrent")?;
+        let snapshot = live.stats_snapshot();
+        assert_eq!(snapshot.have_pieces, 2);
+        assert_eq!(snapshot.downloaded_and_checked_pieces, 0);
         Ok(())
     }
 
