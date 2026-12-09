@@ -11,7 +11,9 @@ use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
 
 pub(crate) fn format(ts: Timestamp) -> String {
     let base = ts.strftime("%Y-%m-%dT%H:%M:%S");
-    let nanos = ts.subsec_nanosecond();
+    // Negative before 1970 in jiff; chrono keeps nanos in 0..1e9 with floored
+    // seconds (which is what strftime prints), so normalise to match.
+    let nanos = ts.subsec_nanosecond().rem_euclid(1_000_000_000);
     if nanos == 0 {
         format!("{base}Z")
     } else if nanos % 1_000_000 == 0 {
@@ -64,6 +66,11 @@ mod tests {
             ),
             (ts(1_765_313_493, 1), "2025-12-09T20:51:33.000000001Z"),
             (ts(0, 0), "1970-01-01T00:00:00Z"),
+            // Pre-epoch: chrono floors the seconds and keeps nanos >= 0.
+            (ts(-1, 5), "1969-12-31T23:59:59.000000005Z"),
+            (ts(-1, 500_000_000), "1969-12-31T23:59:59.500Z"),
+            (ts(-2, 208_008_000), "1969-12-31T23:59:58.208008Z"),
+            (ts(-1, 0), "1969-12-31T23:59:59Z"),
         ];
         for (t, want) in cases {
             let json = serde_json::to_string(&Wrap { time: t }).unwrap();
