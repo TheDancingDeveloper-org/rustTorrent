@@ -2,7 +2,6 @@
 /target
 /crates/*/target
 /crates/*/Cargo.lock
-/desktop/src-tauri/gen/
 node_modules
 
 # IDE / editor configs
