@@ -7,7 +7,7 @@ rustTorrent uses three complementary test layers.
 Run the workspace suite with:
 
 ```sh
-cargo test --workspace --exclude rtbit-desktop --no-default-features --features default-tls
+cargo test --workspace --no-default-features --features default-tls
 ```
 
 The `librtbit` suite includes a deterministic in-process BEP 15 UDP tracker. It

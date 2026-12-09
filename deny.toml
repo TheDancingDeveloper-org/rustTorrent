@@ -9,7 +9,6 @@ ignore = [
     # Accepted 2026-11-02: transitive dependency; upstream migration required.
     { id = "RUSTSEC-2025-0060", reason = "Accepted 2026-11-02: transitive crypto-hash dependency; replace through its upstream consumer." },
     { id = "RUSTSEC-2024-0436", reason = "Accepted 2026-11-02: transitive paste dependency; replace through its upstream consumers." },
-    { id = "RUSTSEC-2024-0370", reason = "Accepted 2026-11-02: transitive proc-macro-error dependency; replace through its upstream consumer." },
     { id = "RUSTSEC-2026-0206", reason = "Accepted 2026-11-02: rustybuzz is supplied by the pinned gpui dependency tree." },
     { id = "RUSTSEC-2026-0192", reason = "Accepted 2026-11-02: ttf-parser is supplied by the pinned gpui dependency tree." },
     { id = "RUSTSEC-2026-0370", reason = "Accepted 2026-11-02: zvariant is transitive through desktop integration crates." },
@@ -21,7 +20,6 @@ ignore = [
     # Accepted 2026-12-08 (WI-5282): no semver-compatible fix; follow-ups filed by oversight.
     { id = "RUSTSEC-2026-0543", reason = "Accepted 2026-12-08: chrono is flagged unmaintained with no safe upgrade; used directly by swarmforge/swarmforge-dht and via the pinned gpui tree. Plan a migration (e.g. jiff) separately." },
     { id = "RUSTSEC-2026-0542", reason = "Accepted 2026-12-08: humantime is flagged unmaintained with no safe upgrade; used only by the rtbit CLI crate. Replace separately." },
-    { id = "RUSTSEC-2024-0429", reason = "Accepted 2026-12-08: glib VariantStrIter unsoundness is transitive through the desktop (gtk/tauri) tree; rustTorrent does not call VariantStrIter. Needs a gtk-rs major from upstream." },
 ]
 
 [licenses]
