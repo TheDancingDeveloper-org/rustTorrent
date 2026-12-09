@@ -1,0 +1,606 @@
+//! The supervisor thread: attach or spawn, watch health, restart after crashes, stop on Quit.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rtbit_ui_core::TokenStore;
+
+use super::credentials::{ADMIN_USERNAME, AdminPassword, ProvisionOutcome, ensure_provisioned};
+use super::http;
+use super::launch::{Launcher, SpawnedDaemon};
+use super::locate::locate_rtbit;
+use super::paths::DaemonPaths;
+use super::port::{pick_port, port_is_free};
+use super::restart::{CRASH_WINDOW, CrashTracker, MAX_CRASHES, RestartDecision};
+use super::state::{DaemonState, LocalDaemonSettings, lock_is_held, read_state};
+
+/// `rtbit server start` exit code when another server holds the run-dir lock (WI-5410).
+const EXIT_ALREADY_RUNNING: i32 = 3;
+/// How often start-up and stop poll for progress.
+const STEP: Duration = Duration::from_millis(100);
+
+/// How the supervisor runs.
+#[derive(Clone, Debug)]
+pub struct SupervisorConfig {
+    pub launcher: Launcher,
+    /// The admin account to provision and sign in as.
+    pub username: String,
+    /// `/healthz` poll interval.
+    pub health_interval: Duration,
+    /// How long a daemon may take to answer `/healthz` after it starts.
+    pub start_timeout: Duration,
+    /// Failed `/healthz` polls in a row after which a daemon counts as crashed.
+    pub unhealthy_limit: u32,
+}
+
+impl SupervisorConfig {
+    pub fn new(launcher: Launcher) -> Self {
+        Self {
+            launcher,
+            username: ADMIN_USERNAME.to_owned(),
+            health_interval: Duration::from_secs(2),
+            start_timeout: Duration::from_secs(30),
+            unhealthy_limit: 5,
+        }
+    }
+
+    /// The installed `rtbit` and the signed-in user's directories. `None` when `rtbit` is not
+    /// found or the user has no home directory.
+    pub fn for_current_user() -> Option<Self> {
+        Some(Self::new(Launcher::new(
+            locate_rtbit()?,
+            DaemonPaths::for_current_user()?,
+        )))
+    }
+}
+
+/// A running daemon the supervisor is connected to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningDaemon {
+    /// The bound address from `daemon.json`.
+    pub http_addr: SocketAddr,
+    pub pid: u32,
+    pub version: String,
+    /// `true` when the daemon was already running (a standalone or earlier app instance's).
+    pub attached: bool,
+}
+
+impl RunningDaemon {
+    /// The address to connect to: a wildcard bind is reached over loopback.
+    pub fn connect_addr(&self) -> SocketAddr {
+        connect_addr(self.http_addr)
+    }
+
+    /// The daemon origin for `rtbit_client::Client::new`.
+    pub fn base_url(&self) -> String {
+        format!("http://{}", self.connect_addr())
+    }
+}
+
+fn connect_addr(addr: SocketAddr) -> SocketAddr {
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port())
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), addr.port())
+        }
+        _ => addr,
+    }
+}
+
+/// How a stop ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// The daemon exited after the shutdown request.
+    Graceful,
+    /// It did not exit within the shutdown timeout and was killed.
+    Killed,
+    /// It is still running: detached on purpose, or an attached daemon the app cannot kill.
+    LeftRunning,
+    /// No daemon was running.
+    NotRunning,
+}
+
+/// What the shell shows for the local daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DaemonStatus {
+    /// Provisioning, then attaching or spawning.
+    Starting,
+    Running(RunningDaemon),
+    /// The daemon exited unexpectedly; the next start is in `retry_in`.
+    Restarting {
+        crashes: usize,
+        retry_in: Duration,
+        reason: String,
+    },
+    /// Given up (too many crashes, no keychain, provisioning failed). Show the banner with
+    /// "Open logs" pointing at `log_dir`.
+    Failed {
+        reason: String,
+        log_dir: PathBuf,
+    },
+    /// Quit is in progress.
+    Stopping,
+    Stopped(StopOutcome),
+}
+
+/// One-off events the shell should tell the user about. Read them with
+/// [`DaemonSupervisor::take_notices`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DaemonNotice {
+    /// The saved port was taken by another program; the daemon moved and the new port is saved.
+    PortChanged { from: u16, to: u16 },
+    /// The daemon already had an admin account the app did not create (a standalone install).
+    /// The app has no password for it: the user signs in with their own.
+    ExistingCredentials,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Request {
+    Stop,
+    Detach,
+}
+
+struct Inner {
+    status: DaemonStatus,
+    notices: Vec<DaemonNotice>,
+    password: Option<AdminPassword>,
+    request: Option<Request>,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    changed: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn set_status(&self, status: DaemonStatus) {
+        self.lock().status = status;
+        self.changed.notify_all();
+    }
+
+    fn notice(&self, notice: DaemonNotice) {
+        self.lock().notices.push(notice);
+        self.changed.notify_all();
+    }
+
+    /// Wait up to `timeout` for a stop or detach request.
+    fn wait_request(&self, timeout: Duration) -> Option<Request> {
+        let deadline = Instant::now() + timeout;
+        let mut inner = self.lock();
+        loop {
+            if inner.request.is_some() {
+                return inner.request;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            inner = self
+                .changed
+                .wait_timeout(inner, left)
+                .unwrap_or_else(|err| err.into_inner())
+                .0;
+        }
+    }
+
+    fn request(&self, request: Request) {
+        self.lock().request.get_or_insert(request);
+        self.changed.notify_all();
+    }
+}
+
+/// Runs the managed daemon on a background thread. See the [module docs](super).
+///
+/// Dropping the supervisor detaches: the daemon keeps running (tray behaviour). Call
+/// [`stop`](Self::stop) for Quit.
+pub struct DaemonSupervisor {
+    shared: Arc<Shared>,
+    username: String,
+    log_dir: PathBuf,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl DaemonSupervisor {
+    /// Provision (first run), then attach or spawn, on a new thread. Returns at once; watch
+    /// [`status`](Self::status) or [`wait_for`](Self::wait_for).
+    pub fn start(config: SupervisorConfig, store: impl TokenStore) -> Self {
+        let shared = Arc::new(Shared {
+            inner: Mutex::new(Inner {
+                status: DaemonStatus::Starting,
+                notices: Vec::new(),
+                password: None,
+                request: None,
+            }),
+            changed: Condvar::new(),
+        });
+        let username = config.username.clone();
+        let log_dir = config.launcher.paths.log_dir.clone();
+        let worker = Worker {
+            shared: Arc::clone(&shared),
+            config,
+        };
+        let thread = std::thread::Builder::new()
+            .name("rtbit-supervisor".into())
+            .spawn(move || worker.run(&store))
+            .ok();
+        if thread.is_none() {
+            shared.set_status(DaemonStatus::Failed {
+                reason: "could not start the supervisor thread".into(),
+                log_dir: log_dir.clone(),
+            });
+        }
+        Self {
+            shared,
+            username,
+            log_dir,
+            thread,
+        }
+    }
+
+    pub fn status(&self) -> DaemonStatus {
+        self.shared.lock().status.clone()
+    }
+
+    /// The daemon origin while it runs.
+    pub fn base_url(&self) -> Option<String> {
+        match &self.shared.lock().status {
+            DaemonStatus::Running(daemon) => Some(daemon.base_url()),
+            _ => None,
+        }
+    }
+
+    /// Username and password for the existing login path (`Client::login`). `None` until
+    /// provisioning is done, or when the account was not made by the app
+    /// ([`DaemonNotice::ExistingCredentials`]).
+    pub fn credentials(&self) -> Option<(String, AdminPassword)> {
+        let password = self.shared.lock().password.clone()?;
+        Some((self.username.clone(), password))
+    }
+
+    /// The folder holding `rtbit.log`, for the "Open logs" button.
+    pub fn log_dir(&self) -> &std::path::Path {
+        &self.log_dir
+    }
+
+    /// Notices since the last call.
+    pub fn take_notices(&self) -> Vec<DaemonNotice> {
+        std::mem::take(&mut self.shared.lock().notices)
+    }
+
+    /// Block until `pred` accepts the status, up to `timeout`. Returns the accepted status.
+    /// For tests and the shell's background tasks; never call it on the UI thread.
+    pub fn wait_for(
+        &self,
+        timeout: Duration,
+        mut pred: impl FnMut(&DaemonStatus) -> bool,
+    ) -> Option<DaemonStatus> {
+        let deadline = Instant::now() + timeout;
+        let mut inner = self.shared.lock();
+        loop {
+            if pred(&inner.status) {
+                return Some(inner.status.clone());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            inner = self
+                .shared
+                .changed
+                .wait_timeout(inner, left)
+                .unwrap_or_else(|err| err.into_inner())
+                .0;
+        }
+    }
+
+    /// Quit: ask the daemon to shut down, wait up to the shutdown timeout, then kill it.
+    /// Blocks until done.
+    pub fn stop(mut self) -> StopOutcome {
+        self.finish(Request::Stop)
+    }
+
+    /// Stop supervising and leave the daemon running.
+    pub fn detach(mut self) {
+        self.finish(Request::Detach);
+    }
+
+    fn finish(&mut self, request: Request) -> StopOutcome {
+        self.shared.request(request);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        match self.status() {
+            DaemonStatus::Stopped(outcome) => outcome,
+            _ => StopOutcome::NotRunning,
+        }
+    }
+}
+
+impl Drop for DaemonSupervisor {
+    fn drop(&mut self) {
+        if self.thread.is_some() {
+            self.finish(Request::Detach);
+        }
+    }
+}
+
+enum Live {
+    Owned(SpawnedDaemon, DaemonState),
+    Attached(DaemonState),
+}
+
+impl Live {
+    fn state(&self) -> &DaemonState {
+        match self {
+            Self::Owned(_, state) | Self::Attached(state) => state,
+        }
+    }
+}
+
+enum Ended {
+    Request(Request, Live),
+    Crashed(String),
+}
+
+struct Worker {
+    shared: Arc<Shared>,
+    config: SupervisorConfig,
+}
+
+impl Worker {
+    fn run(self, store: &impl TokenStore) {
+        let launcher = &self.config.launcher;
+        match ensure_provisioned(store, launcher, &self.config.username) {
+            Ok(provisioned) => {
+                if provisioned.password.is_none()
+                    && provisioned.outcome == ProvisionOutcome::AlreadyProvisioned
+                {
+                    self.shared.notice(DaemonNotice::ExistingCredentials);
+                }
+                self.shared.lock().password = provisioned.password;
+            }
+            Err(reason) => return self.fail_and_wait(reason),
+        }
+
+        let mut crashes = CrashTracker::new();
+        loop {
+            if let Some(request) = self.shared.wait_request(Duration::ZERO) {
+                return self.finish(request, None);
+            }
+            let reason = match self.bring_up() {
+                Ok(live) => {
+                    self.shared
+                        .set_status(DaemonStatus::Running(running(&live)));
+                    match self.monitor(live) {
+                        Ended::Request(request, live) => return self.finish(request, Some(live)),
+                        Ended::Crashed(reason) => reason,
+                    }
+                }
+                Err(reason) => reason,
+            };
+            match crashes.record(Instant::now()) {
+                RestartDecision::GiveUp => {
+                    return self.fail_and_wait(format!(
+                        "rtbit stopped {MAX_CRASHES} times in {} minutes: {reason}",
+                        CRASH_WINDOW.as_secs() / 60
+                    ));
+                }
+                RestartDecision::Retry { crashes, delay } => {
+                    self.shared.set_status(DaemonStatus::Restarting {
+                        crashes,
+                        retry_in: delay,
+                        reason,
+                    });
+                    if let Some(request) = self.shared.wait_request(delay) {
+                        return self.finish(request, None);
+                    }
+                }
+            }
+        }
+    }
+
+    fn fail_and_wait(&self, reason: String) {
+        self.shared.set_status(DaemonStatus::Failed {
+            reason,
+            log_dir: self.config.launcher.paths.log_dir.clone(),
+        });
+        let request = loop {
+            if let Some(request) = self.shared.wait_request(Duration::from_secs(3600)) {
+                break request;
+            }
+        };
+        self.finish(request, None);
+    }
+
+    fn finish(&self, request: Request, live: Option<Live>) {
+        let outcome = match (request, live) {
+            (_, None) => StopOutcome::NotRunning,
+            (Request::Detach, Some(_)) => StopOutcome::LeftRunning,
+            (Request::Stop, Some(live)) => {
+                self.shared.set_status(DaemonStatus::Stopping);
+                self.graceful_stop(live)
+            }
+        };
+        self.shared.set_status(DaemonStatus::Stopped(outcome));
+    }
+
+    /// Attach to the daemon on our run dir, or start one.
+    fn bring_up(&self) -> Result<Live, String> {
+        let launcher = &self.config.launcher;
+        let run_dir = launcher.paths.run_dir();
+        if lock_is_held(&run_dir) {
+            return self.await_attach().map(Live::Attached);
+        }
+
+        let settings_file = launcher.paths.settings_file();
+        let mut settings = LocalDaemonSettings::load(&settings_file);
+        let ip = launcher.bind_ip;
+        let port = if port_is_free(ip, settings.port) {
+            settings.port
+        } else {
+            let from = settings.port;
+            let to = pick_port(from.saturating_add(1), |p| port_is_free(ip, p))
+                .ok_or_else(|| format!("no free port near {from}"))?;
+            settings.port = to;
+            // The new port still works for this run if saving fails.
+            let _ = settings.save(&settings_file);
+            self.shared.notice(DaemonNotice::PortChanged { from, to });
+            to
+        };
+
+        let mut spawned = launcher
+            .spawn(port)
+            .map_err(|err| format!("could not start {}: {err}", launcher.rtbit.display()))?;
+        let pid = spawned.child.id();
+        let deadline = Instant::now() + self.config.start_timeout;
+        while Instant::now() < deadline {
+            match spawned.child.try_wait() {
+                Ok(Some(status)) if status.code() == Some(EXIT_ALREADY_RUNNING) => {
+                    // Another daemon took the run dir between our probe and its start.
+                    return self.await_attach().map(Live::Attached);
+                }
+                Ok(Some(status)) => return Err(format!("rtbit exited during start ({status})")),
+                Ok(None) | Err(_) => {}
+            }
+            if let Some(state) = read_state(&run_dir)
+                && state.pid == pid
+                && http::healthz(connect_addr(state.http_addr))
+            {
+                return Ok(Live::Owned(spawned, state));
+            }
+            std::thread::sleep(STEP);
+        }
+        let _ = spawned.child.kill();
+        let _ = spawned.child.wait();
+        Err("rtbit did not answer /healthz in time".into())
+    }
+
+    /// Wait for the daemon holding the run-dir lock to publish a healthy `daemon.json`.
+    fn await_attach(&self) -> Result<DaemonState, String> {
+        let run_dir = self.config.launcher.paths.run_dir();
+        let deadline = Instant::now() + self.config.start_timeout;
+        while Instant::now() < deadline {
+            if !lock_is_held(&run_dir) {
+                return Err("the running daemon exited before it was ready".into());
+            }
+            if let Some(state) = read_state(&run_dir)
+                && http::healthz(connect_addr(state.http_addr))
+            {
+                return Ok(state);
+            }
+            std::thread::sleep(STEP);
+        }
+        Err("the running daemon did not answer /healthz".into())
+    }
+
+    fn monitor(&self, mut live: Live) -> Ended {
+        let run_dir = self.config.launcher.paths.run_dir();
+        let mut unhealthy = 0;
+        loop {
+            if let Some(request) = self.shared.wait_request(self.config.health_interval) {
+                return Ended::Request(request, live);
+            }
+            match &mut live {
+                Live::Owned(spawned, _) => {
+                    if let Ok(Some(status)) = spawned.child.try_wait() {
+                        return Ended::Crashed(format!("rtbit exited ({status})"));
+                    }
+                }
+                Live::Attached(_) => {
+                    if !lock_is_held(&run_dir) {
+                        return Ended::Crashed("the attached daemon exited".into());
+                    }
+                }
+            }
+            if http::healthz(connect_addr(live.state().http_addr)) {
+                unhealthy = 0;
+                continue;
+            }
+            unhealthy += 1;
+            if unhealthy >= self.config.unhealthy_limit {
+                if let Live::Owned(spawned, _) = &mut live {
+                    let _ = spawned.child.kill();
+                    let _ = spawned.child.wait();
+                }
+                return Ended::Crashed("rtbit stopped answering /healthz".into());
+            }
+        }
+    }
+
+    /// `POST /api/v2/app/shutdown`, wait up to the shutdown timeout, then kill.
+    fn graceful_stop(&self, mut live: Live) -> StopOutcome {
+        let run_dir = self.config.launcher.paths.run_dir();
+        let password = self.shared.lock().password.clone();
+        let asked = password.is_some_and(|password| {
+            http::shutdown(
+                connect_addr(live.state().http_addr),
+                &self.config.username,
+                &password,
+            )
+            .is_ok()
+        });
+        if asked {
+            // A little over rtbit's own watchdog, so its timeout fires first.
+            let deadline =
+                Instant::now() + self.config.launcher.shutdown_timeout + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                let exited = match &mut live {
+                    Live::Owned(spawned, _) => matches!(spawned.child.try_wait(), Ok(Some(_))),
+                    Live::Attached(_) => !lock_is_held(&run_dir),
+                };
+                if exited {
+                    return StopOutcome::Graceful;
+                }
+                std::thread::sleep(STEP);
+            }
+        }
+        match &mut live {
+            Live::Owned(spawned, _) => {
+                let _ = spawned.child.kill();
+                let _ = spawned.child.wait();
+                StopOutcome::Killed
+            }
+            Live::Attached(_) => StopOutcome::LeftRunning,
+        }
+    }
+}
+
+fn running(live: &Live) -> RunningDaemon {
+    let state = live.state();
+    RunningDaemon {
+        http_addr: state.http_addr,
+        pid: state.pid,
+        version: state.version.clone(),
+        attached: matches!(live, Live::Attached(_)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connect_addr;
+
+    #[test]
+    fn wildcard_binds_are_reached_over_loopback() {
+        assert_eq!(
+            connect_addr("0.0.0.0:3030".parse().unwrap()),
+            "127.0.0.1:3030".parse().unwrap()
+        );
+        assert_eq!(
+            connect_addr("[::]:3030".parse().unwrap()),
+            "[::1]:3030".parse().unwrap()
+        );
+        assert_eq!(
+            connect_addr("192.168.1.5:3030".parse().unwrap()),
+            "192.168.1.5:3030".parse().unwrap()
+        );
+    }
+}

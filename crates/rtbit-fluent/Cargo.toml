@@ -17,11 +17,18 @@ fluent-app = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev =
 fluent-core = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "1a4ff1967790e56ec6b3fa9f5fca44aa1bbbac5f" }
 fluent-layout = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "1a4ff1967790e56ec6b3fa9f5fca44aa1bbbac5f" }
 fluent-primitives = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "1a4ff1967790e56ec6b3fa9f5fca44aa1bbbac5f" }
+directories = { workspace = true }
+rand = "0.10"
 rtbit-client = { path = "../rtbit-client" }
 rtbit-ui-core = { path = "../rtbit-ui-core" }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
 [dev-dependencies]
 gpui = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "1a4ff1967790e56ec6b3fa9f5fca44aa1bbbac5f", features = ["test-support"] }
+tempfile = { workspace = true }
 wiremock = "0.6"
