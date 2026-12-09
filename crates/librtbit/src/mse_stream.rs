@@ -31,7 +31,7 @@ use crate::{
 
 /// How long a peer that failed the MSE handshake is connected to in
 /// plaintext directly (Prefer mode only).
-pub(crate) const MSE_UNSUPPORTED_TTL: Duration = Duration::from_secs(3600);
+pub(crate) const MSE_UNSUPPORTED_TTL: Duration = Duration::from_hours(1);
 
 /// Hard cap on the "MSE unsupported" memory. At the cap, expired entries are
 /// pruned; if it is still full, the soonest-to-expire eighth is evicted, so a

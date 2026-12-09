@@ -30,7 +30,7 @@ pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 // TODO: Not sure if we should re-query tbh.
 pub(crate) const REQUERY_INTERVAL: Duration = Duration::from_secs(60);
 // After how long we consider a routing table node questionable.
-pub(crate) const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub(crate) const INACTIVITY_TIMEOUT: Duration = Duration::from_mins(15);
 
 pub struct DhtBuilder {}
 

@@ -598,7 +598,7 @@ impl MainScreen {
     pub fn torrent_count(&self) -> usize {
         self.snapshot
             .value()
-            .map_or(0, |snapshot| snapshot.torrents.torrents.len())
+            .map_or_default(|snapshot| snapshot.torrents.torrents.len())
     }
 
     fn selected_torrent(&self) -> Option<&Torrent> {
@@ -1945,7 +1945,10 @@ fn torrent_name(torrent: &Torrent) -> String {
 }
 
 fn total_bytes(torrent: &Torrent) -> u64 {
-    torrent.stats.as_ref().map_or(0, |stats| stats.total_bytes)
+    torrent
+        .stats
+        .as_ref()
+        .map_or_default(|stats| stats.total_bytes)
 }
 
 fn done_fraction(torrent: &Torrent) -> f64 {
@@ -1963,7 +1966,7 @@ fn download_bytes_per_sec(torrent: &Torrent) -> f64 {
         .stats
         .as_ref()
         .and_then(|stats| stats.live.as_ref())
-        .map_or(0.0, |live| live.download_speed.mbps * 1024.0 * 1024.0)
+        .map_or_default(|live| live.download_speed.mbps * 1024.0 * 1024.0)
 }
 
 fn upload_speed(torrent: &Torrent) -> rtbit_client::Speed {

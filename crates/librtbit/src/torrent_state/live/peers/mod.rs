@@ -340,7 +340,7 @@ mod tests {
         }
 
         // With 1 hour retention, nothing should be pruned (peers just became dead)
-        let pruned = ps.prune_dead_peers(Duration::from_secs(3600));
+        let pruned = ps.prune_dead_peers(Duration::from_hours(1));
         assert_eq!(pruned, 0);
         assert_eq!(ps.states.len(), 5);
     }

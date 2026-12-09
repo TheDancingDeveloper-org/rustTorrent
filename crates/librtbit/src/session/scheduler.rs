@@ -727,7 +727,7 @@ mod tests {
     #[test]
     fn inactive_seeding_time_triggers_and_zero_does_not() {
         let l = ShareLimits {
-            max_inactive_seeding_time: Some(Duration::from_secs(600)),
+            max_inactive_seeding_time: Some(Duration::from_mins(10)),
             ..Default::default()
         };
         assert_eq!(share_limit_reached(&l, 0, 100, 5000, 599), None);

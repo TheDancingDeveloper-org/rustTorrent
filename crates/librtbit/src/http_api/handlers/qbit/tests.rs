@@ -1602,7 +1602,7 @@ fn share_limit_wire_encoding_round_trips() {
     assert_eq!(ratio_to_qbit(None), -1.0);
     assert_eq!(minutes_from_qbit(-1), None);
     assert_eq!(minutes_from_qbit(-2), None);
-    assert_eq!(minutes_from_qbit(90), Some(Duration::from_secs(5400)));
+    assert_eq!(minutes_from_qbit(90), Some(Duration::from_mins(90)));
     assert_eq!(minutes_to_qbit(minutes_from_qbit(90)), 90);
     assert_eq!(minutes_to_qbit(None), -1);
 }

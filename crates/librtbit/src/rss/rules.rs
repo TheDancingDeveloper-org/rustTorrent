@@ -44,7 +44,7 @@ fn one_line(err: &regex::Error) -> String {
     let text = err.to_string();
     let last = text.lines().map(str::trim).rfind(|line| !line.is_empty());
     let reason = last.unwrap_or("");
-    reason.strip_prefix("error: ").unwrap_or(reason).to_owned()
+    reason.trim_prefix("error: ").to_owned()
 }
 
 /// A pattern that has passed the size and compile checks.
