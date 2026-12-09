@@ -22,10 +22,31 @@ pub fn set_enabled(enabled: bool) -> std::io::Result<()> {
 #[must_use]
 pub fn desktop_entry(exe: &Path) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName=rustTorrent\nExec=\"{}\" {MINIMIZED_ARG}\n\
+        "[Desktop Entry]\nType=Application\nName=rustTorrent\nExec={} {MINIMIZED_ARG}\n\
          X-GNOME-Autostart-enabled=true\nNoDisplay=false\nTerminal=false\n",
-        exe.display()
+        exec_arg(&exe.display().to_string())
     )
+}
+
+/// Quote one `Exec` argument per the Desktop Entry spec: inside double quotes, `"`, `` ` ``,
+/// `$` and `\` are escaped with a backslash. The key's value is a string, so each backslash
+/// is then escaped once more for the string type; `%` becomes `%%` (field codes).
+#[must_use]
+fn exec_arg(arg: &str) -> String {
+    let mut quoted = String::from("\"");
+    for ch in arg.chars() {
+        match ch {
+            '"' | '`' | '$' | '\\' => {
+                quoted.push('\\');
+                quoted.push(ch);
+            }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    // The general string escaping of the value: `\` → `\\`.
+    quoted.replace('\\', "\\\\")
 }
 
 /// `$XDG_CONFIG_HOME/autostart/rustTorrent.desktop`.
@@ -46,7 +67,9 @@ mod platform {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     pub fn set_enabled(enabled: bool, exe: &Path) -> std::io::Result<()> {
-        let mut cmd = Command::new("reg");
+        // The absolute path, so a `reg.exe` beside the app or on PATH is never run.
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let mut cmd = Command::new(Path::new(&root).join("System32").join("reg.exe"));
         cmd.creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -104,6 +127,17 @@ mod tests {
         assert_eq!(
             desktop_file(Path::new("/home/u/.config")),
             Path::new("/home/u/.config/autostart/rustTorrent.desktop")
+        );
+    }
+
+    #[test]
+    fn exec_arg_escapes_reserved_characters() {
+        assert_eq!(exec_arg("/opt/a b/app"), r#""/opt/a b/app""#);
+        // `"` `` ` `` `$` get one backslash, which the string escaping then doubles;
+        // a literal backslash becomes `\\\\` (escaped twice).
+        assert_eq!(
+            exec_arg(r#"/o"p`t$x\y/100%"#),
+            r#""/o\\"p\\`t\\$x\\\\y/100%%""#
         );
     }
 }
