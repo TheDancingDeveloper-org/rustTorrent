@@ -40,7 +40,7 @@
 // > same order (peers one first, then the global one).
 
 pub mod peer;
-mod peer_handler;
+pub(crate) mod peer_handler;
 pub mod peers;
 pub mod stats;
 mod tasks;
