@@ -458,9 +458,9 @@ impl Shell {
                 // refused: keep the password the user typed, so the next launch (and the next
                 // session expiry) signs in on its own instead of hitting the same 401.
                 if self.route == Route::LocalSignIn
-                    && let Some((username, password)) = typed
+                    && let Some((url, username, password)) = typed
                     && let Some(local) = &self.local
-                    && local.read(cx).remember_sign_in(&username, password)
+                    && local.read(cx).remember_sign_in(&url, &username, password)
                 {
                     self.route = Route::Local;
                 }
@@ -1209,6 +1209,39 @@ mod tests {
         assert_eq!(creds.1.expose(), "typed-new");
     }
 
+    /// WI-5443 item 5: a form sign-in to another URL (the user edited it) while the local engine
+    /// wants a password is not kept as the local engine's password.
+    #[gpui::test]
+    fn a_form_sign_in_to_another_url_is_not_kept(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let local_server = daemon(&runtime, 401);
+        let other = daemon(&runtime, 200);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        fake.state().password = Some(crate::daemon::AdminPassword::from_user("stale".into()));
+        let shell = local_shell(cx, &fake, dir.path(), false);
+        fake.running(port_of(&local_server));
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        local.update(cx, |l, cx| l.poll(cx));
+        drive(cx, |cx| {
+            shell.read_with(cx, |s, _| s.route() == Route::LocalSignIn)
+        });
+
+        sign_in(&shell, cx, &other.uri(), "for-the-other-one");
+        drive(cx, |cx| {
+            shell.read_with(cx, |s, _| s.screen() == Screen::Main)
+        });
+        assert!(fake.state().remembered.is_empty());
+        assert_eq!(
+            fake.state()
+                .password
+                .as_ref()
+                .map(|p| p.expose().to_owned()),
+            Some("stale".to_owned())
+        );
+    }
+
     /// A form sign-in as some other account (not the app's) is not stored as the app's password.
     #[test]
     fn a_form_sign_in_as_another_user_is_not_kept() {
@@ -1216,9 +1249,13 @@ mod tests {
         let fake = crate::local::fake::Fake::default();
         let daemon = fake.daemon(dir.path());
         let password = crate::daemon::AdminPassword::from_user("theirs".into());
-        assert!(!daemon.remember_sign_in("someone-else", password.clone()));
+        assert!(!daemon.remember_sign_in(
+            "http://127.0.0.1:3030",
+            "someone-else",
+            password.clone()
+        ));
         // No supervisor running yet: nothing to keep it in either.
-        assert!(!daemon.remember_sign_in("admin", password));
+        assert!(!daemon.remember_sign_in("http://127.0.0.1:3030", "admin", password));
         assert!(fake.state().remembered.is_empty());
     }
 

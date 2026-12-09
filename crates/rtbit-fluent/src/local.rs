@@ -378,9 +378,13 @@ impl LocalDaemon {
     /// The user signed in to the local daemon through the form with `username` and `password`
     /// (the stored password was refused, e.g. after `rtbit auth reset-password`). When that is
     /// the app's account, keep the password under the config's keychain entry so later launches
-    /// sign in on their own instead of hitting the same 401. Returns whether it was kept.
-    pub fn remember_sign_in(&self, username: &str, password: AdminPassword) -> bool {
-        if username != self.config.username {
+    /// sign in on their own instead of hitting the same 401. Only when the form signed in to
+    /// `url` is still this daemon's address: a password typed for another daemon (the URL
+    /// edited in the form) is not the local one. Returns whether it was kept.
+    pub fn remember_sign_in(&self, url: &str, username: &str, password: AdminPassword) -> bool {
+        let same = |a: &str| a.trim().trim_end_matches('/') == url.trim().trim_end_matches('/');
+        let ours = matches!(&self.phase, LocalPhase::Running { url } if same(url));
+        if !ours || username != self.config.username {
             return false;
         }
         self.supervisor.as_ref().is_some_and(|supervisor| {
