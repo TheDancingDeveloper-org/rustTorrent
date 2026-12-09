@@ -259,13 +259,8 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
   getTrackerStatus: (index: number): Promise<TrackerStatusResponse> => {
     return makeRequest("GET", `/torrents/${index}/trackers`);
   },
-  getWebSeeds: async (index: number): Promise<WebSeedEntry[]> => {
-    const torrent: { info_hash: string } = await makeRequest(
-      "GET",
-      `/torrents/${index}`,
-    );
-    const params = new URLSearchParams({ hash: torrent.info_hash });
-    return makeRequest("GET", `/api/v2/torrents/webseeds?${params}`);
+  getWebSeeds: (index: number): Promise<WebSeedEntry[]> => {
+    return makeRequest("GET", `/torrents/${index}/web_seeds`);
   },
   getPeerStats: (index: number): Promise<PeerStatsSnapshot> => {
     return makeRequest("GET", `/torrents/${index}/peer_stats?state=live`);
