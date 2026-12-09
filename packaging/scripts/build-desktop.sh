@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Build and stage the desktop client (crates/rtbit-fluent, gpui) release assets.
 #
-#   build-desktop.sh linux   <tag> <dir>   binary + .deb, built in a container
-#   build-desktop.sh windows <tag> <dir>   stages the native Windows .exe; run on the self-hosted Windows runner
+#   build-desktop.sh linux   <tag> <dir>   binary + .deb, built in a container; the .deb bundles rtbit
+#   build-desktop.sh windows <tag> <dir>   stages the native Windows rtbit-fluent and rtbit .exe; run on the self-hosted Windows runner
 #   build-desktop.sh sbom    <tag> <dir>   CycloneDX SBOM of the client graph
 #
-# Artifacts are named rtbit-fluent-<tag>-*.
+# Artifacts are named rtbit-fluent-<tag>-*; the Windows rtbit.exe built for the
+# desktop bundle is rtbit-msvc-<tag>-windows-x86_64.exe (the rtbit-*-<tag>-
+# windows-x86_64.exe name makes sign-windows.sh sign it).
 #
 # Used by the build job in release.yml and by release-dry-run.yml. The
 # rust-heavy runners are shared and not ephemeral, so nothing here changes
@@ -13,7 +15,9 @@
 # development packages inside a digest-pinned container.
 #
 # Expects the CARGO_PROFILE_RELEASE_GITHUB_* environment from the caller. The
-# Linux build also needs nfpm on PATH.
+# Linux build also needs nfpm on PATH and a built rtbit (RTBIT_BINARY, default
+# target/release-github/rtbit), which the .deb installs at
+# /usr/lib/rusttorrent/rtbit for the app's managed local daemon.
 set -euo pipefail
 
 mode="${1:?usage: build-desktop.sh <linux|windows|sbom> <tag> <dir>}"
@@ -56,9 +60,18 @@ case "$mode" in
     docker cp "$cid:/src/target/desktop-linux/release-github/$crate" "target/desktop-linux/release-github/$crate"
     bin=target/desktop-linux/release-github/$crate
     test -s "$bin"
-    VERSION="${tag#v}" ARCH=amd64 BINARY="$bin" \
+    rtbit="${RTBIT_BINARY:-target/release-github/rtbit}"
+    test -s "$rtbit" || { echo "::error::rtbit binary not found at $rtbit; build it before the desktop .deb"; exit 1; }
+    deb="$dir/rtbit-$client-$tag-amd64.deb"
+    VERSION="${tag#v}" ARCH=amd64 BINARY="$bin" RTBIT_BINARY="$rtbit" \
       nfpm package --packager deb --config "packaging/linux/nfpm-$client.yaml" \
-      --target "$dir/rtbit-$client-$tag-amd64.deb"
+      --target "$deb"
+    # The package must carry both executables, executable.
+    listing="$(dpkg-deb --contents "$deb")"
+    for path in usr/bin/rtbit-fluent usr/lib/rusttorrent/rtbit; do
+      printf '%s\n' "$listing" | grep -Eq "^-rwxr-xr-x .* \./$path\$" \
+        || { echo "::error::$deb does not install /$path as an executable"; exit 1; }
+    done
     cp "$bin" "$dir/rtbit-$client-$tag-linux-x86_64"
     ;;
   windows)
@@ -69,6 +82,12 @@ case "$mode" in
     bin="target/x86_64-pc-windows-msvc/release/$crate.exe"
     test -s "$bin"
     cp "$bin" "$dir/rtbit-$client-$tag-windows-x86_64.exe"
+    # The managed daemon the app starts, built natively beside it with
+    # `cargo build --profile release-github -p rtbit --target
+    # x86_64-pc-windows-msvc --no-default-features --features default-tls,webui`.
+    daemon=target/x86_64-pc-windows-msvc/release-github/rtbit.exe
+    test -s "$daemon"
+    cp "$daemon" "$dir/rtbit-msvc-$tag-windows-x86_64.exe"
     ;;
   sbom)
     if ! command -v cargo-cyclonedx >/dev/null 2>&1; then
