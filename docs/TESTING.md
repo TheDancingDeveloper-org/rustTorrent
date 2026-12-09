@@ -43,7 +43,7 @@ bash scripts/test-publish.sh
 bash packaging/scripts/test-render.sh
 ```
 
-`test-render.sh` feeds the AUR, Homebrew, Flatpak and winget renderers a fake
+`test-render.sh` feeds the AUR, Homebrew and winget renderers a fake
 checksum file. It checks that every placeholder is filled with the right
 checksum and that each renderer fails when its artifact is missing. CI's
 `scripts` job runs all three on every run.

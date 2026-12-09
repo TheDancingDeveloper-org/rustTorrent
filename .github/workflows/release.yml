@@ -153,14 +153,6 @@ jobs:
           install -Dm644 packaging/linux/rtbit.sysusers.conf "$stage/usr/lib/sysusers.d/rtbit.conf"
           install -Dm644 systemd/rtbit.conf "$stage/etc/rtbit/rtbit.conf"
           tar --owner=0 --group=0 --numeric-owner -C "$stage" -czf "release-artifacts/rtbit-$tag-service-files.tar.gz" .
-          # Vendored crates for the offline Flatpak build. cargo vendor prints
-          # the source-replacement config, which goes beside vendor/ so that
-          # extracting at the repository root gives a working tree.
-          vendor_stage=$(mktemp -d)
-          mkdir -p "$vendor_stage/.cargo"
-          cargo vendor --locked vendor > "$vendor_stage/.cargo/config.toml"
-          mv vendor "$vendor_stage/vendor"
-          tar --owner=0 --group=0 --numeric-owner -C "$vendor_stage" -cJf "release-artifacts/rtbit-$tag-vendor.tar.xz" .
           # CycloneDX SBOM of the rtbit crate graph, built with the release
           # features. Its rtbit-* name puts it under SHA256SUMS, the
           # provenance attestation and the cosign signature.
@@ -357,7 +349,7 @@ jobs:
 
   # Gates publish: the signed checksum file must verify and every artefact in
   # it must match before anything is uploaded. Channel renders (AUR, Homebrew,
-  # winget, Flatpak) hang off this job as further steps.
+  # winget) hang off this job as further steps.
   channels:
     needs: sign
     # Reads the Authenticode certificate, so it follows the same dispatch rule as sign.
@@ -443,16 +435,6 @@ jobs:
         with:
           name: channel-homebrew
           path: rendered/homebrew/
-          if-no-files-found: error
-      - name: Render Flatpak manifest and metainfo
-        shell: bash
-        run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          packaging/scripts/render-flatpak.sh "$tag" release-artifacts rendered/flatpak
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: channel-flatpak
-          path: rendered/flatpak/
           if-no-files-found: error
       - name: Render winget manifests
         shell: bash
@@ -564,7 +546,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        channel: [aur, homebrew, winget, flatpak]
+        channel: [aur, homebrew, winget]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -580,6 +562,5 @@ jobs:
           HOMEBREW_TAP_TOKEN: ${{ matrix.channel == 'homebrew' && secrets.HOMEBREW_TAP_TOKEN || '' }}
           HOMEBREW_TAP: ${{ vars.HOMEBREW_TAP }}
           WINGET_TOKEN: ${{ matrix.channel == 'winget' && secrets.WINGET_TOKEN || '' }}
-          FLATHUB_TOKEN: ${{ matrix.channel == 'flatpak' && secrets.FLATHUB_TOKEN || '' }}
         shell: bash
         run: packaging/scripts/submit-channel.sh "${{ matrix.channel }}" "${{ needs.publish.outputs.tag }}" rendered
