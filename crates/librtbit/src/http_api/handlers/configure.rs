@@ -1340,7 +1340,6 @@ mod tests {
             ..Default::default()
         };
         // (peer_limit, concurrent_init_limit, status, field named in the refusal)
-        #[allow(clippy::type_complexity)]
         let cases: [(Option<usize>, Option<usize>, StatusCode, &str); 9] = [
             (Some(1), Some(1), StatusCode::OK, ""),
             (Some(5000), Some(32), StatusCode::OK, ""),

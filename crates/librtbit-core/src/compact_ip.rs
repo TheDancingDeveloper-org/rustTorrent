@@ -21,7 +21,10 @@ mod small_slice {
     }
 
     impl<const N: usize> SmallSlice<N> {
-        #[allow(clippy::new_without_default)]
+        #[expect(
+            clippy::new_without_default,
+            reason = "`new` is an empty-buffer constructor; no `Default` impl is provided for this inner helper type"
+        )]
         pub fn new() -> Self {
             Self {
                 data: [0u8; N],

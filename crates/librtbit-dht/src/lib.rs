@@ -35,7 +35,10 @@ pub(crate) const INACTIVITY_TIMEOUT: Duration = Duration::from_mins(15);
 pub struct DhtBuilder {}
 
 impl DhtBuilder {
-    #[allow(clippy::new_ret_no_self)]
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "async constructor that returns the shared `Dht` handle rather than `DhtBuilder`"
+    )]
     pub async fn new() -> crate::Result<Dht> {
         DhtState::new().await
     }

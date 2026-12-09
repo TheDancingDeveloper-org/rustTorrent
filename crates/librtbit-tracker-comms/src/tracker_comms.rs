@@ -170,7 +170,10 @@ async fn udp_tracker_to_socket_addrs(
 
 impl TrackerComms {
     // TODO: fix too many args
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is an independent input; grouping them is a separate refactor"
+    )]
     pub fn start(
         info_hash: Id20,
         peer_id: Id20,
@@ -195,7 +198,10 @@ impl TrackerComms {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is an independent input; grouping them is a separate refactor"
+    )]
     pub fn start_with_shared_announce_port(
         info_hash: Id20,
         peer_id: Id20,

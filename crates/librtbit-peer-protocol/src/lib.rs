@@ -188,7 +188,10 @@ impl CloneToOwned for Piece<ByteBuf<'_>> {
 }
 
 impl<B: AsRef<[u8]>> Piece<B> {
-    #[allow(clippy::len_without_is_empty)]
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "a piece is never empty, so `is_empty` would have no meaning"
+    )]
     pub fn len(&self) -> usize {
         self.block_0.as_ref().len() + self.block_1.as_ref().len()
     }
@@ -734,7 +737,10 @@ mod tests {
         const EXTRA: usize = 100;
         let mut buf = [0u8; LEN + EXTRA];
 
-        #[allow(clippy::needless_range_loop)]
+        #[expect(
+            clippy::needless_range_loop,
+            reason = "index doubles as the stored byte value in this test, so a range loop is clearest"
+        )]
         for id in 0..buf.len() {
             buf[id] = id as u8;
         }

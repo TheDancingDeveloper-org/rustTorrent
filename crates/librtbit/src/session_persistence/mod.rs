@@ -348,12 +348,12 @@ impl SerializedTorrent {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "category accessor not used by any caller yet")]
     pub fn category(&self) -> Option<&str> {
         self.category.as_deref()
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "category setter not used by any caller yet")]
     pub fn set_category(&mut self, category: Option<String>) {
         self.category = category;
     }

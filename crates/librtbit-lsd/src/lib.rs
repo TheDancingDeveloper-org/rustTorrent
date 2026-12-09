@@ -322,7 +322,8 @@ cookie: {cookie}\r
 struct BtSearchAnnounceMessage {
     hash: Id20,
     our_cookie: Option<u32>,
-    #[allow(unused)]
+    // `allow`, not `expect`: only unit tests read `host`, so `dead_code` fires in non-test builds only.
+    #[allow(dead_code)]
     host: SocketAddr,
     port: u16,
 }

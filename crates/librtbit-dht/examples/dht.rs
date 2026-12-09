@@ -27,7 +27,10 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_secs(5)).await;
             info!("DHT stats: {:?}", dht.stats());
         }
-        #[allow(unreachable_code)]
+        #[expect(
+            unreachable_code,
+            reason = "the loop never ends; the trailing `Ok` only pins the error type"
+        )]
         Ok::<_, anyhow::Error>(())
     };
 
@@ -46,7 +49,10 @@ async fn main() -> anyhow::Result<()> {
                 info!("Dumped DHT routing table to {}", filename);
             });
         }
-        #[allow(unreachable_code)]
+        #[expect(
+            unreachable_code,
+            reason = "the loop never ends; the trailing `Ok` only pins the error type"
+        )]
         Ok::<_, anyhow::Error>(())
     };
 

@@ -149,19 +149,18 @@ where
 
 #[derive(Deserialize, Debug)]
 pub struct TrackerResponse<'a> {
-    #[allow(dead_code)]
     #[serde(rename = "warning message", borrow)]
-    pub warning_message: Option<ByteBuf<'a>>,
+    // `allow`, not `expect`: only unit tests read this field, so `dead_code` fires in non-test builds only.
     #[allow(dead_code)]
+    pub warning_message: Option<ByteBuf<'a>>,
     #[serde(default)]
     pub complete: u64,
     pub interval: u64,
-    #[allow(dead_code)]
     #[serde(rename = "min interval")]
     pub min_interval: Option<u64>,
+    // `allow`, not `expect`: only unit tests read this field, so `dead_code` fires in non-test builds only.
     #[allow(dead_code)]
     pub tracker_id: Option<ByteBuf<'a>>,
-    #[allow(dead_code)]
     #[serde(default)]
     pub incomplete: u64,
     #[serde(borrow)]

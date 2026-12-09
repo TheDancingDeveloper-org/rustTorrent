@@ -1253,7 +1253,10 @@ impl MainScreen {
     }
 
     /// Remember a column width (clamped to the minimum) and persist it.
-    #[allow(dead_code)] // No resize handle in `DataTable` yet; widths come from the file.
+    #[expect(
+        dead_code,
+        reason = "no resize handle in `DataTable` yet; widths come from the file"
+    )] // No resize handle in `DataTable` yet; widths come from the file.
     pub(crate) fn set_column_width(&mut self, column: &str, width: f32, cx: &mut Context<Self>) {
         let width = width.max(crate::table_prefs::MIN_COLUMN_WIDTH);
         self.prefs.widths.insert(column.to_owned(), width);

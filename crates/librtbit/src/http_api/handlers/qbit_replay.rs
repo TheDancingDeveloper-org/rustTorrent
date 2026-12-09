@@ -50,9 +50,15 @@ const FIXTURES: &[(&str, &str)] = &[
 #[serde(deny_unknown_fields)]
 struct Fixture {
     name: String,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "field is part of the recorded fixture format but the replay does not read it"
+    )]
     client: String,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "field is part of the recorded fixture format but the replay does not read it"
+    )]
     #[serde(default)]
     notes: String,
     steps: Vec<Step>,
@@ -72,7 +78,10 @@ struct Step {
     #[serde(default)]
     live_only: bool,
     expect: Expect,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "field is part of the recorded fixture format but the replay does not read it"
+    )]
     diff: Option<Value>,
     known_gap: Option<KnownGap>,
 }
@@ -84,7 +93,10 @@ struct Step {
 #[serde(deny_unknown_fields)]
 struct KnownGap {
     status: u16,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "field is part of the recorded fixture format but the replay does not read it"
+    )]
     note: String,
 }
 

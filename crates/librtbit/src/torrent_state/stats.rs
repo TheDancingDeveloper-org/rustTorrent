@@ -195,7 +195,10 @@ impl Speed {
         Self { mbps }
     }
 
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "rate in bytes per second, truncating the fraction is intended"
+    )]
     pub const fn as_bytes(&self) -> u64 {
         (self.mbps * 1024f64 * 1024f64) as u64
     }

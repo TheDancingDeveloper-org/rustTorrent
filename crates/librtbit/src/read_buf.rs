@@ -369,7 +369,10 @@ mod tests {
                 };
                 assert_eq!(utdata.len(), CHUNK_SIZE as usize);
                 assert_eq!(utdata.piece(), piece);
-                #[allow(clippy::cast_possible_truncation)]
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "test value: `piece` is below ITERATIONS, which fits in a byte"
+                )]
                 let expected_byte = { piece as u8 };
                 let all_good = utdata
                     .as_double_buf()
@@ -388,7 +391,10 @@ mod tests {
             let mut sbuf = [0u8; MAX_MSG_LEN];
             let mut pbuf = [0u8; CHUNK_SIZE as usize];
             for piece in 0..ITERATIONS {
-                #[allow(clippy::cast_possible_truncation)]
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "`piece` is below ITERATIONS, which fits in a byte; wrap-around is intended as a fill pattern"
+                )]
                 for b in pbuf.iter_mut() {
                     *b = piece as u8;
                 }

@@ -253,7 +253,10 @@ impl Peer {
 
 #[derive(Debug)]
 pub(crate) struct LivePeerState {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "stored with the peer state but not read by any code path yet"
+    )]
     peer_id: Id20,
 
     pub peer_interested: bool,

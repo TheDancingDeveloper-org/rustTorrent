@@ -1107,7 +1107,6 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         librtbit::http_api::auth::ApiKeyStore::load(credentials_dir())?,
     ));
 
-    #[allow(clippy::needless_update)]
     let mut http_api_opts = HttpApiOptions {
         read_only: true,
         basic_auth,

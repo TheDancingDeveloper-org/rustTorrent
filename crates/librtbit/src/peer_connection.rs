@@ -492,6 +492,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                             .serialize(&mut *write_buf, ext_msg_ids)?
                     }
                     WriterRequest::ReadChunkRequest(chunk) => {
+                        // `allow`, not `expect`: `mut` is only needed by the `cfg(test)` block below,
+                        // so `unused_mut` fires in non-test builds only.
                         #[allow(unused_mut)]
                         let mut skip_reading_for_e2e_tests = false;
 
@@ -506,7 +508,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                                 return Err(Error::TestDisconnect);
                             }
 
-                            #[allow(clippy::cast_possible_truncation)]
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "test-only fault injection: the sleep is a few ms at most, far below u64::MAX"
+                            )]
                             let sleep_ms = (rand::rng().random::<f64>()
                                 * (tpm.max_random_sleep_ms as f64))
                                 as u64;
@@ -561,7 +566,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             }
 
             // For type inference.
-            #[allow(unreachable_code)]
+            #[expect(
+                unreachable_code,
+                reason = "the async block loops forever; the trailing `Ok` only pins the error type"
+            )]
             Ok::<_, Error>(())
         };
 
@@ -586,7 +594,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             }
 
             // For type inference.
-            #[allow(unreachable_code)]
+            #[expect(
+                unreachable_code,
+                reason = "the async block loops forever; the trailing `Ok` only pins the error type"
+            )]
             Ok::<_, Error>(())
         };
 

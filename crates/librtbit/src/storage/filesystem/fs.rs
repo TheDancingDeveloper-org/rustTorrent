@@ -362,7 +362,10 @@ mod tests {
         storage.ensure_file_length(0, 16384).unwrap();
 
         // Write a "piece" of known data.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "`i % 256` always fits in a byte"
+        )]
         let piece_data: Vec<u8> = (0..16384u32).map(|i| (i % 256) as u8).collect();
         storage.pwrite_all(0, 0, &piece_data).unwrap();
 
