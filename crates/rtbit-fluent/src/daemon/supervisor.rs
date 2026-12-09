@@ -135,7 +135,7 @@ fn is_our_daemon(state: &DaemonState, rtbit: &std::path::Path) -> bool {
 enum Identity {
     Ours,
     /// Positively not the daemon the supervisor runs: no instance id, a dead pid, another
-    /// executable, another id (or none) on the address, or a sign-in URL elsewhere.
+    /// executable, or another id (or none) on the address.
     NotOurs,
     /// `/healthz` could not be asked (a timeout under load, a refused connection). No password
     /// goes out, but the run is left to the health poll's `unhealthy_limit`.
@@ -309,17 +309,16 @@ impl Shared {
 
     /// See [`DaemonSupervisor::identity_check`]. `url` is where the password is about to go: it
     /// must be the live daemon's address, so a sign-in aimed at a daemon the supervisor has
-    /// since left (A, while B now runs) fails closed.
+    /// since left (A, while B now runs) fails closed. That mismatch says nothing against the
+    /// live daemon (B is ours and healthy), so it sends no password but leaves the run alone.
     fn check_identity(&self, url: &str) -> bool {
         let Some(state) = self.lock().live.clone() else {
             return false;
         };
-        let identity = if url_addr(url) == Some(connect_addr(state.http_addr)) {
-            identify(&state, &self.rtbit)
-        } else {
-            Identity::NotOurs
-        };
-        match identity {
+        if url_addr(url) != Some(connect_addr(state.http_addr)) {
+            return false;
+        }
+        match identify(&state, &self.rtbit) {
             Identity::Ours => return true,
             // Fail closed, but one transient probe failure does not end the run (on Windows,
             // ending an owned run kills the engine): repeated ones reach `unhealthy_limit`.
@@ -1125,7 +1124,8 @@ mod tests {
 
     /// WI-5455 item a: the check compares the sign-in URL with the live daemon's address. A
     /// sign-in still aimed at another address (the daemon moved within one UI poll) fails
-    /// closed although the live daemon itself is ours.
+    /// closed although the live daemon itself is ours. WI-5457: the stale URL does not end
+    /// the healthy run (no crash counted, no owned engine killed).
     #[test]
     fn the_identity_check_fails_for_a_sign_in_url_that_is_not_the_live_daemon() {
         let home = tempfile::tempdir().unwrap();
@@ -1138,10 +1138,18 @@ mod tests {
             started_at: "x".into(),
             instance_id: ID.into(),
         };
-        worker.shared.set_running(&super::Live::Attached(ours));
+        worker
+            .shared
+            .set_running(&super::Live::Attached(ours.clone()));
         let elsewhere = std::net::SocketAddr::new(addr.ip(), addr.port().wrapping_add(1));
         assert!(!worker.shared.check_identity(&format!("http://{elsewhere}")));
         assert!(!worker.shared.check_identity("http://localhost:1/"));
+        assert_eq!(worker.shared.lock().live.as_ref(), Some(&ours));
+        assert!(!worker.shared.lock().identity_failed);
+        assert!(
+            worker.shared.check_identity(&format!("http://{addr}")),
+            "the live daemon still passes for its own URL"
+        );
         assert_eq!(logins.load(Ordering::SeqCst), 0);
     }
 
