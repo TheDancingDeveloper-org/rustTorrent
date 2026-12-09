@@ -3,7 +3,7 @@ use std::{
 };
 
 use bencode::ByteBufOwned;
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use librtbit_core::{compact_ip::CompactSocketAddr, hash_id::Id20};
 use parking_lot::RwLock;
 use rand::Rng;
@@ -21,14 +21,15 @@ struct StoredToken {
     #[serde(serialize_with = "crate::utils::serialize_id20")]
     node_id: Id20,
     addr: SocketAddr,
-    #[serde(default = "Utc::now")]
-    time: DateTime<Utc>,
+    #[serde(with = "crate::timestamp", default = "Timestamp::now")]
+    time: Timestamp,
 }
 
 #[derive(Serialize, Deserialize)]
 struct StoredPeer {
     addr: SocketAddr,
-    time: DateTime<Utc>,
+    #[serde(with = "crate::timestamp")]
+    time: Timestamp,
 }
 
 pub struct PeerStore {
@@ -126,7 +127,7 @@ impl PeerStore {
             token,
             addr,
             node_id,
-            time: Utc::now(),
+            time: Timestamp::now(),
         });
         if tokens.len() > self.max_remembered_tokens as usize {
             tokens.pop_front();
@@ -160,7 +161,7 @@ impl PeerStore {
         match peers_entry {
             Entry::Occupied(mut occ) => {
                 if let Some(s) = occ.get_mut().iter_mut().find(|s| s.addr == addr) {
-                    s.time = Utc::now();
+                    s.time = Timestamp::now();
                     return true;
                 }
                 if peers_len >= self.max_remembered_peers {
@@ -169,7 +170,7 @@ impl PeerStore {
                 }
                 occ.get_mut().push(StoredPeer {
                     addr,
-                    time: Utc::now(),
+                    time: Timestamp::now(),
                 });
             }
             Entry::Vacant(vac) => {
@@ -179,7 +180,7 @@ impl PeerStore {
                 }
                 vac.insert(vec![StoredPeer {
                     addr,
-                    time: Utc::now(),
+                    time: Timestamp::now(),
                 }]);
             }
         }
@@ -210,10 +211,10 @@ impl PeerStore {
     const MAX_PEERS_PER_INFO_HASH: usize = 100;
 
     /// Peers older than this are considered stale and removed.
-    const PEER_TTL: TimeDelta = TimeDelta::minutes(15);
+    const PEER_TTL: SignedDuration = SignedDuration::from_mins(15);
 
     /// Tokens older than this are removed.
-    const TOKEN_TTL: TimeDelta = TimeDelta::minutes(10);
+    const TOKEN_TTL: SignedDuration = SignedDuration::from_mins(10);
 
     /// Create a PeerStore with custom limits for testing.
     #[cfg(test)]
@@ -237,7 +238,7 @@ impl PeerStore {
     /// 3. Per-info_hash cap: keeps only the most recent peers (up to 100) per hash.
     /// 4. Global cap: if still over `max_remembered_peers`, evicts oldest peers first.
     pub fn garbage_collect_peers(&self) {
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         // 1. Clean up expired tokens.
         {
@@ -294,7 +295,7 @@ impl PeerStore {
 
             // Collect (info_hash, oldest_time) pairs so we can evict from the
             // entries with the oldest peers first.
-            let mut entries_by_oldest: Vec<(Id20, DateTime<Utc>)> = self
+            let mut entries_by_oldest: Vec<(Id20, Timestamp)> = self
                 .peers
                 .iter()
                 .filter_map(|entry| {
@@ -600,7 +601,7 @@ mod tests {
         let info_hash = id_from_byte(0x05);
 
         // Manually insert a peer with a stale timestamp.
-        let stale_time = Utc::now() - TimeDelta::minutes(20);
+        let stale_time = Timestamp::now() - SignedDuration::from_mins(20);
         store.peers.insert(
             info_hash,
             vec![StoredPeer {
@@ -636,7 +637,7 @@ mod tests {
                 token: [1, 2, 3, 4],
                 node_id: id_from_byte(0x01),
                 addr: addr_v4(5000),
-                time: Utc::now() - TimeDelta::minutes(15), // older than TOKEN_TTL (10 min)
+                time: Timestamp::now() - SignedDuration::from_mins(15), // older than TOKEN_TTL (10 min)
             });
         }
         assert_eq!(store.tokens.read().len(), 1);
@@ -667,7 +668,7 @@ mod tests {
         for i in 0u16..150 {
             peers.push(StoredPeer {
                 addr: addr_v4(5000 + i),
-                time: Utc::now() - TimeDelta::seconds(i as i64), // newer peers first
+                time: Timestamp::now() - SignedDuration::from_secs(i as i64), // newer peers first
             });
         }
         store.peers.insert(info_hash, peers);
@@ -706,7 +707,7 @@ mod tests {
                 info_hash,
                 vec![StoredPeer {
                     addr: addr_v4(5000 + i as u16),
-                    time: Utc::now() - TimeDelta::seconds(i as i64),
+                    time: Timestamp::now() - SignedDuration::from_secs(i as i64),
                 }],
             );
         }
@@ -738,7 +739,7 @@ mod tests {
             info_hash,
             vec![StoredPeer {
                 addr: addr_v4(5000),
-                time: Utc::now() - TimeDelta::minutes(20),
+                time: Timestamp::now() - SignedDuration::from_mins(20),
             }],
         );
         store
