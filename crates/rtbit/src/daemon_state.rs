@@ -11,7 +11,6 @@ use std::{
     io::{self, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use serde_derive::{Deserialize, Serialize};
@@ -122,7 +121,9 @@ impl RunDirLock {
             pid: std::process::id(),
             http_addr,
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            started_at: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+            started_at: jiff::Timestamp::now()
+                .strftime("%Y-%m-%dT%H:%M:%SZ")
+                .to_string(),
             instance_id: librtbit::http_api::instance_id().to_owned(),
         };
         let json = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
@@ -155,6 +156,22 @@ mod tests {
 
     fn addr() -> SocketAddr {
         "127.0.0.1:3030".parse().unwrap()
+    }
+
+    /// `started_at` is RFC 3339 UTC to whole seconds (`2026-12-09T20:51:33Z`),
+    /// as `humantime::format_rfc3339_seconds` wrote it.
+    #[test]
+    fn started_at_is_rfc3339_seconds_utc() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut lock = RunDirLock::acquire(temp.path()).unwrap();
+        let state = lock.write_state(addr()).unwrap();
+        let s = state.started_at.as_bytes();
+        assert_eq!(s.len(), 20, "{}", state.started_at);
+        assert_eq!(
+            (s[4], s[7], s[10], s[13], s[16], s[19]),
+            (b'-', b'-', b'T', b':', b':', b'Z')
+        );
+        state.started_at.parse::<jiff::Timestamp>().unwrap();
     }
 
     #[test]

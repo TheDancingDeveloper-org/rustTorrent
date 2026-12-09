@@ -90,7 +90,6 @@ futures = "0.3"
 gethostname = "1"
 hex = "0.4"
 http = "1"
-humantime = "2"
 libc = "0.2"
 librqbit-dualstack-sockets = "0.7"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }

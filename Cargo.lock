@@ -6448,7 +6448,7 @@ dependencies = [
  "console-subscriber",
  "futures",
  "gethostname",
- "humantime",
+ "jiff 1.1.0",
  "libc",
  "librqbit-dualstack-sockets",
  "metrics-exporter-prometheus",
