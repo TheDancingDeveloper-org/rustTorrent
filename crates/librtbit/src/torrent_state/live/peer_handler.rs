@@ -45,6 +45,11 @@ use super::{
 
 pub(crate) struct PeerHandlerLocked {
     pub i_am_choked: bool,
+    /// Chunks the peer rejected (BEP 6) that the chunk requester must request
+    /// again. Only the rejected chunk is requeued: the piece stays reserved by
+    /// this peer, so chunks already received and other in-flight requests for
+    /// it are kept.
+    pub rejected_chunks: Vec<ChunkInfo>,
 }
 
 // All peer state that would never be used by other actors should pe put here.
@@ -699,7 +704,6 @@ impl PeerHandler {
     // The job of this is to request chunks and also to keep peer alive.
     // The moment this ends, the peer is disconnected.
     pub(crate) async fn task_peer_chunk_requester(&self) -> crate::Result<()> {
-        let handle = self.addr;
         self.wait_for_bitfield().await;
 
         let mut update_interest = {
@@ -751,6 +755,10 @@ impl PeerHandler {
             update_interest(self, true)?;
             aframe!(self.wait_for_unchoke()).await;
 
+            if !self.request_rejected_chunks().await? {
+                return Ok(());
+            }
+
             // Acquire a piece using the strategy: try steal (10x) -> reserve -> steal (3x).
             let new_piece_notify = self.state.new_pieces_notify.notified();
             let next = match self.acquire_next_piece()? {
@@ -772,86 +780,127 @@ impl PeerHandler {
             };
 
             for chunk in self.state.lengths.iter_chunk_infos(next) {
-                let request = Request {
-                    index: next.get(),
-                    begin: chunk.offset,
-                    length: chunk.size,
-                };
-
-                match self
-                    .state
-                    .peers
-                    .with_live_mut(handle, "add chunk request", |live| {
-                        live.inflight_requests.insert(chunk)
-                    }) {
-                    Some(true) => {}
-                    Some(false) => {
-                        // This request was already in-flight for this peer for this chunk.
-                        // This might happen in theory, but not very likely.
-                        //
-                        // Example:
-                        // someone stole a piece from us, and then died, the piece became "needed" again, and we reserved it
-                        // all before the piece request was processed by us.
-                        warn!(
-                            id = self.state.shared.id,
-                            info_hash = ?self.state.shared.info_hash,
-                            addr = ?self.addr,
-                            "we already requested {:?} previously",
-                            chunk
-                        );
-                        continue;
-                    }
-                    // peer died
-                    None => return Ok(()),
-                };
-
-                let Some(request_length) = NonZeroU32::new(request.length) else {
-                    warn!(
-                        addr = ?self.addr,
-                        "peer sent request with zero length, ignoring"
-                    );
-                    continue;
-                };
-
-                self.state
-                    .ratelimits
-                    .prepare_for_download(request_length)
-                    .await?;
-
-                if let Some(session) = self.state.torrent().session.upgrade() {
-                    session
-                        .ratelimits
-                        .prepare_for_download(request_length)
-                        .await?;
-                }
-
-                loop {
-                    match aframe!(tokio::time::timeout(
-                        Duration::from_secs(5),
-                        aframe!(self.requests_sem.acquire())
-                    ))
-                    .await
-                    {
-                        Ok(acq) => break acq?.forget(),
-                        Err(_) => continue,
-                    };
-                }
-
-                if self
-                    .tx
-                    .send(WriterRequest::Message(Message::Request(request)))
-                    .is_err()
-                {
+                if !self.request_chunk(chunk, false).await? {
                     return Ok(());
                 }
             }
         }
     }
 
+    /// Send one chunk request to the peer: record it in-flight, wait for the
+    /// rate limits and a request permit, then write it. Returns `Ok(false)`
+    /// if the peer is gone. `requeued` marks a chunk the peer rejected earlier
+    /// (BEP 6): finding it already in flight is then expected, not a bug.
+    async fn request_chunk(&self, chunk: ChunkInfo, requeued: bool) -> crate::Result<bool> {
+        let request = Request {
+            index: chunk.piece_index.get(),
+            begin: chunk.offset,
+            length: chunk.size,
+        };
+
+        match self
+            .state
+            .peers
+            .with_live_mut(self.addr, "add chunk request", |live| {
+                live.inflight_requests.insert(chunk)
+            }) {
+            Some(true) => {}
+            Some(false) if requeued => {
+                debug!(?chunk, "requeued chunk is already in flight, skipping");
+                return Ok(true);
+            }
+            Some(false) => {
+                // This request was already in-flight for this peer for this chunk.
+                // This might happen in theory, but not very likely.
+                //
+                // Example:
+                // someone stole a piece from us, and then died, the piece became "needed" again, and we reserved it
+                // all before the piece request was processed by us.
+                warn!(
+                    id = self.state.shared.id,
+                    info_hash = ?self.state.shared.info_hash,
+                    addr = ?self.addr,
+                    "we already requested {:?} previously",
+                    chunk
+                );
+                return Ok(true);
+            }
+            // peer died
+            None => return Ok(false),
+        };
+
+        let Some(request_length) = NonZeroU32::new(request.length) else {
+            warn!(
+                addr = ?self.addr,
+                "peer sent request with zero length, ignoring"
+            );
+            return Ok(true);
+        };
+
+        self.state
+            .ratelimits
+            .prepare_for_download(request_length)
+            .await?;
+
+        if let Some(session) = self.state.torrent().session.upgrade() {
+            session
+                .ratelimits
+                .prepare_for_download(request_length)
+                .await?;
+        }
+
+        loop {
+            match aframe!(tokio::time::timeout(
+                Duration::from_secs(5),
+                aframe!(self.requests_sem.acquire())
+            ))
+            .await
+            {
+                Ok(acq) => break acq?.forget(),
+                Err(_) => continue,
+            };
+        }
+
+        // A failed send means the peer is gone.
+        Ok(self
+            .tx
+            .send(WriterRequest::Message(Message::Request(request)))
+            .is_ok())
+    }
+
+    /// Re-request the chunks this peer rejected, for pieces it still owns.
+    /// A piece that was stolen, released or completed meanwhile is skipped:
+    /// its new owner requests the whole piece. Returns `Ok(false)` if the peer
+    /// is gone.
+    async fn request_rejected_chunks(&self) -> crate::Result<bool> {
+        let rejected = std::mem::take(&mut self.lock_write("take rejected_chunks").rejected_chunks);
+        for chunk in rejected {
+            let owned = self
+                .state
+                .lock_read("rejected chunk owner")
+                .get_pieces()?
+                .is_owned_by(chunk.piece_index, self.addr);
+            if !owned {
+                debug!(
+                    ?chunk,
+                    "rejected chunk's piece is no longer ours, dropping requeue"
+                );
+                continue;
+            }
+            if !self.request_chunk(chunk, true).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// BEP 6: the peer will not serve a chunk we requested. Drop it from our
-    /// in-flight set, return its request permit, and put the piece back in
-    /// the queue so it can be requested again (from this peer or another).
-    /// A reject for a chunk we did not request is ignored.
+    /// in-flight set, return its request permit, and requeue only that chunk:
+    /// the piece stays reserved by this peer, so chunks already received and
+    /// the piece's other in-flight requests are kept. The chunk requester
+    /// sends it again once we are unchoked. If the peer chokes us for good,
+    /// another peer can steal the piece; if it dies, `on_peer_died` releases
+    /// the piece. A reject for a chunk we did not request is ignored.
     fn on_request_rejected(&self, request: Request) -> anyhow::Result<()> {
         let Some(chunk_info) = self
             .state
@@ -880,17 +929,13 @@ impl PeerHandler {
             debug!(?request, "ignoring reject for a chunk we did not request");
             return Ok(());
         }
-        trace!(?request, "peer rejected our request");
+        trace!(?request, "peer rejected our request, requeueing the chunk");
         self.requests_sem.add_permits(1);
-
-        let released = self
-            .state
-            .lock_write("reject_request")
-            .get_pieces_mut()?
-            .release_piece_if_owned_by(chunk_info.piece_index, self.addr);
-        if released {
-            self.state.new_pieces_notify.notify_waiters();
-        }
+        self.lock_write("requeue rejected chunk")
+            .rejected_chunks
+            .push(chunk_info);
+        // Wake the requester if it is idle waiting for new pieces.
+        self.state.new_pieces_notify.notify_waiters();
         Ok(())
     }
 

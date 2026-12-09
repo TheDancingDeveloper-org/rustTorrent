@@ -75,7 +75,10 @@ impl TorrentStateLive {
             incoming: true,
             on_bitfield_notify: Default::default(),
             unchoke_notify: Default::default(),
-            _locked: RwLock::new(PeerHandlerLocked { i_am_choked: true }),
+            _locked: RwLock::new(PeerHandlerLocked {
+                i_am_choked: true,
+                rejected_chunks: Vec::new(),
+            }),
             requests_sem: Semaphore::new(0),
             state: self.clone(),
             tx,
@@ -143,7 +146,10 @@ impl TorrentStateLive {
             incoming: false,
             on_bitfield_notify: Default::default(),
             unchoke_notify: Default::default(),
-            _locked: RwLock::new(PeerHandlerLocked { i_am_choked: true }),
+            _locked: RwLock::new(PeerHandlerLocked {
+                i_am_choked: true,
+                rejected_chunks: Vec::new(),
+            }),
             requests_sem: Semaphore::new(0),
             state: state.clone(),
             tx,
