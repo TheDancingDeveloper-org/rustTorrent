@@ -4,7 +4,6 @@ WEBUI_DIR ?= crates/librtbit/webui
 
 @PHONY: webui-deps
 webui-deps:
-	cd desktop && npm install
 	cd $(WEBUI_DIR) && npm install
 
 @PHONY: webui-dev
