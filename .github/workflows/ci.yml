@@ -126,7 +126,7 @@ jobs:
         run: |
           apt_ok=false
           for attempt in 1 2 3 4 5; do
-            if apt-get update -qq -o Acquire::Retries=5 && apt-get install -y --fix-missing -o Acquire::Retries=5 libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libwayland-dev; then
+            if apt-get update -qq -o Acquire::Retries=5 && apt-get install -y -o Acquire::Retries=5 libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libwayland-dev; then
               apt_ok=true
               break
             fi
