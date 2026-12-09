@@ -905,10 +905,18 @@ pub async fn h_bulk_set_torrent_category(
     axum::Json(BulkEditResponse { failures }).into_response()
 }
 
-pub async fn h_bulk_add_torrent_tags(
-    State(state): State<ApiState>,
-    axum::Json(req): axum::Json<BulkTagsRequest>,
-) -> impl IntoResponse {
+#[derive(Clone, Copy)]
+enum BulkTagEdit {
+    Add,
+    Remove,
+    Set,
+}
+
+async fn bulk_edit_torrent_tags(
+    state: &ApiState,
+    req: BulkTagsRequest,
+    edit: BulkTagEdit,
+) -> axum::response::Response {
     let mut failures = Vec::new();
     for raw_id in req.ids {
         let id = match usize::try_from(raw_id) {
@@ -917,11 +925,13 @@ pub async fn h_bulk_add_torrent_tags(
                 return (StatusCode::BAD_REQUEST, "torrent id is out of range").into_response();
             }
         };
-        if let Err(error) = state
-            .api
-            .api_add_torrent_tags(TorrentIdOrHash::Id(id), &req.tags)
-            .await
-        {
+        let idx = TorrentIdOrHash::Id(id);
+        let result = match edit {
+            BulkTagEdit::Add => state.api.api_add_torrent_tags(idx, &req.tags).await,
+            BulkTagEdit::Remove => state.api.api_remove_torrent_tags(idx, &req.tags).await,
+            BulkTagEdit::Set => state.api.api_set_torrent_tags(idx, &req.tags).await,
+        };
+        if let Err(error) = result {
             failures.push(BulkEditFailure {
                 id: raw_id,
                 error: format!("{error:#}"),
@@ -931,30 +941,64 @@ pub async fn h_bulk_add_torrent_tags(
     axum::Json(BulkEditResponse { failures }).into_response()
 }
 
+pub async fn h_bulk_add_torrent_tags(
+    State(state): State<ApiState>,
+    axum::Json(req): axum::Json<BulkTagsRequest>,
+) -> impl IntoResponse {
+    bulk_edit_torrent_tags(&state, req, BulkTagEdit::Add).await
+}
+
 pub async fn h_bulk_remove_torrent_tags(
     State(state): State<ApiState>,
     axum::Json(req): axum::Json<BulkTagsRequest>,
 ) -> impl IntoResponse {
-    let mut failures = Vec::new();
-    for raw_id in req.ids {
-        let id = match usize::try_from(raw_id) {
-            Ok(id) => id,
-            Err(_) => {
-                return (StatusCode::BAD_REQUEST, "torrent id is out of range").into_response();
-            }
-        };
-        if let Err(error) = state
-            .api
-            .api_remove_torrent_tags(TorrentIdOrHash::Id(id), &req.tags)
-            .await
-        {
-            failures.push(BulkEditFailure {
-                id: raw_id,
-                error: format!("{error:#}"),
-            });
-        }
-    }
-    axum::Json(BulkEditResponse { failures }).into_response()
+    bulk_edit_torrent_tags(&state, req, BulkTagEdit::Remove).await
+}
+
+/// Replace each listed torrent's tag set.
+pub async fn h_bulk_set_torrent_tags(
+    State(state): State<ApiState>,
+    axum::Json(req): axum::Json<BulkTagsRequest>,
+) -> impl IntoResponse {
+    bulk_edit_torrent_tags(&state, req, BulkTagEdit::Set).await
+}
+
+#[derive(Deserialize)]
+pub struct TagNamesRequest {
+    pub tags: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct RenameTagRequest {
+    pub from: String,
+    pub to: String,
+}
+
+/// Register tags without assigning them to any torrent.
+pub async fn h_create_tags(
+    State(state): State<ApiState>,
+    axum::Json(req): axum::Json<TagNamesRequest>,
+) -> Result<impl IntoResponse> {
+    state.api.api_create_tags(&req.tags).await.map(axum::Json)
+}
+
+/// Unregister tags and strip them from every torrent carrying them.
+pub async fn h_delete_tags(
+    State(state): State<ApiState>,
+    axum::Json(req): axum::Json<TagNamesRequest>,
+) -> Result<impl IntoResponse> {
+    state.api.api_delete_tags(&req.tags).await.map(axum::Json)
+}
+
+pub async fn h_rename_tag(
+    State(state): State<ApiState>,
+    axum::Json(req): axum::Json<RenameTagRequest>,
+) -> Result<impl IntoResponse> {
+    state
+        .api
+        .api_rename_tag(&req.from, &req.to)
+        .await
+        .map(axum::Json)
 }
 
 pub async fn h_list_tags(State(state): State<ApiState>) -> impl IntoResponse {
