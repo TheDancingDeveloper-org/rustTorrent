@@ -10,6 +10,7 @@ export interface SessionStore {
     getAccessToken: () => string | null;
     setTokens: (access: string, refresh: string, expiresIn: number) => void;
     expireSession: () => void;
+    clearTokens: () => void;
   };
 }
 
@@ -115,5 +116,27 @@ export const createSession = (deps: {
     return response;
   };
 
-  return { refresh, ensureFresh, authedFetch };
+  // Revokes the refresh token that is current when the request goes out. The
+  // server's /auth/logout needs only that token (no access token), so this
+  // never triggers a refresh, which would rotate the token and leave the new
+  // one valid. A refresh already in flight is awaited first, so the token read
+  // is the rotated one. Always clears the local session, even if the request
+  // fails; a failure is rethrown afterwards for the caller to ignore.
+  const logout = async (): Promise<void> => {
+    if (inFlight) await inFlight.catch(() => undefined);
+    const { refreshToken, clearTokens } = store.getState();
+    try {
+      if (refreshToken) {
+        await fetchFn(apiUrl + "/auth/logout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+      }
+    } finally {
+      clearTokens();
+    }
+  };
+
+  return { refresh, ensureFresh, authedFetch, logout };
 };

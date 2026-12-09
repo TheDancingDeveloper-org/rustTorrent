@@ -248,14 +248,8 @@ export const AuthAPI = {
     return response.json();
   },
 
-  logout: async (refreshToken: string): Promise<void> => {
-    const url = apiUrl + "/auth/logout";
-    await session.authedFetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-    });
-  },
+  // Revokes the refresh token current at send time and clears the local session.
+  logout: (): Promise<void> => session.logout(),
 
   changeCredentials: async (
     currentPassword: string,
