@@ -323,6 +323,19 @@ impl SessionPersistenceStore for JsonSessionPersistenceStore {
         if let Some(t) = removed {
             debug!(?id, "deleted from in-memory db, flushing");
             self.flush().await?;
+            // Delete runs in the background, so the same torrent may have been
+            // added again under a new id by now. Its files share this name;
+            // leave them. The write lock keeps a concurrent store out until
+            // the files are gone.
+            let db_content = self.db_content.write().await;
+            if db_content
+                .torrents
+                .values()
+                .any(|v| v.info_hash() == t.info_hash())
+            {
+                debug!(?id, "torrent was added again, keeping its files");
+                return Ok(());
+            }
             for tf in [
                 self.torrent_bytes_filename(&t.info_hash),
                 self.bitv_filename(&t.info_hash),
@@ -333,6 +346,7 @@ impl SessionPersistenceStore for JsonSessionPersistenceStore {
                     debug!(filename=?tf, "removed");
                 }
             }
+            drop(db_content);
         } else {
             bail!("error deleting: didn't find torrent id={id}")
         }

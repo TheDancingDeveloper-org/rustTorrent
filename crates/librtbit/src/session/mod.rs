@@ -167,6 +167,10 @@ pub struct Session {
     startup_advanced: AdvancedSettings,
     default_storage_factory: Option<BoxStorageFactory>,
     persistence: Option<Arc<dyn SessionPersistenceStore>>,
+    /// Persistence deletes still writing to disk. `delete` returns once the
+    /// torrent is out of the session; the store's flush (fsync) finishes here,
+    /// and `stop` waits for it.
+    persistence_deletes: tokio_util::task::TaskTracker,
     trackers: HashSet<url::Url>,
 
     pub(crate) lsd: Option<LocalServiceDiscovery>,
@@ -710,6 +714,7 @@ impl Session {
 
             let session = Arc::new(Self {
                 persistence,
+                persistence_deletes: tokio_util::task::TaskTracker::new(),
                 bitv_factory,
                 peer_id,
                 dht,
@@ -1072,6 +1077,10 @@ impl Session {
             torrents = torrents.len(),
             "stopping session, saving torrent state"
         );
+        // Let deletes still flushing reach disk, so a deleted torrent isn't
+        // brought back on the next start.
+        self.persistence_deletes.close();
+        self.persistence_deletes.wait().await;
         // Save before pausing, so the record keeps each torrent's running state and
         // this run's upload total. Pausing then only moves the total into the base.
         self.persist_all().await;
@@ -1630,15 +1639,25 @@ impl Session {
                     .create(removed.shared(), &metadata)
             });
 
-        if let Some(p) = self.persistence.as_ref() {
-            if let Err(e) = p.delete(id).await {
-                error!(
-                    ?id,
-                    "error deleting torrent from persistence database: {e:#}"
-                );
-            } else {
-                debug!(?id, "deleted torrent from persistence database")
-            }
+        // Removing the record ends in a flush with two fsyncs, which on a busy
+        // disk can take seconds, and queues behind every other flush in flight.
+        // The torrent is already out of the session, so don't make the caller
+        // wait for the disk (WI-5341). `stop` waits for these tasks.
+        if let Some(p) = self.persistence.clone() {
+            let span = debug_span!(parent: self.rs(), "persistence_delete", id);
+            self.persistence_deletes.spawn(
+                async move {
+                    if let Err(e) = p.delete(id).await {
+                        error!(
+                            ?id,
+                            "error deleting torrent from persistence database: {e:#}"
+                        );
+                    } else {
+                        debug!(?id, "deleted torrent from persistence database")
+                    }
+                }
+                .instrument(span),
+            );
         }
 
         match (storage, delete_files) {
