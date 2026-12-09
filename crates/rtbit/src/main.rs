@@ -852,7 +852,12 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     {
         let _guard = rt.enter();
-        windows_ctrl::install(shutdown)?;
+        // A process started without a console (the desktop app uses CREATE_NO_WINDOW) may not
+        // get console-ctrl handlers. That only loses Ctrl+C handling, so it must not stop the
+        // daemon from starting; the app stops it over HTTP. Logging is not set up yet: stderr.
+        if let Err(e) = windows_ctrl::install(shutdown) {
+            eprintln!("rtbit: warning: console control handlers unavailable: {e:#}");
+        }
     }
 
     let result = rt.block_on(async_main(opts, token.clone()));
@@ -861,7 +866,12 @@ fn main() -> anyhow::Result<()> {
         Err(e) if librtbit_core::spawn_utils::is_cancelled(e) => {
             info!("rtbit shut down: cancelled");
         }
-        Err(e) => error!("error running rtbit: {e:?}"),
+        Err(e) => {
+            error!("error running rtbit: {e:?}");
+            // Also on stderr: the log may not be set up when start-up fails, and a managing
+            // app captures stderr to explain why the daemon exited.
+            eprintln!("rtbit: error: {e:#}");
+        }
         Ok(_) => {}
     }
     rt.shutdown_timeout(Duration::from_secs(1));
@@ -1593,7 +1603,19 @@ fn run_config_command(opts: &Opts, config_opts: &ConfigOpts) -> anyhow::Result<(
 
 /// Directory holding `credentials.json`. It uses data_dir (not config_dir) so it lands
 /// inside XDG_DATA_HOME, which is always writable in the Docker image.
+/// `RTBIT_CREDENTIALS_DIR` overrides it, so a test or a self-check can run a server without
+/// touching the user's real credentials.
 fn credentials_dir() -> PathBuf {
+    credentials_dir_from(std::env::var_os(CREDENTIALS_DIR_ENV))
+}
+
+/// Overrides [`credentials_dir`] when set and non-empty.
+const CREDENTIALS_DIR_ENV: &str = "RTBIT_CREDENTIALS_DIR";
+
+fn credentials_dir_from(overridden: Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(dir) = overridden.filter(|dir| !dir.is_empty()) {
+        return PathBuf::from(dir);
+    }
     librtbit_core::directories::get_configuration_directory("session")
         .map(|d| d.data_dir().to_owned())
         .unwrap_or_else(|_| PathBuf::from("."))
@@ -1860,9 +1882,9 @@ fn spawn_stats_printer(session: Arc<Session>) {
 
 #[cfg(test)]
 mod tests {
+    use crate::{LogFormatArg, LogRotationArg, Opts, credentials_dir_from};
     use clap::Parser;
-
-    use crate::{LogFormatArg, LogRotationArg, Opts};
+    use std::path::PathBuf;
 
     #[test]
     fn announce_port_is_initialized_from_cli_value() {
@@ -1912,6 +1934,18 @@ mod tests {
         args.extend_from_slice(extra);
         args.extend_from_slice(&["server", "start", "/tmp/rtbit-startup-test"]);
         Opts::try_parse_from(args).unwrap()
+    }
+
+    #[test]
+    fn credentials_dir_honours_a_non_empty_override() {
+        assert_eq!(
+            credentials_dir_from(Some("/x/creds".into())),
+            PathBuf::from("/x/creds")
+        );
+        assert_eq!(
+            credentials_dir_from(Some("".into())),
+            credentials_dir_from(None)
+        );
     }
 
     #[test]

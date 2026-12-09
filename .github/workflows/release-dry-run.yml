@@ -110,14 +110,26 @@ jobs:
           test "$actual" = "$expected"
           actual="$(target/desktop-stage/rtbit-msvc-"$tag"-windows-x86_64.exe --version)"
           case "$actual" in "rtbit ${tag#v}"*) ;; *) echo "::error::unexpected rtbit --version: $actual"; exit 1;; esac
+      # The keychain (Credential Manager) code is cfg(windows), so its tests
+      # only run here.
+      - name: Test rtbit-ui-core (Windows keychain)
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: "1.100"
+        run: |
+          set -euo pipefail
+          cargo test -p rtbit-ui-core --target x86_64-pc-windows-msvc --locked
       # Managed-mode smoke (WI-5413): the app's supervisor runs headless
-      # (`rtbit-fluent --selftest-daemon`) against the msvc rtbit.exe beside it,
-      # with the real Windows Credential Manager. It waits for Running, probes
-      # /healthz, signs in with the provisioned password, stops the daemon the
-      # way Quit does and deletes its keychain entry. This step then checks no
-      # rtbit.exe is left and the session persisted. The data directories sit
-      # under a throwaway root and the user-profile variables point there too,
-      # so the run leaves nothing on the runner. The password is never printed.
+      # (`rtbit-fluent --selftest-daemon --root ...`) against the msvc rtbit.exe
+      # beside it, with the real Windows Credential Manager. It waits for
+      # Running, probes /healthz, signs in with the provisioned password, stops
+      # the daemon the way Quit does and deletes its keychain entry. This step
+      # then checks no rtbit.exe is left and the session persisted. Every
+      # daemon file, rtbit's credentials included, sits under a throwaway root.
+      # Credential Manager is not isolated: the self-test uses its own entry
+      # (`rustTorrent/selftest-daemon`) and deletes only that, so a run killed
+      # by the timeout can leave that one entry behind until the next run. The
+      # password is never printed, and never in the rtbit log.
       - name: Smoke-test the managed daemon (Windows)
         shell: bash
         run: |
@@ -126,15 +138,19 @@ jobs:
           tag="v$version"
           bundle="$PWD/target/selftest-bundle"
           root="$PWD/target/selftest-root"
+          winbundle="$(cygpath -w "$bundle")"
+          # A daemon left by an earlier smoke run (started from this
+          # workspace's bundle) would hold the port and the lock: kill that one
+          # only. Any other rtbit.exe is not ours, so fail instead.
+          powershell -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \"Name='rtbit.exe'\" | Where-Object { \$_.ExecutablePath -eq '$winbundle\rtbit.exe' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }"
+          if tasklist //FI "IMAGENAME eq rtbit.exe" | grep -qi '^rtbit.exe'; then
+            echo "::error::an rtbit.exe not started by this smoke test is running"
+            exit 1
+          fi
           rm -rf "$bundle" "$root"
           mkdir -p "$bundle" "$root/appdata" "$root/localappdata" "$root/profile"
           cp "target/desktop-stage/rtbit-fluent-$tag-windows-x86_64.exe" "$bundle/rtbit-fluent.exe"
           cp "target/desktop-stage/rtbit-msvc-$tag-windows-x86_64.exe" "$bundle/rtbit.exe"
-          # A daemon left by an earlier run would hold the port and the lock.
-          if tasklist //FI "IMAGENAME eq rtbit.exe" | grep -qi '^rtbit.exe'; then
-            echo "::error::an rtbit.exe was already running before the smoke test"
-            exit 1
-          fi
           winroot="$(cygpath -w "$root")"
           status=0
           APPDATA="$winroot\\appdata" LOCALAPPDATA="$winroot\\localappdata" USERPROFILE="$winroot\\profile" \
@@ -146,11 +162,26 @@ jobs:
             echo "::error::rtbit.exe is still running after Quit"
             exit 1
           fi
-          test "$status" -eq 0 || { echo "::error::managed-daemon self-test failed (exit $status)"; exit 1; }
+          if [ "$status" -ne 0 ]; then
+            # The supervisor's Failed reason above carries rtbit's stderr tail;
+            # the log has the rest.
+            echo "--- tail of $root/app/logs/rtbit.log ---"
+            tail -n 200 "$root/app/logs/rtbit.log" 2>/dev/null || echo "(no rtbit.log)"
+            echo "::error::managed-daemon self-test failed (exit $status)"
+            exit 1
+          fi
           # The self-test already checked these; assert them again from outside the app.
           test ! -e "$root/app/data/session/daemon.json"
-          test -n "$(ls -A "$root/app/data/session")"
+          test -f "$root/app/data/session/session.json"
           echo "managed daemon: healthz, sign-in, clean Quit and persisted session verified"
+      - name: Upload managed-daemon logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dry-run-windows-daemon-logs-${{ github.sha }}
+          path: target/selftest-root/app/logs/
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dry-run-windows-fluent-${{ github.sha }}

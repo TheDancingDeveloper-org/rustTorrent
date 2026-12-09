@@ -1,9 +1,12 @@
 //! Building and spawning the `rtbit` command lines.
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::paths::DaemonPaths;
@@ -88,20 +91,23 @@ impl Launcher {
         cmd
     }
 
-    /// Start the daemon on `port`. Output goes to the log file, not to pipes nobody reads.
+    /// Start the daemon on `port`. Its log goes to the log file; stderr is drained into a
+    /// short tail so a start failure can say why (rtbit never prints the password).
     pub fn spawn(&self, port: u16) -> std::io::Result<SpawnedDaemon> {
         self.paths.create_all()?;
-        let child = self
+        let mut child = self
             .base_command()
             .args(self.server_args(port))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
+        let stderr = StderrTail::drain(child.stderr.take());
         #[cfg(windows)]
         let job = windows_job::assign(&child, self.kill_with_app);
         Ok(SpawnedDaemon {
             child,
+            stderr,
             #[cfg(windows)]
             _job: job,
         })
@@ -112,8 +118,95 @@ impl Launcher {
 #[derive(Debug)]
 pub struct SpawnedDaemon {
     pub child: Child,
+    /// The last bytes the daemon wrote to stderr.
+    pub stderr: StderrTail,
     #[cfg(windows)]
     _job: Option<windows_job::Job>,
+}
+
+/// How much of a child's stderr is kept.
+const STDERR_TAIL_BYTES: usize = 2048;
+
+/// The last [`STDERR_TAIL_BYTES`] a child wrote to stderr, filled by a background thread that
+/// keeps the pipe drained so the child never blocks on it.
+#[derive(Clone, Debug, Default)]
+pub struct StderrTail(Arc<TailInner>);
+
+#[derive(Debug, Default)]
+struct TailInner {
+    bytes: Mutex<VecDeque<u8>>,
+    /// Set once the pipe is at end of file.
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl StderrTail {
+    /// Read `stderr` to its end on a new thread. `None` gives an empty tail.
+    pub fn drain(stderr: Option<ChildStderr>) -> Self {
+        let tail = Self::default();
+        if let Some(stderr) = stderr {
+            let sink = tail.clone();
+            let _ = std::thread::Builder::new()
+                .name("rtbit-stderr".into())
+                .spawn(move || sink.fill(stderr));
+        }
+        tail
+    }
+
+    /// Read `reader` to its end, keeping the last bytes.
+    pub fn fill(&self, mut reader: impl Read) {
+        let mut buf = [0u8; 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => self.push(&buf[..n]),
+            }
+        }
+        self.0
+            .closed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Wait up to `timeout` for the pipe to close, so a child that just exited has its last
+    /// words in the tail.
+    pub fn settle(&self, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !self.0.closed.load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn push(&self, bytes: &[u8]) {
+        let mut tail = self
+            .0
+            .bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tail.extend(bytes);
+        let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+        tail.drain(..excess);
+    }
+
+    /// The tail as trimmed text, `None` when the child wrote nothing.
+    pub fn text(&self) -> Option<String> {
+        let tail = self
+            .0
+            .bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (a, b) = tail.as_slices();
+        let text = String::from_utf8_lossy(&[a, b].concat()).trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// `reason` with the tail appended, for a Failed status.
+    pub fn explain(&self, reason: String) -> String {
+        match self.text() {
+            Some(text) => format!("{reason}; stderr: {text}"),
+            None => reason,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -176,7 +269,7 @@ mod windows_job {
 
 #[cfg(test)]
 mod tests {
-    use super::Launcher;
+    use super::{Launcher, STDERR_TAIL_BYTES, StderrTail};
     use crate::daemon::DaemonPaths;
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
@@ -212,5 +305,36 @@ mod tests {
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(args, ["auth", "provision", "-u", "admin"]);
         assert_eq!(cmd.get_envs().count(), 0);
+    }
+
+    #[test]
+    fn stderr_tail_keeps_the_last_bytes() {
+        let tail = StderrTail::default();
+        assert_eq!(tail.text(), None);
+        assert_eq!(tail.explain("boom".into()), "boom");
+        let mut input = vec![b'a'; STDERR_TAIL_BYTES * 3];
+        input.extend_from_slice(b"rtbit: error: cannot bind\n");
+        tail.fill(input.as_slice());
+        let text = tail.text().unwrap();
+        assert!(text.len() <= STDERR_TAIL_BYTES);
+        assert!(text.ends_with("rtbit: error: cannot bind"));
+        assert!(
+            tail.explain("exited".into())
+                .starts_with("exited; stderr: aaa")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawned_stderr_is_drained_into_the_tail() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "echo oops >&2; exit 1"])
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let tail = StderrTail::drain(child.stderr.take());
+        child.wait().unwrap();
+        tail.settle(std::time::Duration::from_secs(5));
+        assert_eq!(tail.text().as_deref(), Some("oops"));
     }
 }
