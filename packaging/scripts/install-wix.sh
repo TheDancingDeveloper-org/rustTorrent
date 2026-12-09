@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Install the pinned WiX toolset and the extensions build-msi.sh uses into a
 # per-run directory (WI-5424). Runs on the self-hosted Windows runner (Git
-# Bash); nothing goes into the runner's global WiX or NuGet caches.
+# Bash); nothing goes into the runner's global WiX or NuGet caches:
+# NUGET_PACKAGES, DOTNET_CLI_HOME and NUGET_HTTP_CACHE_PATH all point under
+# <dest-dir> for every dotnet call here.
 #
 #   install-wix.sh <dest-dir>
 #
@@ -31,13 +33,24 @@ packages=(
 
 command -v dotnet >/dev/null || { echo "::error::the .NET SDK (dotnet) is not on this runner's PATH" >&2; exit 1; }
 
-rm -rf "$dest"
-mkdir -p "$dest/feed" "$dest/tool" "$dest/ext"
-dest="$(cd "$dest" && pwd)"
-
 winpath() {
   if command -v cygpath >/dev/null; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
 }
+
+rm -rf "$dest"
+mkdir -p "$dest/feed" "$dest/tool" "$dest/ext"
+dest="$(cd "$dest" && pwd)"
+mkdir -p "$dest/packages" "$dest/dotnet-home" "$dest/http-cache"
+
+# Keep dotnet and NuGet off the runner's global state: the global packages
+# folder (~/.nuget/packages) could otherwise already hold a wix/$WIX_VERSION
+# from an earlier run, and `dotnet tool install` would use that copy instead
+# of the hashed .nupkg in the local feed. With these under <dest-dir>, the
+# packages folder starts empty, so the verified file is the one installed.
+NUGET_PACKAGES="$(winpath "$dest/packages")"
+DOTNET_CLI_HOME="$(winpath "$dest/dotnet-home")"
+NUGET_HTTP_CACHE_PATH="$(winpath "$dest/http-cache")"
+export NUGET_PACKAGES DOTNET_CLI_HOME NUGET_HTTP_CACHE_PATH
 
 for entry in "${packages[@]}"; do
   id="${entry%% *}"
