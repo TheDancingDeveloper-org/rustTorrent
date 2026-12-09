@@ -720,10 +720,10 @@ mod tests {
         let base = Instant::now();
         let total = UNSUPPORTED_MAX * 2 + 123;
         let addr_of = |i: usize| {
-            SocketAddr::from((
-                Ipv4Addr::new(10, (i >> 16) as u8, (i >> 8) as u8, i as u8),
-                6881,
-            ))
+            let [_, b, c, d] = u32::try_from(i)
+                .expect("test index fits in u32")
+                .to_be_bytes();
+            SocketAddr::from((Ipv4Addr::new(10, b, c, d), 6881))
         };
         for i in 0..total {
             // All unexpired: each insert is a millisecond after the last.
