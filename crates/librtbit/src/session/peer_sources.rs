@@ -46,7 +46,10 @@ impl Session {
     }
 
     // Get a peer stream from both DHT and trackers.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is an independent input from the caller; grouping them into a struct is a separate refactor"
+    )]
     pub(crate) fn make_peer_rx(
         self: &Arc<Self>,
         info_hash: Id20,

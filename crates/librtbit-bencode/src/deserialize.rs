@@ -629,12 +629,12 @@ mod tests {
     fn test_deserialize_error_context() {
         #[derive(Deserialize, Debug)]
         struct Child {
-            #[allow(unused)]
+            #[expect(unused, reason = "field exists only to test nested deserialization")]
             key: u64,
         }
         #[derive(Deserialize, Debug)]
         struct Parent {
-            #[allow(unused)]
+            #[expect(unused, reason = "field exists only to test nested deserialization")]
             child: Child,
         }
 

@@ -290,12 +290,14 @@ impl PieceTracker {
     }
 
     /// Check if a piece is currently in-flight.
+    // `allow`, not `expect`: only unit tests call this, so `dead_code` fires in non-test builds only.
     #[allow(dead_code)]
     pub fn is_inflight(&self, piece: ValidPieceIndex) -> bool {
         self.inflight.contains_key(&piece)
     }
 
     /// Get the number of pieces currently in-flight.
+    // `allow`, not `expect`: only unit tests call this, so `dead_code` fires in non-test builds only.
     #[allow(dead_code)]
     pub fn inflight_count(&self) -> usize {
         self.inflight.len()

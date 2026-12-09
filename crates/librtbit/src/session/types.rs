@@ -218,7 +218,10 @@ pub struct ListOnlyResponse {
     pub torrent_bytes: Bytes,
 }
 
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "variants are short-lived return values handed to the caller, so the size difference does not matter"
+)]
 pub enum AddTorrentResponse {
     AlreadyManaged(TorrentId, ManagedTorrentHandle),
     ListOnly(ListOnlyResponse),

@@ -27,7 +27,10 @@ pub(crate) struct PeerCountersAtomic {
 
 impl PeerCountersAtomic {
     pub(crate) fn on_piece_completed(&self, piece_len: u64, elapsed: Duration) {
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "milliseconds of one piece download fit in u64 many times over"
+        )]
         let elapsed = elapsed.as_millis() as u64;
         self.total_piece_download_ms
             .fetch_add(elapsed, Ordering::Release);

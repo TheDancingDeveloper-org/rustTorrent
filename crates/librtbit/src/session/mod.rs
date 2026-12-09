@@ -20,7 +20,10 @@ pub use types::{
 };
 // Public API: used by the CLI binary
 pub(crate) use types::CheckedIncomingConnection;
-#[allow(unused_imports)]
+#[expect(
+    unused_imports,
+    reason = "re-exported for external users of the crate; nothing inside the crate uses it"
+)]
 pub use types::read_local_file_including_stdin;
 
 #[cfg(test)]
@@ -602,7 +605,6 @@ impl Session {
                         .context("error creating proxy for HTTP")?;
                     reqwest::Client::builder().proxy(proxy)
                 } else {
-                    #[allow(unused_mut)]
                     let mut b = reqwest::Client::builder();
                     #[cfg(not(windows))]
                     if let Some(bd) = opts.bind_device_name.as_ref() {

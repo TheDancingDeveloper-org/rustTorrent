@@ -35,6 +35,7 @@ use http::request::Parts;
 use super::HttpApi;
 type ApiState = Arc<HttpApi>;
 
+// `allow`, not `expect`: `parts` is only read under the `webui` feature.
 #[allow(unused_variables)]
 async fn h_api_root(parts: Parts) -> impl IntoResponse {
     // If browser, and webui enabled, redirect to web
@@ -60,6 +61,7 @@ async fn h_api_root(parts: Parts) -> impl IntoResponse {
 /// The JSON body of `GET /`. The `GET /web/` entry is listed only when the
 /// web UI is compiled in, because without it the router has no such route.
 fn api_listing() -> serde_json::Value {
+    // `allow`, not `expect`: `mut` is only needed when the `webui` feature adds the `GET /web/` entry.
     #[allow(unused_mut)]
     let mut json = serde_json::json!({
         "apis": {

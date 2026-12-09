@@ -166,7 +166,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         self.counters
             .outgoing_connections
             .fetch_add(1, Ordering::Relaxed);
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "elapsed connect time in ms fits in u64"
+        )]
         self.counters
             .total_time_connecting_ms
             .fetch_add(connection_time.as_millis() as u64, Ordering::Relaxed);
@@ -1296,7 +1299,10 @@ impl PeerHandler {
                         .have_bytes
                         .fetch_add(piece_len, Ordering::Relaxed);
                     state.stats.have_pieces.fetch_add(1, Ordering::Relaxed);
-                    #[allow(clippy::cast_possible_truncation)]
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "elapsed download time in ms fits in u64"
+                    )]
                     state.stats.total_piece_download_ms.fetch_add(
                         full_piece_download_time.as_millis() as u64,
                         Ordering::Relaxed,

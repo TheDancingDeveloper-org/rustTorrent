@@ -13,7 +13,10 @@ use crate::{
 use librtbit_core::hash_id::Id20;
 
 #[derive(Debug)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "`Found` carries the whole torrent metadata; the result is returned once per lookup, so boxing it buys nothing"
+)]
 pub enum ReadMetainfoResult<Rx> {
     Found {
         info: TorrentMetaV1Info<ByteBufOwned>,
@@ -22,7 +25,7 @@ pub enum ReadMetainfoResult<Rx> {
         seen: HashSet<SocketAddr>,
     },
     ChannelClosed {
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "no caller reads `seen` from this variant yet")]
         seen: HashSet<SocketAddr>,
     },
 }
@@ -119,7 +122,6 @@ mod tests {
     static LOG_INIT: Once = Once::new();
 
     fn init_logging() {
-        #[allow(unused_must_use)]
         LOG_INIT.call_once(|| {
             // pretty_env_logger::try_init();
         })

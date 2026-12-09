@@ -74,7 +74,6 @@ impl std::fmt::Debug for ProxyConfig {
 impl ProxyConfig {
     /// `socks5://` or `http://` / `https://`, optional userinfo. The password is kept
     /// and is not included in [`Self::redacted`].
-    #[allow(dead_code)]
     pub fn parse(url: &str) -> anyhow::Result<Self> {
         let parsed = ::url::Url::parse(url).context("invalid proxy URL")?;
         let host = parsed.host_str().context("missing proxy host")?.to_owned();
@@ -336,7 +335,6 @@ impl std::fmt::Debug for StreamConnector {
 
 impl StreamConnector {
     pub async fn new(config: StreamConnectorArgs) -> anyhow::Result<Self> {
-        #[allow(clippy::single_match)]
         match (
             config.proxy_config.is_some(),
             config.enable_tcp,

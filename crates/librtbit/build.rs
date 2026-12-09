@@ -4,6 +4,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+// `allow`, not `expect`: only called from the `webui` feature block in `main`, so `dead_code` fires when that feature is off.
 #[allow(dead_code)]
 fn run_cmd(cwd: &Path, cmd: &str) -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
@@ -41,6 +42,7 @@ fn run_cmd(cwd: &Path, cmd: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+// `allow`, not `expect`: only called from the `webui` feature block in `main`, so `dead_code` fires when that feature is off.
 #[allow(dead_code)]
 fn run_cmd_with_retry(cwd: &Path, cmd: &str, attempts: usize) -> anyhow::Result<()> {
     let mut last_error = None;

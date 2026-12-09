@@ -175,7 +175,7 @@ impl TorrentStateInitializing {
                         return Ok(true);
                     }
 
-                    #[allow(clippy::cast_possible_truncation)]
+                    #[expect(clippy::cast_possible_truncation, reason = "progress is a display-only ratio, so f64 precision loss is irrelevant")]
                     let progress = (self.metadata.lengths().total_length() as f64
                         / to_validate_count as f64
                         * (id + 1) as f64) as u64;

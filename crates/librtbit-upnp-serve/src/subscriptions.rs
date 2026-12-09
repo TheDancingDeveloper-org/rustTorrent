@@ -13,7 +13,10 @@ use tokio::sync::{Notify, broadcast::error::RecvError};
 use tracing::{Instrument, debug, debug_span, trace, warn};
 
 pub struct Subscription {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "stored with the subscription but never read back yet"
+    )]
     pub url: url::Url,
     pub seq: u64,
     pub timeout: Duration,
@@ -105,7 +108,10 @@ impl SubscribeRequest {
 }
 
 impl SubscribeRequest {
-    #[allow(clippy::result_large_err)]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error type is the HTTP response sent back to the client; boxing it would only add an allocation on the error path"
+    )]
     pub fn parse(
         request: axum::extract::Request,
     ) -> Result<SubscribeRequest, axum::response::Response> {

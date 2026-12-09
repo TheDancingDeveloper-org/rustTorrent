@@ -990,7 +990,10 @@ fn advanced_field_set_matches_the_shared_fixture() {
 
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "fields exist only so `deny_unknown_fields` checks the wire shape; they are never read"
+    )]
     struct StrictCopy {
         connect_timeout_secs: Option<u64>,
         read_write_timeout_secs: Option<u64>,

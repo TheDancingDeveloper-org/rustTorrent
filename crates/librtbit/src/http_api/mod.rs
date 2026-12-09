@@ -193,6 +193,7 @@ impl HttpApi {
     /// If read_only is passed, no state-modifying methods will be exposed.
     #[inline(never)]
     pub fn make_http_api_and_run(
+        // `allow`, not `expect`: `mut` is only needed under the `prometheus` feature (`take()` below).
         #[allow(unused_mut)] mut self,
         listener: TcpListener,
         upnp_router: Option<Router>,

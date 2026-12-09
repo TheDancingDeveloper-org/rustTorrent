@@ -14,7 +14,10 @@ use crate::constants::{UPNP_DEVICE_MEDIASERVER, UPNP_DEVICE_ROOT};
 const SSDP_PORT: u16 = 1900;
 const SSDP_MCAST_IPV4: SocketAddrV4 =
     SocketAddrV4::new(Ipv4Addr::new(239, 255, 255, 250), SSDP_PORT);
-#[allow(unused)]
+#[expect(
+    unused,
+    reason = "IPv6 SSDP is not joined yet; constant kept for when it is"
+)]
 const SSDP_MCAST_IPV6_LINK_LOCAL: SocketAddrV6 = SocketAddrV6::new(
     Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xc),
     SSDP_PORT,
@@ -34,15 +37,24 @@ const NTS_BYEBYE: &str = "ssdp:byebye";
 #[derive(Debug)]
 pub enum SsdpMessage<'a, 'h> {
     MSearch(SsdpMSearchRequest<'a>),
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "parsed from the wire but the server only answers M-SEARCH"
+    )]
     OtherRequest(httparse::Request<'h, 'a>),
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "parsed from the wire but the server only answers M-SEARCH"
+    )]
     Response(httparse::Response<'h, 'a>),
 }
 
 #[derive(Debug)]
 pub struct SsdpMSearchRequest<'a> {
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "parsed from the wire but never read when answering"
+    )]
     pub host: &'a BStr,
     pub man: &'a BStr,
     pub st: &'a BStr,
