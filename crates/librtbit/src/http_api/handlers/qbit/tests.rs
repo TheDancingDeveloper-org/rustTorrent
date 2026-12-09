@@ -751,6 +751,14 @@ async fn web_seed_routes_round_trip_and_reject_invalid_urls() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(list().await[0]["url"], "https://seed.example/a");
+    // The native route the Web UI uses reports the same seeds.
+    let native = state
+        .api_state
+        .api
+        .api_web_seeds(crate::api::TorrentIdOrHash::Hash(handle.info_hash()))
+        .unwrap();
+    assert_eq!(native.len(), 1);
+    assert_eq!(native[0].url, "https://seed.example/a");
 
     let response = router
         .clone()

@@ -78,6 +78,7 @@ fn api_listing() -> serde_json::Value {
             "GET /torrents/{id_or_infohash}/playlist": "Generate M3U8 playlist for this torrent",
             "GET /torrents/{id_or_infohash}/stats/v1": "Torrent stats",
             "GET /torrents/{id_or_infohash}/trackers": "Per-tracker announce status",
+            "GET /torrents/{id_or_infohash}/web_seeds": "Web seed URLs",
             "GET /torrents/{id_or_infohash}/peer_stats": "Per peer stats",
             "GET /torrents/{id_or_infohash}/peer_stats/prometheus": "Per peer stats in prometheus format",
             "GET /torrents/{id_or_infohash}/stream/{file_idx}": "Stream a file. Accepts Range header to seek.",
@@ -129,6 +130,10 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/torrents/{id}/stats", get(torrents::h_torrent_stats_v0))
         .route("/torrents/{id}/stats/v1", get(torrents::h_torrent_stats_v1))
         .route("/torrents/{id}/trackers", get(torrents::h_torrent_trackers))
+        .route(
+            "/torrents/{id}/web_seeds",
+            get(torrents::h_torrent_web_seeds),
+        )
         .route("/torrents/{id}/peer_stats", get(torrents::h_peer_stats))
         .route(
             "/torrents/{id}/peer_stats/prometheus",

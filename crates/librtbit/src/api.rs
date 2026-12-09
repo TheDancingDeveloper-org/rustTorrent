@@ -921,6 +921,19 @@ impl Api {
         Ok(Default::default())
     }
 
+    /// The torrent's web seed URLs, for the native Web UI.
+    pub fn api_web_seeds(&self, idx: TorrentIdOrHash) -> Result<Vec<WebSeedEntry>> {
+        let handle = self.mgr_handle(idx)?;
+        let seeds = handle
+            .shared()
+            .web_seed_urls
+            .read()
+            .iter()
+            .map(|url| WebSeedEntry { url: url.clone() })
+            .collect();
+        Ok(seeds)
+    }
+
     pub fn api_list_tags(&self) -> Vec<String> {
         self.session.tags().list()
     }
@@ -1063,6 +1076,12 @@ impl Api {
             .context("error persisting tags")?;
         Ok(())
     }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "swagger", derive(utoipa::ToSchema))]
+pub struct WebSeedEntry {
+    pub url: String,
 }
 
 /// Longest tag name (in characters) the native API accepts.

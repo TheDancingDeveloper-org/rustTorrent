@@ -407,3 +407,44 @@ async fn native_tag_writes_reject_commas_oversized_names_and_too_many_ids() {
         assert_eq!(status, 200, "{path} 1000 ids: {text:?}");
     }
 }
+
+#[tokio::test]
+async fn native_web_seeds_route_accepts_bearer_keys_and_refuses_no_credentials() {
+    let config = tempfile::TempDir::with_prefix("auth_mw_web_seeds").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    let keys = ApiKeyStore::load(config.path().to_owned()).unwrap();
+    let (_, admin_key) = keys.create("webui", Role::Admin).unwrap();
+    let (_, ro_key) = keys.create("dashboard", Role::ReadOnly).unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            api_keys: Some(Arc::new(keys)),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+
+    // Bearer keys pass auth; the torrent doesn't exist, so the handler
+    // answers 404 (not 401/403).
+    for key in [admin_key, ro_key] {
+        let bearer = format!("Bearer {key}");
+        let (status, body) = send(server.addr, "GET", "/torrents/0/web_seeds", Some(&bearer)).await;
+        assert_eq!(status, 404, "body: {body:?}");
+    }
+    assert_eq!(
+        send(server.addr, "GET", "/torrents/0/web_seeds", None)
+            .await
+            .0,
+        401
+    );
+    let (status, _) = send(
+        server.addr,
+        "GET",
+        "/torrents/0/web_seeds",
+        Some("Bearer not-a-key"),
+    )
+    .await;
+    assert_eq!(status, 401);
+}
