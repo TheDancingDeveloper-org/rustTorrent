@@ -7,7 +7,6 @@ all-features = true
 [advisories]
 ignore = [
     # Accepted 2026-11-02: transitive dependency; upstream migration required.
-    { id = "RUSTSEC-2025-0141", reason = "Accepted 2026-11-02: transitive bincode dependency; replace through its upstream consumers." },
     { id = "RUSTSEC-2025-0060", reason = "Accepted 2026-11-02: transitive crypto-hash dependency; replace through its upstream consumer." },
     { id = "RUSTSEC-2024-0436", reason = "Accepted 2026-11-02: transitive paste dependency; replace through its upstream consumers." },
     { id = "RUSTSEC-2024-0370", reason = "Accepted 2026-11-02: transitive proc-macro-error dependency; replace through its upstream consumer." },
@@ -18,12 +17,7 @@ ignore = [
     { id = "RUSTSEC-2026-0372", reason = "Accepted 2026-11-02: zvariant_derive is transitive through desktop integration crates." },
     # Accepted 2026-11-02: vulnerable APIs are not called by rustTorrent; update
     # the pinned gpui/desktop dependency trees before removing these entries.
-    { id = "RUSTSEC-2026-0385", reason = "Accepted 2026-11-02: ctutils is transitive through gpui and rustTorrent does not use its mask APIs directly." },
     { id = "RUSTSEC-2026-0293", reason = "Accepted 2026-11-02: ringbuf is transitive through gpui and rustTorrent does not call the affected APIs directly." },
-    { id = "RUSTSEC-2026-0367", reason = "Accepted 2026-11-02: zip is transitive and rustTorrent does not use ZipArchive extraction." },
-    { id = "RUSTSEC-2026-0368", reason = "Accepted 2026-11-02: zip is transitive and rustTorrent does not use ZipArchive extraction." },
-    { id = "RUSTSEC-2026-0369", reason = "Accepted 2026-11-02: zip is transitive and rustTorrent does not use ZipArchive extraction." },
-    { id = "RUSTSEC-2026-0429", reason = "Accepted 2026-11-02: zip is transitive and rustTorrent does not use ZipArchive extraction." },
     # Accepted 2026-12-08 (WI-5282): no semver-compatible fix; follow-ups filed by oversight.
     { id = "RUSTSEC-2026-0543", reason = "Accepted 2026-12-08: chrono is flagged unmaintained with no safe upgrade; used directly by swarmforge/swarmforge-dht and via the pinned gpui tree. Plan a migration (e.g. jiff) separately." },
     { id = "RUSTSEC-2026-0542", reason = "Accepted 2026-12-08: humantime is flagged unmaintained with no safe upgrade; used only by the rtbit CLI crate. Replace separately." },
