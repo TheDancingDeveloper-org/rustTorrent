@@ -114,7 +114,7 @@ dashmap = "6"
 base64 = "0.23"
 serde_with = "3"
 tokio-util = { version = "0.7", features = ["io", "rt"] }
-metrics-exporter-prometheus = { version = "0.18", default-features = false, optional = true }
+metrics-exporter-prometheus = { version = "0.19", default-features = false, optional = true }
 bytes = "1"
 rlimit = "0.12"
 async-stream = "0.3"
@@ -140,7 +140,7 @@ utoipa-axum = { version = "0.3", optional = true }
 utoipa-swagger-ui = { version = "10", features = ["axum"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32", "Win32_System", "Win32_System_IO", "Win32_System_Ioctl"] }
+windows = { version = "0.101", features = ["Win32", "Win32_System", "Win32_System_IO", "Win32_System_Ioctl"] }
 
 [build-dependencies]
 anyhow = "1"

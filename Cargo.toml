@@ -93,7 +93,7 @@ http = "1"
 humantime = "2"
 libc = "0.2"
 librqbit-dualstack-sockets = "0.7"
-metrics-exporter-prometheus = { version = "0.18", default-features = false }
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 network-interface = "2"
 openssl = "0.10"
 parking_lot = "0.13"
