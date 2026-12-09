@@ -1,0 +1,140 @@
+//! The two plain-HTTP calls the supervisor makes to its loopback daemon: `GET /healthz` and the
+//! graceful `POST /api/v2/app/shutdown`. Blocking and dependency-free; the supervisor runs on its
+//! own thread.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
+use super::credentials::AdminPassword;
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+struct Response {
+    status: u16,
+    headers: Vec<(String, String)>,
+}
+
+fn request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) -> std::io::Result<Response> {
+    let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT)?;
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    for (name, value) in extra_headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(body)?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    parse_response(&raw).ok_or_else(|| std::io::Error::other("malformed HTTP response"))
+}
+
+fn parse_response(raw: &[u8]) -> Option<Response> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let status = lines.next()?.split(' ').nth(1)?.parse().ok()?;
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    Some(Response { status, headers })
+}
+
+/// `GET /healthz` answered 200.
+pub fn healthz(addr: SocketAddr) -> bool {
+    request(addr, "GET", "/healthz", &[], b"").is_ok_and(|r| r.status == 200)
+}
+
+/// Sign in to the WebUI API v2 compat layer and ask the daemon to shut down. The daemon stops
+/// the session (persisting it) and then exits. Errors never contain the password.
+pub fn shutdown(addr: SocketAddr, username: &str, password: &AdminPassword) -> Result<(), String> {
+    let form = format!(
+        "username={}&password={}",
+        form_encode(username),
+        form_encode(password.expose())
+    );
+    let login = request(
+        addr,
+        "POST",
+        "/api/v2/auth/login",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        form.as_bytes(),
+    )
+    .map_err(|err| format!("login for shutdown failed: {err}"))?;
+    if login.status != 200 {
+        return Err(format!(
+            "login for shutdown refused (HTTP {})",
+            login.status
+        ));
+    }
+    let sid = login
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "set-cookie")
+        .find_map(|(_, value)| {
+            value
+                .split(';')
+                .next()
+                .and_then(|pair| pair.trim().strip_prefix("SID="))
+                .map(str::to_owned)
+        })
+        .ok_or("login for shutdown returned no session")?;
+    let cookie = format!("SID={sid}");
+    let reply = request(
+        addr,
+        "POST",
+        "/api/v2/app/shutdown",
+        &[("Cookie", &cookie)],
+        b"",
+    )
+    .map_err(|err| format!("shutdown request failed: {err}"))?;
+    if reply.status == 200 {
+        Ok(())
+    } else {
+        Err(format!("shutdown refused (HTTP {})", reply.status))
+    }
+}
+
+/// `application/x-www-form-urlencoded` for one value.
+fn form_encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{form_encode, parse_response};
+
+    #[test]
+    fn form_encoding_escapes_reserved_bytes() {
+        assert_eq!(form_encode("a b&c=d+é"), "a%20b%26c%3Dd%2B%C3%A9");
+        assert_eq!(form_encode("abc-._~09"), "abc-._~09");
+    }
+
+    #[test]
+    fn parses_status_and_lowercased_headers() {
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nSet-Cookie: SID=x; Path=/\r\n\r\nOk.").unwrap();
+        assert_eq!(r.status, 200);
+        assert_eq!(r.headers[0], ("set-cookie".into(), "SID=x; Path=/".into()));
+        assert!(parse_response(b"garbage").is_none());
+    }
+}
