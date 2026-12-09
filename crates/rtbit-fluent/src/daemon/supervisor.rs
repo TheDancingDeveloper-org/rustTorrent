@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use rtbit_ui_core::TokenStore;
 
-use super::credentials::{ADMIN_USERNAME, AdminPassword, ProvisionOutcome, ensure_provisioned};
+use super::credentials::{
+    ADMIN_USERNAME, AdminPassword, KEYCHAIN_KEY, ProvisionOutcome, ensure_provisioned,
+};
 use super::http;
 use super::launch::{Launcher, SpawnedDaemon};
 use super::locate::locate_rtbit;
@@ -28,6 +30,9 @@ pub struct SupervisorConfig {
     pub launcher: Launcher,
     /// The admin account to provision and sign in as.
     pub username: String,
+    /// The OS keychain entry that holds the admin password. [`KEYCHAIN_KEY`] for the app; the
+    /// self-test uses its own so it never touches a real install's entry.
+    pub keychain_key: String,
     /// `/healthz` poll interval.
     pub health_interval: Duration,
     /// How long a daemon may take to answer `/healthz` after it starts.
@@ -41,6 +46,7 @@ impl SupervisorConfig {
         Self {
             launcher,
             username: ADMIN_USERNAME.to_owned(),
+            keychain_key: KEYCHAIN_KEY.to_owned(),
             health_interval: Duration::from_secs(2),
             start_timeout: Duration::from_secs(30),
             unhealthy_limit: 5,
@@ -364,7 +370,12 @@ struct Worker {
 impl Worker {
     fn run(self, store: &impl TokenStore) {
         let launcher = &self.config.launcher;
-        match ensure_provisioned(store, launcher, &self.config.username) {
+        match ensure_provisioned(
+            store,
+            launcher,
+            &self.config.username,
+            &self.config.keychain_key,
+        ) {
             Ok(provisioned) => {
                 if provisioned.password.is_none()
                     && provisioned.outcome == ProvisionOutcome::AlreadyProvisioned
@@ -485,7 +496,12 @@ impl Worker {
                     // Another daemon took the run dir between our probe and its start.
                     return self.await_attach().map(Live::Attached);
                 }
-                Ok(Some(status)) => return Err(format!("rtbit exited during start ({status})")),
+                Ok(Some(status)) => {
+                    spawned.stderr.settle(Duration::from_millis(500));
+                    return Err(spawned
+                        .stderr
+                        .explain(format!("rtbit exited during start ({status})")));
+                }
                 Ok(None) | Err(_) => {}
             }
             if let Some(state) = read_state(&run_dir)
@@ -498,7 +514,9 @@ impl Worker {
         }
         let _ = spawned.child.kill();
         let _ = spawned.child.wait();
-        Err("rtbit did not answer /healthz in time".into())
+        Err(spawned
+            .stderr
+            .explain("rtbit did not answer /healthz in time".into()))
     }
 
     /// Wait for the daemon holding the run-dir lock to publish a healthy `daemon.json`.
