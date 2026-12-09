@@ -55,7 +55,23 @@ export const createSession = (deps: {
       expireSession();
       return "rejected";
     }
-    const tokens: TokenPayload = await response.json();
+    // A proxy can answer 200 with an HTML page; that is no verdict on the
+    // refresh token, so treat an unparseable or malformed body as unreachable.
+    let tokens: TokenPayload;
+    try {
+      const body = await response.json();
+      if (
+        !body ||
+        typeof body.access_token !== "string" ||
+        typeof body.refresh_token !== "string" ||
+        typeof body.expires_in !== "number"
+      ) {
+        return "unreachable";
+      }
+      tokens = body;
+    } catch {
+      return "unreachable";
+    }
     setTokens(tokens.access_token, tokens.refresh_token, tokens.expires_in);
     return "refreshed";
   };
@@ -90,10 +106,9 @@ export const createSession = (deps: {
   ): Promise<Response> => {
     const send = () => {
       const token = store.getState().getAccessToken();
-      const headers = {
-        ...(init.headers as Record<string, string> | undefined),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      };
+      // `new Headers` accepts plain objects, Headers instances and tuple arrays
+      const headers = new Headers(init.headers);
+      if (token) headers.set("Authorization", `Bearer ${token}`);
       return fetchFn(url, { ...init, headers });
     };
 

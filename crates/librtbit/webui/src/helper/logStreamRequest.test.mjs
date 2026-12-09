@@ -31,7 +31,7 @@ const holdSession = (accessToken) => {
 const makeEngine = ({ refreshOk = true } = {}) => {
   const calls = [];
   const fetchFn = async (url, init = {}) => {
-    const auth = init.headers?.Authorization ?? null;
+    const auth = new Headers(init.headers).get("Authorization");
     calls.push({ url, auth, signal: init.signal });
     if (url.endsWith("/auth/refresh")) {
       return refreshOk

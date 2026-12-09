@@ -21,8 +21,9 @@ const json = (status, body) =>
 const makeEngine = ({ refreshOk = true } = {}) => {
   const calls = [];
   const fetchFn = async (url, init = {}) => {
-    const auth = init.headers?.Authorization ?? null;
-    calls.push({ url, auth });
+    const headers = new Headers(init.headers);
+    const auth = headers.get("Authorization");
+    calls.push({ url, auth, headers });
     if (url.endsWith("/auth/refresh")) {
       return refreshOk
         ? json(200, {
@@ -210,4 +211,38 @@ test("logout clears the local session even when the request fails", async () => 
   };
   await assert.rejects(sessionFor(fetchFn).logout());
   assert.equal(useAuthStore.getState().refreshToken, null);
+});
+
+test("authedFetch keeps caller headers given as a Headers instance or tuple array", async () => {
+  useAuthStore.setState({
+    accessToken: "fresh-access",
+    refreshToken: "good-refresh",
+    tokenExpiry: Date.now() + 3_600_000,
+    sessionExpired: false,
+  });
+  const { calls, fetchFn } = makeEngine();
+  const session = sessionFor(fetchFn);
+
+  await session.authedFetch("/a", { headers: new Headers({ "X-Test": "one" }) });
+  await session.authedFetch("/b", { headers: [["X-Test", "two"]] });
+
+  assert.equal(calls[0].headers.get("X-Test"), "one");
+  assert.equal(calls[0].auth, "Bearer fresh-access");
+  assert.equal(calls[1].headers.get("X-Test"), "two");
+  assert.equal(calls[1].auth, "Bearer fresh-access");
+});
+
+test("a 200 refresh with a non-JSON body is unreachable, not a thrown error", async () => {
+  holdExpiredSession();
+  const fetchFn = async () => new Response("<html>proxy</html>", { status: 200 });
+  assert.equal(await sessionFor(fetchFn).refresh(), "unreachable");
+  // The session is kept: no verdict was given on the refresh token
+  assert.equal(useAuthStore.getState().refreshToken, "good-refresh");
+});
+
+test("a 200 refresh missing token fields is unreachable and stores nothing", async () => {
+  holdExpiredSession();
+  const fetchFn = async () => json(200, { access_token: "x" });
+  assert.equal(await sessionFor(fetchFn).refresh(), "unreachable");
+  assert.equal(useAuthStore.getState().accessToken, "stale-access");
 });
