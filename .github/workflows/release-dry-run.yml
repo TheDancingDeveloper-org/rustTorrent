@@ -455,10 +455,6 @@ jobs:
     needs: dry-run
     runs-on: [self-hosted, windows, x64]
     timeout-minutes: 30
-    env:
-      # WiX toolset, pinned. v5 is the last MS-RL release line; the runner
-      # needs the .NET SDK (the `dotnet` tool) and access to nuget.org.
-      WIX_VERSION: 5.0.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Add Git Bash to PATH
@@ -473,11 +469,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          command -v dotnet >/dev/null || { echo "::error::the .NET SDK (dotnet) is not on this runner's PATH"; exit 1; }
-          dotnet tool install wix --version "$WIX_VERSION" --tool-path "$RUNNER_TEMP/wix"
-          "$RUNNER_TEMP/wix/wix.exe" extension add -g "WixToolset.UI.wixext/$WIX_VERSION"
-          "$RUNNER_TEMP/wix/wix.exe" extension add -g "WixToolset.Firewall.wixext/$WIX_VERSION"
-          echo "$RUNNER_TEMP/wix" >> "$GITHUB_PATH"
+          # WiX v5 (the last MS-RL line), pinned by version and SHA-512 in
+          # install-wix.sh, signature-checked, and installed under RUNNER_TEMP
+          # so nothing lands in the persistent runner's global caches. Needs
+          # the .NET SDK (`dotnet`) and access to nuget.org.
+          bash packaging/scripts/install-wix.sh "$RUNNER_TEMP/wix"
       - name: Build the MSI
         shell: bash
         run: |
@@ -499,8 +495,9 @@ jobs:
             test -n "$found" || { echo "::error::$exe is not inside the MSI"; exit 1; }
             test "$(sha256sum < "$found")" = "$(sha256sum < "desktop-bundle/$exe")" || { echo "::error::$exe in the MSI differs from the signed bundle"; exit 1; }
           done
-          # ICE validation; findings are reported, not fatal, until the first
-          # real run shows which ones are noise.
+          # ICE validation; findings are reported, not fatal, until a dry run
+          # shows which ones are noise (WI-5424). Then make this fatal and
+          # suppress the noise with -sice.
           wix msi validate "$msi" || echo "::warning::wix msi validate reported findings"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
