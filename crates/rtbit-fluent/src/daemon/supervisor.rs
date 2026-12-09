@@ -230,6 +230,7 @@ impl Shared {
         let mut inner = self.lock();
         inner.status = status;
         inner.live = None;
+        inner.identity_failed = false;
         drop(inner);
         self.changed.notify_all();
     }
@@ -669,7 +670,8 @@ impl Worker {
             if let Some(request) = self.shared.wait_request(self.config.health_interval) {
                 return Ended::Request(request, live);
             }
-            if self.shared.lock().identity_failed {
+            // Consume the flag: left set, it would wake every later `wait_request` at once.
+            if std::mem::take(&mut self.shared.lock().identity_failed) {
                 return Ended::Crashed("the daemon failed its identity check".into());
             }
             match &mut live {
@@ -1039,6 +1041,53 @@ mod tests {
             _ => panic!("expected the run to end"),
         }
         assert_eq!(logins.load(Ordering::SeqCst), 0);
+    }
+
+    /// WI-5443 review: the monitor consumes a failed identity check when it ends the run, so
+    /// later waits (the restart backoff, the wait after giving up) block normally instead of
+    /// returning at once and spinning.
+    #[test]
+    fn a_failed_identity_check_is_consumed_when_the_run_ends() {
+        let home = tempfile::tempdir().unwrap();
+        let mut worker = worker(home.path());
+        worker.config.unhealthy_limit = u32::MAX;
+        let (addr, _) = healthy_server_with(Some(ID));
+        let other = super::DaemonState {
+            pid: std::process::id(),
+            http_addr: addr,
+            version: "0.2.0".into(),
+            started_at: "x".into(),
+            instance_id: "ffffffffffffffffffffffffffffffff".into(),
+        };
+        worker
+            .shared
+            .set_running(&super::Live::Attached(other.clone()));
+        assert!(!worker.shared.check_identity());
+        match worker.monitor(super::Live::Attached(other)) {
+            super::Ended::Crashed(reason) => assert!(reason.contains("identity"), "{reason}"),
+            _ => panic!("expected the run to end"),
+        }
+        assert!(
+            !worker.shared.lock().identity_failed,
+            "the failed check must not wake every later wait"
+        );
+        worker.shared.set_status(super::DaemonStatus::Restarting {
+            crashes: 1,
+            retry_in: Duration::from_secs(1),
+            reason: "x".into(),
+        });
+        // A wait with nothing requested ends without a request; one sent while waiting is
+        // what wakes it.
+        let shared = worker.shared.clone();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            shared.request(super::Request::Stop);
+        });
+        assert_eq!(
+            worker.shared.wait_request(Duration::from_secs(30)),
+            Some(super::Request::Stop)
+        );
+        sender.join().unwrap();
     }
 
     /// WI-5424: the probe used to take `rtbit.lock` for an instant, so a daemon starting at that
