@@ -43,7 +43,8 @@ impl Launcher {
         }
     }
 
-    /// `--log-file <logs>/rtbit.log --http-api-listen-addr <bind>:<port> [extra]
+    /// `--log-file <logs>/rtbit.log --http-api-listen-addr <bind>:<port>
+    /// --dht-persistence-filename <data>/dht/dht.json [extra]
     /// server start --persistence-location <data>/session <downloads>`.
     pub fn server_args(&self, port: u16) -> Vec<OsString> {
         let listen = std::net::SocketAddr::new(self.bind_ip, port).to_string();
@@ -52,6 +53,9 @@ impl Launcher {
             self.paths.log_file().into(),
             "--http-api-listen-addr".into(),
             listen.into(),
+            // Explicit, so the daemon never depends on the platform cache-dir lookup.
+            "--dht-persistence-filename".into(),
+            self.paths.data_dir.join("dht").join("dht.json").into(),
         ];
         args.extend(self.extra_args.iter().cloned());
         args.extend([
@@ -339,6 +343,8 @@ mod tests {
             "/r/logs/rtbit.log",
             "--http-api-listen-addr",
             "127.0.0.1:3031",
+            "--dht-persistence-filename",
+            "/r/data/dht/dht.json",
             "--disable-dht",
             "server",
             "start",

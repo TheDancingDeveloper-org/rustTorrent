@@ -6,7 +6,6 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
-    thread,
     time::Duration,
 };
 
@@ -227,6 +226,14 @@ struct Opts {
         env = "RTBIT_DHT_PERSISTENCE_DISABLE"
     )]
     disable_dht_persistence: bool,
+
+    /// Where to store the DHT routing table. Defaults to the platform cache directory, or
+    /// `dht.json` in the session persistence folder when there is none.
+    #[arg(
+        long = "dht-persistence-filename",
+        env = "RTBIT_DHT_PERSISTENCE_FILENAME"
+    )]
+    dht_persistence_filename: Option<PathBuf>,
 
     /// How often to write DHT routing table to disk, e.g. 60s, 5m, 10m.
     /// Default is 60s. Higher values reduce disk I/O at the cost of potentially losing
@@ -843,7 +850,7 @@ fn main() -> anyhow::Result<()> {
     {
         use signal_hook::{consts::SIGINT, consts::SIGTERM, iterator::Signals};
         let mut signals = Signals::new([SIGINT, SIGTERM])?;
-        thread::spawn(move || {
+        std::thread::spawn(move || {
             while let Some(sig) = signals.forever().next() {
                 shutdown.on_signal(&format!("signal {sig:?}"));
             }
@@ -1087,10 +1094,10 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
             .dht_bootstrap_addrs
             .as_ref()
             .map(|s| s.split(",").map(|v| v.to_string()).collect()),
-        dht_config: opts
-            .dht_dump_interval
-            .map(|interval| dht::PersistentDhtConfig {
-                dump_interval: Some(interval),
+        dht_config: (opts.dht_dump_interval.is_some() || opts.dht_persistence_filename.is_some())
+            .then(|| dht::PersistentDhtConfig {
+                dump_interval: opts.dht_dump_interval,
+                config_filename: opts.dht_persistence_filename.clone(),
                 ..Default::default()
             }),
         // This will be overridden by "server start" below if needed.
@@ -1621,6 +1628,23 @@ fn credentials_dir_from(overridden: Option<std::ffi::OsString>) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// Where `rss.db` lives: the `server start --persistence-location` folder when one is given,
+/// else the platform data directory, else the current directory.
+fn rss_dir(opts: &Opts) -> PathBuf {
+    if let SubCommand::Server(ServerOpts {
+        subcommand: ServerSubcommand::Start(start),
+        ..
+    }) = &opts.subcommand
+        && let Some(p) = start.persistence_location.as_deref()
+        && !start.disable_persistence
+        && !p.starts_with("postgres://")
+    {
+        return PathBuf::from(p);
+    }
+    SessionPersistenceConfig::default_json_persistence_folder()
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
 /// Runs `rtbit auth ...`. The new password is read from stdin so it never appears in argv.
 fn run_auth_command(opts: &AuthOpts) -> anyhow::Result<()> {
     match &opts.subcommand {
@@ -1715,8 +1739,7 @@ async fn start_http_api(
 
     // Initialize RSS database and monitor
     {
-        let rss_dir = SessionPersistenceConfig::default_json_persistence_folder()
-            .unwrap_or_else(|_| PathBuf::from("."));
+        let rss_dir = rss_dir(opts);
         let rss_db_path = rss_dir.join("rss.db");
         match librtbit::rss::db::RssDatabase::open(&rss_db_path) {
             Ok(db) => {

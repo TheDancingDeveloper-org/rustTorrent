@@ -207,5 +207,13 @@ mod tests {
             .find(|(k, _)| k == "RTBIT_CREDENTIALS_DIR")
             .map(|(_, v)| PathBuf::from(v));
         assert_eq!(creds, Some(PathBuf::from("/t/credentials")));
+        // The DHT routing table goes under the root too, never the platform cache dir.
+        let args = config.launcher.server_args(1);
+        let dht = args
+            .iter()
+            .position(|a| a == "--dht-persistence-filename")
+            .and_then(|i| args.get(i + 1))
+            .map(PathBuf::from);
+        assert!(dht.is_some_and(|p| p.starts_with("/t")));
     }
 }

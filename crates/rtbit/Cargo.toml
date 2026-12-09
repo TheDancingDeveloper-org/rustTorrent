@@ -62,11 +62,13 @@ openssl = { workspace = true, features = ["vendored"], optional = true }
 upnp-serve.workspace = true
 metrics-exporter-prometheus = { workspace = true, optional = true }
 libc.workspace = true
-signal-hook.workspace = true
 tokio-util.workspace = true
 gethostname.workspace = true
 url.workspace = true
 librqbit-dualstack-sockets.workspace = true
+
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+signal-hook.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
