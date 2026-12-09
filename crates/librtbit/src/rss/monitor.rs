@@ -399,6 +399,7 @@ mod tests {
         assert_eq!(body, b"<rss version=\"2.0\"></rss>");
     }
 
+    #[cfg(feature = "http-api")]
     #[tokio::test]
     async fn monitor_refuses_a_feed_supplied_file_url() {
         use crate::http_api::handlers::remote_add_guard_tests::{

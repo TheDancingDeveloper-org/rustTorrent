@@ -552,6 +552,12 @@ impl RssDatabase {
     }
 }
 
+/// Parse a stored RFC 3339 text column, falling back to now for bad rows.
+///
+/// Parsing is jiff's, which is slightly stricter than chrono's was: a
+/// fraction of more than 9 digits is rejected (chrono truncated it), and a
+/// `,` is accepted as the decimal separator (chrono required `.`). Rows this
+/// code writes never hit either case.
 fn parse_datetime(s: &str) -> Timestamp {
     parse_rfc3339(s).unwrap_or_else(Timestamp::now)
 }
