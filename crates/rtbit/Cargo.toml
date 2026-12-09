@@ -50,7 +50,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "ansi", "fmt"] }
 regex.workspace = true
 futures.workspace = true
-humantime.workspace = true
+jiff = { version = "1", default-features = false, features = ["std"] }
 parking_lot.workspace = true
 serde.workspace = true
 serde_derive.workspace = true
