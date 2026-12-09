@@ -11,37 +11,14 @@
 
 use jiff::Timestamp;
 
-fn fraction(ts: Timestamp) -> String {
-    // jiff's subsec is negative before 1970 while strftime floors the seconds;
-    // chrono keeps nanos in 0..1e9 with floored seconds, so normalise to that.
-    let nanos = ts.subsec_nanosecond().rem_euclid(1_000_000_000);
-    if nanos == 0 {
-        String::new()
-    } else if nanos % 1_000_000 == 0 {
-        format!(".{:03}", nanos / 1_000_000)
-    } else if nanos % 1_000 == 0 {
-        format!(".{:06}", nanos / 1_000)
-    } else {
-        format!(".{nanos:09}")
-    }
-}
-
-fn rfc3339(ts: Timestamp, suffix: &str) -> String {
-    format!(
-        "{}{}{suffix}",
-        ts.strftime("%Y-%m-%dT%H:%M:%S"),
-        fraction(ts)
-    )
-}
-
 /// RFC 3339 with a `Z` suffix (the JSON shape).
 pub(crate) fn to_rfc3339_z(ts: Timestamp) -> String {
-    rfc3339(ts, "Z")
+    dht::format_rfc3339(ts, "Z")
 }
 
 /// RFC 3339 with a `+00:00` suffix (the shape stored in SQLite).
 pub(crate) fn to_rfc3339_offset(ts: Timestamp) -> String {
-    rfc3339(ts, "+00:00")
+    dht::format_rfc3339(ts, "+00:00")
 }
 
 /// RFC 2822 in UTC, e.g. `Wed, 9 Dec 2026 20:51:33 +0000`.

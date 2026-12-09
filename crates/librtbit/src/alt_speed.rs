@@ -35,6 +35,25 @@ pub struct AltSpeedSchedule {
     pub days: u8,
 }
 
+/// Whether `schedule` wants the alternative limits at the given local time.
+///
+/// `weekday` is 0 for Monday through 6 for Sunday; `minutes` is minutes from
+/// local midnight. The `days` bit of the current day gates the whole window,
+/// including the after-midnight part of an overnight one (start > end).
+fn schedule_wants_active(schedule: &AltSpeedSchedule, weekday: i8, minutes: u32) -> bool {
+    let day_bit = 1u8 << weekday;
+    if schedule.days & day_bit == 0 {
+        return false;
+    }
+    let (start, end) = (schedule.start_minutes, schedule.end_minutes);
+    if start <= end {
+        minutes >= start && minutes < end
+    } else {
+        // Overnight window (e.g. 22:00 -> 06:00)
+        minutes >= start || minutes < end
+    }
+}
+
 #[derive(Serialize)]
 pub struct AltSpeedStatus {
     pub enabled: bool,
@@ -137,18 +156,8 @@ impl Session {
 
     fn alt_speed_schedule_wants_active(schedule: &AltSpeedSchedule) -> bool {
         let now = jiff::ZonedDateTime::now();
-        let day_bit = 1u8 << now.weekday().to_monday_zero_offset();
-        if schedule.days & day_bit == 0 {
-            return false;
-        }
         let minutes = now.hour() as u32 * 60 + now.minute() as u32;
-        let (start, end) = (schedule.start_minutes, schedule.end_minutes);
-        if start <= end {
-            minutes >= start && minutes < end
-        } else {
-            // Overnight window (e.g. 22:00 -> 06:00)
-            minutes >= start || minutes < end
-        }
+        schedule_wants_active(schedule, now.weekday().to_monday_zero_offset(), minutes)
     }
 
     pub(crate) fn spawn_alt_speed_scheduler(self: &Arc<Self>) {
@@ -179,5 +188,60 @@ impl Session {
                 }
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sched(start: u32, end: u32, days: u8) -> AltSpeedSchedule {
+        AltSpeedSchedule {
+            enabled: true,
+            start_minutes: start,
+            end_minutes: end,
+            days,
+        }
+    }
+
+    const ALL: u8 = 0x7f;
+
+    #[test]
+    fn only_selected_weekdays_match() {
+        // Mon (0) and Sun (6) only; Sunday is the wrap from the top bit.
+        let s = sched(0, 24 * 60, 1 | 64);
+        assert!(schedule_wants_active(&s, 0, 600));
+        assert!(!schedule_wants_active(&s, 1, 600));
+        assert!(!schedule_wants_active(&s, 5, 600));
+        assert!(schedule_wants_active(&s, 6, 600));
+        assert!(!schedule_wants_active(&sched(0, 24 * 60, 0), 3, 600));
+    }
+
+    #[test]
+    fn same_day_window_is_start_inclusive_end_exclusive() {
+        let s = sched(9 * 60, 17 * 60, ALL);
+        assert!(!schedule_wants_active(&s, 2, 9 * 60 - 1));
+        assert!(schedule_wants_active(&s, 2, 9 * 60));
+        assert!(schedule_wants_active(&s, 2, 17 * 60 - 1));
+        assert!(!schedule_wants_active(&s, 2, 17 * 60));
+    }
+
+    #[test]
+    fn window_spanning_midnight_covers_both_sides() {
+        let s = sched(22 * 60, 6 * 60, ALL);
+        assert!(schedule_wants_active(&s, 4, 22 * 60));
+        assert!(schedule_wants_active(&s, 4, 23 * 60 + 59));
+        assert!(schedule_wants_active(&s, 4, 0));
+        assert!(schedule_wants_active(&s, 4, 6 * 60 - 1));
+        assert!(!schedule_wants_active(&s, 4, 6 * 60));
+        assert!(!schedule_wants_active(&s, 4, 12 * 60));
+        assert!(!schedule_wants_active(&s, 4, 22 * 60 - 1));
+    }
+
+    #[test]
+    fn empty_window_never_matches() {
+        let s = sched(8 * 60, 8 * 60, ALL);
+        assert!(!schedule_wants_active(&s, 0, 8 * 60));
+        assert!(!schedule_wants_active(&s, 0, 0));
     }
 }

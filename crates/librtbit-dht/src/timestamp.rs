@@ -9,24 +9,29 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
 
-pub(crate) fn format(ts: Timestamp) -> String {
+/// RFC 3339 in UTC with `suffix` after the time (`Z` or `+00:00`) and 0, 3, 6
+/// or 9 fractional digits (whichever is the shortest that is exact).
+///
+/// Shared with `librtbit`'s RSS timestamps so both persisted shapes stay in
+/// step with what `chrono` produced.
+pub fn format_rfc3339(ts: Timestamp, suffix: &str) -> String {
     let base = ts.strftime("%Y-%m-%dT%H:%M:%S");
     // Negative before 1970 in jiff; chrono keeps nanos in 0..1e9 with floored
     // seconds (which is what strftime prints), so normalise to match.
     let nanos = ts.subsec_nanosecond().rem_euclid(1_000_000_000);
     if nanos == 0 {
-        format!("{base}Z")
+        format!("{base}{suffix}")
     } else if nanos % 1_000_000 == 0 {
-        format!("{base}.{:03}Z", nanos / 1_000_000)
+        format!("{base}.{:03}{suffix}", nanos / 1_000_000)
     } else if nanos % 1_000 == 0 {
-        format!("{base}.{:06}Z", nanos / 1_000)
+        format!("{base}.{:06}{suffix}", nanos / 1_000)
     } else {
-        format!("{base}.{nanos:09}Z")
+        format!("{base}.{nanos:09}{suffix}")
     }
 }
 
 pub(crate) fn serialize<S: Serializer>(ts: &Timestamp, ser: S) -> Result<S::Ok, S::Error> {
-    ser.collect_str(&format(*ts))
+    ser.collect_str(&format_rfc3339(*ts, "Z"))
 }
 
 pub(crate) fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Timestamp, D::Error> {
