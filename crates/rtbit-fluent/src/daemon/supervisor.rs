@@ -381,6 +381,7 @@ struct Worker {
 impl Worker {
     fn run(self, store: &impl TokenStore) {
         let launcher = &self.config.launcher;
+        let mut verify_login;
         match ensure_provisioned(
             store,
             launcher,
@@ -393,6 +394,10 @@ impl Worker {
                 {
                     self.shared.notice(DaemonNotice::ExistingCredentials);
                 }
+                // A stored password the daemon already had credentials for: it may have been
+                // changed since (`rtbit auth reset-password`), so check it once it is up.
+                verify_login = provisioned.password.is_some()
+                    && provisioned.outcome == ProvisionOutcome::AlreadyProvisioned;
                 self.shared.lock().password = provisioned.password;
             }
             Err(reason) => return self.fail_and_wait(reason),
@@ -405,6 +410,10 @@ impl Worker {
             }
             let reason = match self.bring_up() {
                 Ok(live) => {
+                    if verify_login {
+                        verify_login = false;
+                        self.check_stored_login(&live);
+                    }
                     self.shared
                         .set_status(DaemonStatus::Running(running(&live)));
                     match self.monitor(live) {
@@ -470,6 +479,20 @@ impl Worker {
             }
         };
         self.shared.set_status(DaemonStatus::Stopped(outcome));
+    }
+
+    /// Sign in once with the stored password. When the daemon refuses it, the app has no working
+    /// password: drop it and tell the user to sign in themselves
+    /// ([`DaemonNotice::ExistingCredentials`]). A daemon that cannot be asked keeps the password.
+    fn check_stored_login(&self, live: &Live) {
+        let Some(password) = self.shared.lock().password.clone() else {
+            return;
+        };
+        let addr = connect_addr(live.state().http_addr);
+        if let Ok(http::Login::Refused(_)) = http::login(addr, &self.config.username, &password) {
+            self.shared.lock().password = None;
+            self.shared.notice(DaemonNotice::ExistingCredentials);
+        }
     }
 
     /// Attach to the daemon on our run dir, or start one.

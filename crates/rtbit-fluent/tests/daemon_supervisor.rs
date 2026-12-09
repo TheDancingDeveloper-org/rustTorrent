@@ -254,3 +254,52 @@ fn a_port_held_by_another_program_moves_the_daemon_and_is_saved() {
     );
     assert_eq!(sup.stop(), StopOutcome::Graceful);
 }
+
+/// WI-5424: the daemon's password was reset outside the app (`rtbit auth reset-password`), so the
+/// keychain's password no longer signs in. The supervisor checks it once and says so.
+#[test]
+fn a_stored_password_reset_outside_the_app_raises_existing_credentials() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let home = tempfile::tempdir().unwrap();
+    let store = MemoryStore::default();
+    let config = config(home.path());
+
+    let sup = DaemonSupervisor::start(config.clone(), store.clone());
+    wait_running(&sup);
+    let (_, stored) = sup.credentials().expect("provisioned password");
+    assert!(sup.take_notices().is_empty(), "a fresh password signs in");
+    assert_eq!(sup.stop(), StopOutcome::Graceful);
+
+    let mut reset = config
+        .launcher
+        .reset_password_command(&config.username)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    writeln!(
+        reset.stdin.take().unwrap(),
+        "{}",
+        AdminPassword::generate().expose()
+    )
+    .unwrap();
+    assert!(reset.wait().unwrap().success());
+
+    let sup = DaemonSupervisor::start(config, store.clone());
+    wait_running(&sup);
+    assert_eq!(sup.take_notices(), [DaemonNotice::ExistingCredentials]);
+    assert!(
+        sup.credentials().is_none(),
+        "the stale password is not offered"
+    );
+    assert_eq!(
+        store.load(KEYCHAIN_KEY).unwrap().as_deref(),
+        Some(stored.expose()),
+        "the keychain is left alone"
+    );
+    // Without a working password the app cannot ask for a graceful shutdown.
+    assert_eq!(sup.stop(), StopOutcome::Killed);
+}
