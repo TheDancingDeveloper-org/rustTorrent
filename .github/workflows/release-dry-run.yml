@@ -357,8 +357,7 @@ jobs:
           # The desktop bundle zip holds exactly the two signed desktop executables.
           zip="release-artifacts/rtbit-desktop-$tag-windows-x86_64.zip"
           test -s "$zip"
-          python3 -m zipfile -l "$zip" | grep -qx 'rtbit-fluent.exe'
-          python3 -m zipfile -l "$zip" | grep -qx 'rtbit.exe'
+          python3 -c 'import sys,zipfile; n=sorted(zipfile.ZipFile(sys.argv[1]).namelist()); sys.exit(n != ["rtbit-fluent.exe","rtbit.exe"])' "$zip"
           mkdir "$cert/bundle"
           python3 -m zipfile -e "$zip" "$cert/bundle"
           for exe in "$cert/bundle"/*.exe; do
