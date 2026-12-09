@@ -17,7 +17,7 @@ use super::locate::locate_rtbit;
 use super::paths::DaemonPaths;
 use super::port::{pick_port, port_is_free};
 use super::restart::{CRASH_WINDOW, CrashTracker, MAX_CRASHES, RestartDecision};
-use super::state::{DaemonState, LocalDaemonSettings, pid_alive, read_state};
+use super::state::{DaemonState, LocalDaemonSettings, pid_alive, pid_runs, read_state};
 
 /// `rtbit server start` exit code when another server holds the run-dir lock (WI-5410).
 const EXIT_ALREADY_RUNNING: i32 = 3;
@@ -95,21 +95,25 @@ pub type IdentityCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 /// `rtbit server start` that tried its own lock in that instant would exit 3 (WI-5424). A daemon
 /// that holds the lock but is not healthy yet is not reported; spawning ours then exits 3, and
 /// [`Worker::await_attach`] waits for the other one.
-fn live_state(run_dir: &std::path::Path) -> Option<DaemonState> {
-    read_state(run_dir).filter(is_our_daemon)
+fn live_state(run_dir: &std::path::Path, rtbit: &std::path::Path) -> Option<DaemonState> {
+    read_state(run_dir).filter(|state| is_our_daemon(state, rtbit))
 }
 
 /// The rtbit that wrote `state` is still running and is what answers on its address: the pid is
-/// alive and `/healthz` returns the instance id from `daemon.json`.
+/// alive, runs the `rtbit` executable the app launches, and `/healthz` returns the instance id
+/// from `daemon.json`.
 ///
 /// A healthy reply alone is not enough. `daemon.json` stays behind when rtbit dies uncleanly
 /// (crash, the Windows job-object kill, power loss), and whatever later listens on that port (a
 /// user's own rtbit, any web server, another user's listener) would otherwise be taken for our
 /// daemon and sent the admin password. Nothing that fails this check is ever signed in to or
-/// asked to shut down. The id is an identity check, not a secret.
-fn is_our_daemon(state: &DaemonState) -> bool {
+/// asked to shut down. The id is an identity check, not a secret. The executable check is
+/// defence in depth: a reused pid or a copied `daemon.json` does not point at our binary
+/// ([`pid_runs`]).
+fn is_our_daemon(state: &DaemonState, rtbit: &std::path::Path) -> bool {
     !state.instance_id.is_empty()
         && pid_alive(state.pid)
+        && pid_runs(state.pid, rtbit)
         && http::healthz_instance(connect_addr(state.http_addr)).as_deref()
             == Some(state.instance_id.as_str())
 }
@@ -197,6 +201,8 @@ struct Inner {
 struct Shared {
     inner: Mutex<Inner>,
     changed: Condvar,
+    /// The executable a daemon of ours runs: the launcher's `rtbit`.
+    rtbit: PathBuf,
 }
 
 impl Shared {
@@ -242,7 +248,7 @@ impl Shared {
         let Some(state) = self.lock().live.clone() else {
             return false;
         };
-        if is_our_daemon(&state) {
+        if is_our_daemon(&state, &self.rtbit) {
             return true;
         }
         let mut inner = self.lock();
@@ -295,6 +301,7 @@ impl DaemonSupervisor {
                 identity_failed: false,
             }),
             changed: Condvar::new(),
+            rtbit: config.launcher.rtbit.clone(),
         });
         let username = config.username.clone();
         let log_dir = config.launcher.paths.log_dir.clone();
@@ -558,7 +565,7 @@ impl Worker {
         let Some(password) = self.shared.lock().password.clone() else {
             return;
         };
-        if !is_our_daemon(live.state()) {
+        if !is_our_daemon(live.state(), &self.shared.rtbit) {
             return;
         }
         let addr = connect_addr(live.state().http_addr);
@@ -572,7 +579,7 @@ impl Worker {
     fn bring_up(&self) -> Result<Live, String> {
         let launcher = &self.config.launcher;
         let run_dir = launcher.paths.run_dir();
-        if let Some(state) = live_state(&run_dir) {
+        if let Some(state) = live_state(&run_dir, &self.shared.rtbit) {
             return Ok(Live::Attached(state));
         }
 
@@ -613,7 +620,7 @@ impl Worker {
             }
             if let Some(state) = read_state(&run_dir)
                 && state.pid == pid
-                && is_our_daemon(&state)
+                && is_our_daemon(&state, &self.shared.rtbit)
             {
                 return Ok(Live::Owned(spawned, state));
             }
@@ -631,7 +638,7 @@ impl Worker {
         let run_dir = self.config.launcher.paths.run_dir();
         let deadline = Instant::now() + self.config.start_timeout;
         while Instant::now() < deadline {
-            if let Some(state) = live_state(&run_dir) {
+            if let Some(state) = live_state(&run_dir, &self.shared.rtbit) {
                 return Ok(state);
             }
             std::thread::sleep(STEP);
@@ -668,7 +675,7 @@ impl Worker {
                     }
                 }
             }
-            if is_our_daemon(live.state()) {
+            if is_our_daemon(live.state(), &self.shared.rtbit) {
                 unhealthy = 0;
                 continue;
             }
@@ -707,7 +714,7 @@ impl Worker {
             .lock()
             .password
             .clone()
-            .filter(|_| is_our_daemon(live.state()));
+            .filter(|_| is_our_daemon(live.state(), &self.shared.rtbit));
         let asked = password.is_some_and(|password| {
             http::shutdown(
                 connect_addr(live.state().http_addr),
@@ -723,7 +730,7 @@ impl Worker {
             while Instant::now() < deadline {
                 let exited = match &mut live {
                     Live::Owned(spawned, _) => matches!(spawned.child.try_wait(), Ok(Some(_))),
-                    Live::Attached(state) => !is_our_daemon(state),
+                    Live::Attached(state) => !is_our_daemon(state, &self.shared.rtbit),
                 };
                 if exited {
                     return StopOutcome::Graceful;
@@ -833,6 +840,23 @@ mod tests {
         .unwrap();
     }
 
+    /// The executable of this process, which plays the daemon in these tests.
+    fn me() -> std::path::PathBuf {
+        std::env::current_exe().unwrap()
+    }
+
+    /// WI-5443 item 2: the right pid, address and instance id are still not ours when the pid
+    /// runs another executable than the launcher's rtbit (a reused pid, a copied daemon.json).
+    #[test]
+    fn a_daemon_running_another_executable_is_not_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        write_state(dir.path(), healthy_server());
+        assert!(live_state(dir.path(), &me()).is_some());
+        let other = dir.path().join("rtbit");
+        std::fs::write(&other, b"").unwrap();
+        assert_eq!(live_state(dir.path(), &other), None, "another executable");
+    }
+
     /// A worker whose rtbit binary does not exist, so any spawn fails at once, with a stored
     /// password ready to be (wrongly) sent.
     fn worker(home: &std::path::Path) -> Worker {
@@ -853,6 +877,8 @@ mod tests {
                     identity_failed: false,
                 }),
                 changed: Condvar::new(),
+                // The test process plays the attached daemon (its pid is in daemon.json).
+                rtbit: me(),
             }),
             config,
         }
@@ -861,16 +887,16 @@ mod tests {
     #[test]
     fn live_state_needs_a_healthy_daemon_json() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(live_state(dir.path()), None, "no daemon.json");
+        assert_eq!(live_state(dir.path(), &me()), None, "no daemon.json");
         let dead = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap();
         write_state(dir.path(), dead);
-        assert_eq!(live_state(dir.path()), None, "stale daemon.json");
+        assert_eq!(live_state(dir.path(), &me()), None, "stale daemon.json");
         let addr = healthy_server();
         write_state(dir.path(), addr);
-        assert_eq!(live_state(dir.path()).unwrap().http_addr, addr);
+        assert_eq!(live_state(dir.path(), &me()).unwrap().http_addr, addr);
     }
 
     /// WI-5424 review: a stale daemon.json whose port is now served by something else must
@@ -881,19 +907,23 @@ mod tests {
         // Any web server: 200 for every path, no instance id.
         let (plain, _) = healthy_server_with(None);
         write_state(dir.path(), plain);
-        assert_eq!(live_state(dir.path()), None, "200 without an instance id");
+        assert_eq!(
+            live_state(dir.path(), &me()),
+            None,
+            "200 without an instance id"
+        );
         // Another rtbit (or a copycat): a different instance id.
         let (other, _) = healthy_server_with(Some("ffffffffffffffffffffffffffffffff"));
         write_state(dir.path(), other);
-        assert_eq!(live_state(dir.path()), None, "another instance id");
+        assert_eq!(live_state(dir.path(), &me()), None, "another instance id");
         // The right id, but the pid in daemon.json is gone.
         let addr = healthy_server();
         write_state_with(dir.path(), addr, dead_pid(), ID);
-        assert_eq!(live_state(dir.path()), None, "dead pid");
+        assert_eq!(live_state(dir.path(), &me()), None, "dead pid");
         // An older rtbit's file has no id at all.
         write_state_with(dir.path(), addr, std::process::id(), "");
         assert_eq!(
-            live_state(dir.path()),
+            live_state(dir.path(), &me()),
             None,
             "no instance id in daemon.json"
         );
@@ -990,7 +1020,7 @@ mod tests {
             let stop = Arc::clone(&stop);
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    let _ = live_state(&dir);
+                    let _ = live_state(&dir, &me());
                 }
             })
         };
