@@ -41,7 +41,7 @@ librtbit = { workspace = true, features = [
     "watch",
 ] }
 librtbit-core.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 console-subscriber = { workspace = true, optional = true }
 anyhow.workspace = true
 clap = { workspace = true, features = ["derive", "deprecated", "env"] }
@@ -70,3 +70,4 @@ librqbit-dualstack-sockets.workspace = true
 
 [dev-dependencies]
 futures.workspace = true
+tempfile.workspace = true
