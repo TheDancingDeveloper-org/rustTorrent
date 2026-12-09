@@ -293,8 +293,11 @@ jobs:
           done
           (cd release-artifacts && sha256sum -c "SHA256SUMS-$tag.txt")
           # The desktop client .deb must carry its binary.
-          dpkg-deb --contents "release-artifacts/rtbit-fluent-$tag-amd64.deb" | grep -q ' ./usr/bin/rtbit-fluent$'
-          dpkg-deb --contents "release-artifacts/rtbit-fluent-$tag-amd64.deb" | grep -q ' ./usr/lib/rusttorrent/rtbit$'
+          # Capture the listing once: grep -q exits at the first match and would
+          # SIGPIPE dpkg-deb, which pipefail then reports as a failure.
+          listing="$(dpkg-deb --contents "release-artifacts/rtbit-fluent-$tag-amd64.deb")"
+          grep -q ' ./usr/bin/rtbit-fluent$' <<<"$listing"
+          grep -q ' ./usr/lib/rusttorrent/rtbit$' <<<"$listing"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dry-run-${{ steps.tag.outputs.tag }}-${{ github.sha }}
