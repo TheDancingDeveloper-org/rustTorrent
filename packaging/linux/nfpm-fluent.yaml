@@ -1,6 +1,11 @@
 # nfpm config for the rtbit-fluent (native client) .deb.
 # Built in CI by packaging/scripts/build-desktop.sh from the release-github
-# binary; VERSION, ARCH and BINARY are set by the caller.
+# binary; VERSION, ARCH, BINARY and RTBIT_BINARY are set by the caller.
+#
+# rtbit is bundled at /usr/lib/rusttorrent/rtbit, not declared as a dependency
+# on the rtbit package: that package starts a system service and creates a
+# system user, which the app's managed local daemon must not need. The private
+# copy is the same release-github binary the rtbit package ships.
 name: rtbit-fluent
 arch: "${ARCH}"
 platform: linux
@@ -29,6 +34,12 @@ contents:
   - src: "${BINARY}"
     dst: /usr/bin/rtbit-fluent
     # nfpm only expands environment variables in src when asked to.
+    expand: true
+    file_info:
+      mode: 0755
+
+  - src: "${RTBIT_BINARY}"
+    dst: /usr/lib/rusttorrent/rtbit
     expand: true
     file_info:
       mode: 0755
