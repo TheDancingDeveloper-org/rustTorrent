@@ -1,6 +1,7 @@
-//! Files shared with the daemon (`daemon.json`, `rtbit.lock`) and the app's own settings.
+//! Files shared with the daemon (`daemon.json`) and the app's own settings. The app never takes
+//! the daemon's `rtbit.lock`, not even to probe it: a probe would make a concurrent
+//! `rtbit server start` exit 3 (WI-5424).
 
-use std::fs::{File, TryLockError};
 use std::net::SocketAddr;
 use std::path::Path;
 
@@ -10,8 +11,6 @@ use super::port::DEFAULT_PORT;
 
 /// Written by `rtbit server start` in its run dir (WI-5410).
 pub const STATE_FILE: &str = "daemon.json";
-/// Held exclusively by a running `rtbit server start`.
-pub const LOCK_FILE: &str = "rtbit.lock";
 
 /// The contents of `daemon.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,20 +25,6 @@ pub struct DaemonState {
 pub fn read_state(run_dir: &Path) -> Option<DaemonState> {
     let bytes = std::fs::read(run_dir.join(STATE_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
-}
-
-/// Whether a daemon holds the run-dir lock right now. The lock is released by the OS when the
-/// daemon dies, so `false` means any `daemon.json` left behind is stale.
-pub fn lock_is_held(run_dir: &Path) -> bool {
-    let Ok(file) = File::open(run_dir.join(LOCK_FILE)) else {
-        return false;
-    };
-    match file.try_lock() {
-        // Taken: nobody else holds it. Dropping `file` releases it at once.
-        Ok(()) => false,
-        Err(TryLockError::WouldBlock) => true,
-        Err(TryLockError::Error(_)) => false,
-    }
 }
 
 /// The app's settings for the managed daemon, in `local-daemon.json`.
@@ -75,8 +60,7 @@ impl LocalDaemonSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCK_FILE, LocalDaemonSettings, STATE_FILE, lock_is_held, read_state};
-    use std::fs::File;
+    use super::{LocalDaemonSettings, STATE_FILE, read_state};
 
     #[test]
     fn reads_daemon_json() {
@@ -90,18 +74,6 @@ mod tests {
         let state = read_state(dir.path()).unwrap();
         assert_eq!(state.pid, 7);
         assert_eq!(state.http_addr.port(), 3030);
-    }
-
-    #[test]
-    fn lock_probe_sees_a_holder() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!lock_is_held(dir.path()), "no lock file");
-        let holder = File::create(dir.path().join(LOCK_FILE)).unwrap();
-        assert!(!lock_is_held(dir.path()), "file but no lock");
-        holder.lock().unwrap();
-        assert!(lock_is_held(dir.path()));
-        drop(holder);
-        assert!(!lock_is_held(dir.path()), "released on close");
     }
 
     #[test]
