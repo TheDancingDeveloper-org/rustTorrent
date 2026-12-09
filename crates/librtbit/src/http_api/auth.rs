@@ -814,6 +814,40 @@ impl CredentialStore {
         Ok(())
     }
 
+    /// Creates the admin account in `config_dir` only if no `credentials.json` exists yet.
+    /// Backs `rtbit auth provision`, which a managing app runs before the first start so it
+    /// does not need the setup-token flow. Returns `Ok(true)` when the account was created and
+    /// `Ok(false)` when a credentials file was already there (it is never read or replaced, even
+    /// if corrupt). The final step is a hard link, which fails if the target exists, so two
+    /// concurrent provisions cannot both win and a file written in between is never overwritten.
+    pub fn provision(config_dir: PathBuf, username: &str, password: &str) -> io::Result<bool> {
+        let file_path = config_dir.join("credentials.json");
+        if file_path.try_exists()? {
+            return Ok(false);
+        }
+        let hash = hash_password(password)?;
+        let file = CredentialFile {
+            username: username.to_owned(),
+            password_hash: Some(hash),
+            legacy_password: None,
+            read_only: None,
+        };
+        let json = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+        std::fs::create_dir_all(&config_dir)?;
+        let tmp = config_dir.join(format!("credentials.json.provision-{}", generate_token()));
+        write_private_file(&tmp, &json)?;
+        let linked = std::fs::hard_link(&tmp, &file_path);
+        let _ = std::fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => {
+                let _ = std::fs::remove_file(file_path.with_file_name("setup-token"));
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// The credentials as they are on disk now. Every check goes through here, so a change made
     /// by another process (`rtbit auth ...`) applies at once. If the file cannot be read, the last
     /// good copy is used and the failure is logged.
@@ -1252,6 +1286,55 @@ mod tests {
         )
         .expect("write passwordless credentials");
         assert!(CredentialStore::load(temp.path().to_path_buf()).is_err());
+    }
+
+    #[test]
+    fn provision_creates_the_admin_exactly_once() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let dir = temp.path().join("nested");
+        assert!(CredentialStore::provision(dir.clone(), "admin", "first-pass").expect("provision"));
+        assert!(
+            !CredentialStore::provision(dir.clone(), "other", "second-pass").expect("provision")
+        );
+        let store = CredentialStore::load(dir.clone()).expect("load");
+        assert!(admin_logs_in(&store, "admin", "first-pass"));
+        assert!(!admin_logs_in(&store, "other", "second-pass"));
+        assert!(store.setup_token().is_none());
+        let on_disk = std::fs::read_to_string(dir.join("credentials.json")).expect("read");
+        assert!(!on_disk.contains("first-pass"));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("list")
+            .map(|e| e.expect("entry").file_name())
+            .filter(|n| n != "credentials.json")
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
+    }
+
+    #[test]
+    fn provision_never_replaces_an_existing_file() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        std::fs::write(temp.path().join("credentials.json"), "not json").expect("write");
+        assert!(
+            !CredentialStore::provision(temp.path().to_path_buf(), "admin", "pass")
+                .expect("provision")
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("credentials.json")).expect("read"),
+            "not json"
+        );
+    }
+
+    #[test]
+    fn provision_removes_a_pending_setup_token() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let server = CredentialStore::load(temp.path().to_path_buf()).expect("load");
+        assert!(server.setup_token_path().exists());
+        assert!(
+            CredentialStore::provision(temp.path().to_path_buf(), "admin", "pass")
+                .expect("provision")
+        );
+        assert!(!server.setup_token_path().exists());
+        assert!(server.has_credentials());
     }
 
     #[test]
