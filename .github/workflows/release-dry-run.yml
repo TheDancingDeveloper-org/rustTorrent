@@ -508,13 +508,31 @@ jobs:
 
   sign-msi:
     # Signs the MSI with a throwaway certificate (as `dry-run` does for the
-    # executables) so sign-msi.sh runs on every change to the release tooling.
+    # executables) so sign-msi.sh runs on every change to the release tooling,
+    # then runs verify-release.sh over the whole staged set (WI-5424). The
+    # executables are signed again here with the same certificate, because
+    # verify-release.sh checks every signature against one certificate and
+    # the `dry-run` job's certificate is gone. Only the cosign check is
+    # skipped: the dry run has no OIDC identity to sign with.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     needs: build-msi
     runs-on: [self-hosted, linux]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Resolve the dry-run tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rtbit/Cargo.toml | head -1)"
+          test -n "$version"
+          printf 'tag=v%s\n' "$version" >>"$GITHUB_OUTPUT"
+      # The staged set as `dry-run` uploaded it, before Authenticode signing.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dry-run-${{ steps.tag.outputs.tag }}-${{ github.sha }}
+          path: release-artifacts/
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dry-run-msi-${{ github.sha }}
@@ -533,13 +551,11 @@ jobs:
             echo "::error::osslsigncode is missing and could not be installed; add it to the runner image"
             exit 1
           fi
-      - name: Authenticode-sign the MSI with a throwaway certificate
+      - name: Authenticode-sign with a throwaway certificate and verify the release set
         shell: bash
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rtbit/Cargo.toml | head -1)"
-          test -n "$version"
-          tag="v$version"
+          tag="${{ steps.tag.outputs.tag }}"
           umask 077
           cert=$(mktemp -d "$RUNNER_TEMP/dry-run-cert.XXXXXX")
           trap 'rm -rf "$cert"' EXIT
@@ -552,12 +568,13 @@ jobs:
             -passout "fd:3" -out "$cert/key.pfx" 3<<<"$pass"
           RUSTTORRENT_AUTHENTICODE_PFX_B64=$(base64 -w0 "$cert/key.pfx") \
           RUSTTORRENT_AUTHENTICODE_PFX_PASSWORD="$pass" \
+            bash packaging/scripts/sign-windows.sh "$tag" release-artifacts
+          RUSTTORRENT_AUTHENTICODE_PFX_B64=$(base64 -w0 "$cert/key.pfx") \
+          RUSTTORRENT_AUTHENTICODE_PFX_PASSWORD="$pass" \
             bash packaging/scripts/sign-msi.sh "$tag" release-artifacts
-          tsa_ca="${AUTHENTICODE_TSA_CAFILE:-/etc/ssl/certs/ca-certificates.crt}"
-          osslsigncode verify -CAfile "$cert/cert.pem" -TSA-CAfile "$tsa_ca" \
-            -in "release-artifacts/rtbit-desktop-$tag-windows-x86_64.msi" | tee "$cert/verify.log"
-          grep -q '^Timestamp Server Signature verification: ok' "$cert/verify.log"
-          (cd release-artifacts && sha256sum -c "SHA256SUMS-$tag.txt")
+          RUSTTORRENT_AUTHENTICODE_CERT_PEM_B64=$(base64 -w0 "$cert/cert.pem") \
+          VERIFY_RELEASE_DRY_RUN=1 \
+            bash packaging/scripts/verify-release.sh "$tag" release-artifacts
 
   report-failure:
     name: Report release dry-run failure
