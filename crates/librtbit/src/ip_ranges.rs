@@ -275,22 +275,19 @@ mod tests {
 
     #[tokio::test]
     async fn test_list_from_plaintext_file() -> Result<()> {
-        // Create a temporary file
-        let mut temp_file = tokio::fs::File::create("temp_list.txt").await?;
-        tokio::io::AsyncWriteExt::write_all(&mut temp_file, LIST).await?;
-        drop(temp_file); // Close the file
+        // Unique per-test temp dir, removed automatically on drop.
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("temp_list.txt");
+        tokio::fs::write(&path, LIST).await?;
 
         // Load the list from the file
-        let list = IpRanges::load_from_file("temp_list.txt").await?;
+        let list = IpRanges::load_from_file(&path).await?;
 
         // Verify the list
         assert!(list.has("192.168.1.1".parse().unwrap()));
         assert!(!list.has("8.8.8.8".parse().unwrap()));
         assert!(list.has("2001:db8::1".parse().unwrap()));
         assert!(!list.has("2001:4860:4860::8888".parse().unwrap()));
-
-        // Clean up the temporary file
-        tokio::fs::remove_file("temp_list.txt").await?;
 
         Ok(())
     }
