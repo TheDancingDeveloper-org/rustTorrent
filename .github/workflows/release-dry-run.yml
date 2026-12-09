@@ -93,6 +93,9 @@ jobs:
           export CARGO_PROFILE_RELEASE_GITHUB_LTO=fat
           export CARGO_PROFILE_RELEASE_GITHUB_CODEGEN_UNITS=1
           export CARGO_PROFILE_RELEASE_GITHUB_STRIP=symbols
+          # aws-lc-sys needs NASM to assemble on x86_64 Windows; the runner has
+          # none, so use the prebuilt NASM objects it ships.
+          export AWS_LC_SYS_PREBUILT_NASM=1
           cargo build --profile release-github -p rtbit --target x86_64-pc-windows-msvc --no-default-features --features default-tls,webui
           rm -rf target/desktop-stage
           bash packaging/scripts/build-desktop.sh windows "$tag" target/desktop-stage
@@ -354,8 +357,8 @@ jobs:
           # The desktop bundle zip holds exactly the two signed desktop executables.
           zip="release-artifacts/rtbit-desktop-$tag-windows-x86_64.zip"
           test -s "$zip"
-          python3 -m zipfile -l "$zip" | grep -q 'rtbit-fluent.exe'
-          python3 -m zipfile -l "$zip" | grep -q 'rtbit.exe'
+          python3 -m zipfile -l "$zip" | grep -qx 'rtbit-fluent.exe'
+          python3 -m zipfile -l "$zip" | grep -qx 'rtbit.exe'
           mkdir "$cert/bundle"
           python3 -m zipfile -e "$zip" "$cert/bundle"
           for exe in "$cert/bundle"/*.exe; do
