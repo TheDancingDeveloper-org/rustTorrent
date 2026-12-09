@@ -33,8 +33,10 @@ use crate::{
 /// plaintext directly (Prefer mode only).
 pub(crate) const MSE_UNSUPPORTED_TTL: Duration = Duration::from_secs(3600);
 
-/// Entries in the "MSE unsupported" memory before expired ones are pruned.
-const UNSUPPORTED_PRUNE_AT: usize = 4096;
+/// Hard cap on the "MSE unsupported" memory. At the cap, expired entries are
+/// pruned; if it is still full, the soonest-to-expire eighth is evicted, so a
+/// full scan happens at most once per `UNSUPPORTED_MAX / 8` inserts.
+const UNSUPPORTED_MAX: usize = 4096;
 
 /// The first bytes of a plaintext BitTorrent handshake.
 pub(crate) const PLAINTEXT_HANDSHAKE_PREFIX: &[u8; 20] = b"\x13BitTorrent protocol";
@@ -165,8 +167,24 @@ impl MseContext {
 
     fn mark_unsupported_at(&self, addr: SocketAddr, now: Instant) {
         let mut g = self.unsupported.lock();
-        if g.len() >= UNSUPPORTED_PRUNE_AT {
+        if g.len() >= UNSUPPORTED_MAX && !g.contains_key(&addr) {
             g.retain(|_, until| *until > now);
+            if g.len() >= UNSUPPORTED_MAX {
+                // Evict the soonest-to-expire batch to amortise the scan.
+                let evict = UNSUPPORTED_MAX / 8;
+                let mut untils: Vec<Instant> = g.values().copied().collect();
+                let (_, cutoff, _) = untils.select_nth_unstable(evict - 1);
+                let cutoff = *cutoff;
+                let mut removed = 0;
+                g.retain(|_, until| {
+                    if *until <= cutoff && removed < evict {
+                        removed += 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
         }
         g.insert(addr, now + MSE_UNSUPPORTED_TTL);
     }
@@ -597,5 +615,29 @@ mod tests {
         );
         ctx.set_mode(EncryptionMode::Disabled);
         assert_eq!(ctx.outgoing_plan_at(addr, now), OutgoingPlan::Plaintext);
+    }
+
+    #[test]
+    fn unsupported_memory_is_hard_capped_and_keeps_newest() {
+        let ctx = MseContext::default();
+        let base = Instant::now();
+        let total = UNSUPPORTED_MAX * 2 + 123;
+        let addr_of = |i: usize| {
+            SocketAddr::from((
+                Ipv4Addr::new(10, (i >> 16) as u8, (i >> 8) as u8, i as u8),
+                6881,
+            ))
+        };
+        for i in 0..total {
+            // All unexpired: each insert is a millisecond after the last.
+            ctx.mark_unsupported_at(addr_of(i), base + Duration::from_millis(i as u64));
+            assert!(ctx.unsupported.lock().len() <= UNSUPPORTED_MAX);
+        }
+        let g = ctx.unsupported.lock();
+        assert!(g.len() > UNSUPPORTED_MAX / 2);
+        for i in (total - 100)..total {
+            assert!(g.contains_key(&addr_of(i)), "newest entry {i} was evicted");
+        }
+        assert!(!g.contains_key(&addr_of(0)));
     }
 }
