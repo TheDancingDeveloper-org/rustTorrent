@@ -183,7 +183,8 @@ jobs:
   build-windows-fluent:
     # rtbit-fluent (gpui) cannot be cross-compiled from Linux: its DirectX
     # shaders need the Windows SDK, so this job builds natively on the
-    # self-hosted Windows runner. The daemon's Windows build stays in `build`.
+    # self-hosted Windows runner. The same job builds rtbit.exe natively (msvc)
+    # for the desktop bundle; the standalone gnu daemon build stays in `build`.
     # `.github/workflows/release-dry-run.yml` mirrors this job. Keep the two in step.
     runs-on: [self-hosted, windows, x64]
     timeout-minutes: 120
@@ -210,7 +211,13 @@ jobs:
           rustup toolchain install 1.100 --profile minimal --target x86_64-pc-windows-msvc
           if errorlevel 1 exit /b 1
           rustc +1.100 --version
-      - name: Build rtbit-fluent (native Windows)
+      # rtbit's `webui` feature runs `npm ci` and `npm run build` from
+      # crates/librtbit/build.rs, so the runner needs Node (the Linux build job
+      # sets it up the same way).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - name: Build rtbit-fluent and rtbit (native Windows)
         # Git\bin is first on PATH (Add cargo to PATH), so `bash` is Git Bash,
         # not the System32 WSL launcher; the first run lines assert that.
         shell: bash
@@ -223,6 +230,13 @@ jobs:
           tag="${{ inputs.tag || github.ref_name }}"
           test -n "$tag"
           cargo build -p rtbit-fluent --release --target x86_64-pc-windows-msvc
+          # The desktop bundle ships rtbit next to rtbit-fluent: the app
+          # supervises a local daemon (WI-5406). Same features as the gnu
+          # build in `build`, which stays as the standalone headless exe.
+          export CARGO_PROFILE_RELEASE_GITHUB_LTO=fat
+          export CARGO_PROFILE_RELEASE_GITHUB_CODEGEN_UNITS=1
+          export CARGO_PROFILE_RELEASE_GITHUB_STRIP=symbols
+          cargo build --profile release-github -p rtbit --target x86_64-pc-windows-msvc --no-default-features --features default-tls,webui
           rm -rf target/desktop-stage
           bash packaging/scripts/build-desktop.sh windows "$tag" target/desktop-stage
       - name: Smoke-test Windows fluent artifact
@@ -233,6 +247,8 @@ jobs:
           expected="rtbit-fluent ${tag#v}"
           actual="$(target/desktop-stage/rtbit-fluent-"$tag"-windows-x86_64.exe --version)"
           test "$actual" = "$expected"
+          actual="$(target/desktop-stage/rtbit-msvc-"$tag"-windows-x86_64.exe --version)"
+          case "$actual" in "rtbit ${tag#v}"*) ;; *) echo "::error::unexpected rtbit --version: $actual"; exit 1;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-artifacts-windows-fluent
