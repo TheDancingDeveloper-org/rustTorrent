@@ -17,8 +17,8 @@ use gpui::{AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use rtbit_ui_core::OsKeychain;
 
 use crate::daemon::{
-    AdminPassword, DaemonNotice, DaemonStatus, DaemonSupervisor, Launcher, LocalDaemonSettings,
-    StopOutcome, SupervisorConfig, remember_password, reset_password,
+    AdminPassword, DaemonNotice, DaemonStatus, DaemonSupervisor, IdentityCheck, Launcher,
+    LocalDaemonSettings, StopOutcome, SupervisorConfig, remember_password, reset_password,
 };
 
 /// How often the UI reads the supervisor's status. Reading is a mutex lock, never a wait.
@@ -35,6 +35,9 @@ pub const PASSWORD_FIRST: &str = "Set an admin password first. The generated one
 pub trait Supervise: Send + 'static {
     fn status(&self) -> DaemonStatus;
     fn credentials(&self) -> Option<(String, AdminPassword)>;
+    /// Run right before signing in with [`credentials`](Self::credentials), off the UI thread:
+    /// `false` when the daemon is no longer the one the supervisor attached to or started.
+    fn identity_check(&self) -> IdentityCheck;
     fn take_notices(&self) -> Vec<DaemonNotice>;
     /// Keep `password` under `keychain_key` and use it from now on: the user signed in with it
     /// after the stored one was refused.
@@ -50,6 +53,10 @@ impl Supervise for DaemonSupervisor {
 
     fn credentials(&self) -> Option<(String, AdminPassword)> {
         DaemonSupervisor::credentials(self)
+    }
+
+    fn identity_check(&self) -> IdentityCheck {
+        DaemonSupervisor::identity_check(self)
     }
 
     fn take_notices(&self) -> Vec<DaemonNotice> {
@@ -362,6 +369,12 @@ impl LocalDaemon {
         self.supervisor.as_ref()?.credentials()
     }
 
+    /// See [`Supervise::identity_check`]. `None` while no supervisor runs.
+    #[must_use]
+    pub fn identity_check(&self) -> Option<IdentityCheck> {
+        Some(self.supervisor.as_ref()?.identity_check())
+    }
+
     /// The user signed in to the local daemon through the form with `username` and `password`
     /// (the stored password was refused, e.g. after `rtbit auth reset-password`). When that is
     /// the app's account, keep the password under the config's keychain entry so later launches
@@ -576,6 +589,10 @@ pub(crate) mod fake {
         pub reset_keys: Vec<String>,
         /// `(keychain_key, password)` for each password kept after a form sign-in.
         pub remembered: Vec<(String, AdminPassword)>,
+        /// The daemon fails its identity check (a listener took its port).
+        pub foreign: bool,
+        /// Identity checks run so far.
+        pub identity_checks: usize,
     }
 
     #[derive(Clone, Default)]
@@ -596,6 +613,15 @@ pub(crate) mod fake {
         fn credentials(&self) -> Option<(String, AdminPassword)> {
             let password = self.0.lock().unwrap().password.clone()?;
             Some(("admin".to_owned(), password))
+        }
+
+        fn identity_check(&self) -> IdentityCheck {
+            let state = Arc::clone(&self.0);
+            Arc::new(move || {
+                let mut state = state.lock().unwrap();
+                state.identity_checks += 1;
+                !state.foreign
+            })
         }
 
         fn take_notices(&self) -> Vec<DaemonNotice> {

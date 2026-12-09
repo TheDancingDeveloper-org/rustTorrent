@@ -42,5 +42,6 @@ pub use port::{DEFAULT_PORT, pick_port, port_is_free};
 pub use restart::{CRASH_WINDOW, CrashTracker, MAX_CRASHES, RestartDecision};
 pub use state::{DaemonState, LocalDaemonSettings};
 pub use supervisor::{
-    DaemonNotice, DaemonStatus, DaemonSupervisor, RunningDaemon, StopOutcome, SupervisorConfig,
+    DaemonNotice, DaemonStatus, DaemonSupervisor, IdentityCheck, RunningDaemon, StopOutcome,
+    SupervisorConfig,
 };
