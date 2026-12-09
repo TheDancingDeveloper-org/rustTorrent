@@ -127,16 +127,73 @@ pub struct SpawnedDaemon {
 /// How much of a child's stderr is kept.
 const STDERR_TAIL_BYTES: usize = 2048;
 
+/// What `rtbit` prints before its first-time setup token when it serves without credentials
+/// (`librtbit` `http_api`). Lines holding it never enter the tail: the tail reaches the UI's
+/// Failed reason and CI output.
+const SETUP_TOKEN_PREFIX: &[u8] = b"rtbit first-time setup token:";
+
 /// The last [`STDERR_TAIL_BYTES`] a child wrote to stderr, filled by a background thread that
-/// keeps the pipe drained so the child never blocks on it.
+/// keeps the pipe drained so the child never blocks on it. Lines carrying the setup token
+/// ([`SETUP_TOKEN_PREFIX`]) are dropped.
 #[derive(Clone, Debug, Default)]
 pub struct StderrTail(Arc<TailInner>);
 
 #[derive(Debug, Default)]
 struct TailInner {
-    bytes: Mutex<VecDeque<u8>>,
+    bytes: Mutex<Lines>,
     /// Set once the pipe is at end of file.
     closed: std::sync::atomic::AtomicBool,
+}
+
+/// The kept bytes, and the line still being written.
+#[derive(Debug, Default)]
+struct Lines {
+    kept: VecDeque<u8>,
+    /// The current line, held back until it ends so a setup-token line can be dropped whole.
+    pending: Vec<u8>,
+}
+
+fn holds_setup_token(line: &[u8]) -> bool {
+    line.windows(SETUP_TOKEN_PREFIX.len())
+        .any(|w| w == SETUP_TOKEN_PREFIX)
+}
+
+impl Lines {
+    fn keep(&mut self, bytes: &[u8]) {
+        self.kept.extend(bytes);
+        let excess = self.kept.len().saturating_sub(STDERR_TAIL_BYTES);
+        self.kept.drain(..excess);
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.pending.push(byte);
+            if byte == b'\n' {
+                let line = std::mem::take(&mut self.pending);
+                if !holds_setup_token(&line) {
+                    self.keep(&line);
+                }
+            }
+        }
+        // A line that never ends: keep its start (a token line is never this long), but hold
+        // back enough to still recognise the prefix if it straddles the cut.
+        if self.pending.len() > STDERR_TAIL_BYTES && !holds_setup_token(&self.pending) {
+            let cut = self.pending.len() - SETUP_TOKEN_PREFIX.len();
+            let head: Vec<u8> = self.pending.drain(..cut).collect();
+            self.keep(&head);
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let (a, b) = self.kept.as_slices();
+        let mut all = [a, b].concat();
+        if !holds_setup_token(&self.pending) {
+            all.extend_from_slice(&self.pending);
+        }
+        let excess = all.len().saturating_sub(STDERR_TAIL_BYTES);
+        all.drain(..excess);
+        all
+    }
 }
 
 impl StderrTail {
@@ -178,25 +235,22 @@ impl StderrTail {
     }
 
     fn push(&self, bytes: &[u8]) {
-        let mut tail = self
-            .0
+        self.0
             .bytes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        tail.extend(bytes);
-        let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
-        tail.drain(..excess);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(bytes);
     }
 
     /// The tail as trimmed text, `None` when the child wrote nothing.
     pub fn text(&self) -> Option<String> {
-        let tail = self
+        let bytes = self
             .0
             .bytes
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (a, b) = tail.as_slices();
-        let text = String::from_utf8_lossy(&[a, b].concat()).trim().to_owned();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .bytes();
+        let text = String::from_utf8_lossy(&bytes).trim().to_owned();
         (!text.is_empty()).then_some(text)
     }
 
@@ -322,6 +376,31 @@ mod tests {
             tail.explain("exited".into())
                 .starts_with("exited; stderr: aaa")
         );
+    }
+
+    #[test]
+    fn stderr_tail_drops_the_setup_token_line() {
+        let tail = StderrTail::default();
+        let secret = "0123456789abcdef-secret";
+        let input = format!(
+            "starting\nrtbit first-time setup token: {secret}\n\
+             Send it as \"setup_token\" to POST /auth/setup, or enter it on the setup page.\n\
+             rtbit: error: cannot bind\n"
+        );
+        // Byte by byte, so the token line arrives split across reads.
+        for byte in input.as_bytes() {
+            tail.push(std::slice::from_ref(byte));
+        }
+        let text = tail.text().unwrap();
+        assert!(!text.contains(secret), "{text}");
+        assert!(!text.contains("setup token:"));
+        assert!(text.starts_with("starting\n"));
+        assert!(text.ends_with("rtbit: error: cannot bind"));
+
+        // An unterminated token line (the child died mid-write) is dropped too.
+        let tail = StderrTail::default();
+        tail.fill(format!("ok\nrtbit first-time setup token: {secret}").as_bytes());
+        assert_eq!(tail.text().as_deref(), Some("ok"));
     }
 
     #[cfg(unix)]
