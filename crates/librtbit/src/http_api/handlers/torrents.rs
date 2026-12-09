@@ -940,10 +940,10 @@ async fn bulk_edit_torrent_tags(
             .into_response();
     }
     // Reject bad names once, up front, rather than as a failure per torrent.
-    if !matches!(edit, BulkTagEdit::Remove) {
-        if let Err(error) = crate::api::validate_new_tags(&req.tags) {
-            return error.into_response();
-        }
+    if !matches!(edit, BulkTagEdit::Remove)
+        && let Err(error) = crate::api::validate_new_tags(&req.tags)
+    {
+        return error.into_response();
     }
     let mut failures = Vec::new();
     for raw_id in req.ids {
