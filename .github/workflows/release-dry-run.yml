@@ -110,6 +110,47 @@ jobs:
           test "$actual" = "$expected"
           actual="$(target/desktop-stage/rtbit-msvc-"$tag"-windows-x86_64.exe --version)"
           case "$actual" in "rtbit ${tag#v}"*) ;; *) echo "::error::unexpected rtbit --version: $actual"; exit 1;; esac
+      # Managed-mode smoke (WI-5413): the app's supervisor runs headless
+      # (`rtbit-fluent --selftest-daemon`) against the msvc rtbit.exe beside it,
+      # with the real Windows Credential Manager. It waits for Running, probes
+      # /healthz, signs in with the provisioned password, stops the daemon the
+      # way Quit does and deletes its keychain entry. This step then checks no
+      # rtbit.exe is left and the session persisted. The data directories sit
+      # under a throwaway root and the user-profile variables point there too,
+      # so the run leaves nothing on the runner. The password is never printed.
+      - name: Smoke-test the managed daemon (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rtbit/Cargo.toml | head -1)"
+          tag="v$version"
+          bundle="$PWD/target/selftest-bundle"
+          root="$PWD/target/selftest-root"
+          rm -rf "$bundle" "$root"
+          mkdir -p "$bundle" "$root/appdata" "$root/localappdata" "$root/profile"
+          cp "target/desktop-stage/rtbit-fluent-$tag-windows-x86_64.exe" "$bundle/rtbit-fluent.exe"
+          cp "target/desktop-stage/rtbit-msvc-$tag-windows-x86_64.exe" "$bundle/rtbit.exe"
+          # A daemon left by an earlier run would hold the port and the lock.
+          if tasklist //FI "IMAGENAME eq rtbit.exe" | grep -qi '^rtbit.exe'; then
+            echo "::error::an rtbit.exe was already running before the smoke test"
+            exit 1
+          fi
+          winroot="$(cygpath -w "$root")"
+          status=0
+          APPDATA="$winroot\\appdata" LOCALAPPDATA="$winroot\\localappdata" USERPROFILE="$winroot\\profile" \
+            timeout 300 "$bundle/rtbit-fluent.exe" --selftest-daemon --root "$winroot\\app" || status=$?
+          # Quit must leave no daemon, whatever the self-test reported.
+          running="$(tasklist //FI "IMAGENAME eq rtbit.exe" || true)"
+          if grep -qi '^rtbit.exe' <<<"$running"; then
+            taskkill //F //IM rtbit.exe || true
+            echo "::error::rtbit.exe is still running after Quit"
+            exit 1
+          fi
+          test "$status" -eq 0 || { echo "::error::managed-daemon self-test failed (exit $status)"; exit 1; }
+          # The self-test already checked these; assert them again from outside the app.
+          test ! -e "$root/app/data/session/daemon.json"
+          test -n "$(ls -A "$root/app/data/session")"
+          echo "managed daemon: healthz, sign-in, clean Quit and persisted session verified"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dry-run-windows-fluent-${{ github.sha }}
