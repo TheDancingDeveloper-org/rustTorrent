@@ -35,6 +35,7 @@ use size_format::SizeFormatterBinary as SF;
 use tokio_util::sync::CancellationToken;
 
 mod config_file;
+mod daemon_state;
 use tracing::{debug, debug_span, error, info, trace_span, warn};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -179,7 +180,8 @@ struct Opts {
     #[arg(long = "log-file-max-files", env = "RTBIT_LOG_FILE_MAX_FILES")]
     log_file_max_files: Option<usize>,
 
-    /// How long to wait for a graceful shutdown after SIGINT/SIGTERM before exiting anyway,
+    /// How long to wait for a graceful shutdown after SIGINT/SIGTERM (on Windows: Ctrl+C,
+    /// Ctrl+Break, console close, logoff or shutdown) before exiting anyway,
     /// e.g. 30s. A second signal exits immediately. Gives session state a chance to flush.
     #[arg(
         long = "shutdown-timeout",
@@ -692,6 +694,10 @@ enum AuthSubcommand {
     /// Replace the stored HTTP API username and password. Works even when the
     /// credentials file is corrupt. Restart a running server to pick up the change.
     ResetPassword(ResetPasswordOpts),
+    /// Create the admin account only if no credentials exist yet, skipping the setup-token
+    /// flow. The password is read from stdin, never from argv. Exits 0 when the account was
+    /// created and 4 when credentials already exist (they are never changed).
+    Provision(ResetPasswordOpts),
     /// Add or replace the read-only account, which can read the API but not change
     /// anything. The password is read from stdin. Restart a running server to pick it up.
     SetReadOnlyUser(ReadOnlyUserOpts),
@@ -827,40 +833,26 @@ fn main() -> anyhow::Result<()> {
 
     let token = tokio_util::sync::CancellationToken::new();
     let shutdown_complete = Arc::new(AtomicBool::new(false));
+    let shutdown = GracefulShutdown {
+        token: token.clone(),
+        shutdown_complete: shutdown_complete.clone(),
+        shutdown_timeout: opts.shutdown_timeout,
+        triggered: Arc::new(AtomicBool::new(false)),
+    };
     #[cfg(not(target_os = "windows"))]
     {
-        let token = token.clone();
-        let shutdown_complete = shutdown_complete.clone();
-        let shutdown_timeout = opts.shutdown_timeout;
         use signal_hook::{consts::SIGINT, consts::SIGTERM, iterator::Signals};
         let mut signals = Signals::new([SIGINT, SIGTERM])?;
         thread::spawn(move || {
-            let mut cancel_triggered = false;
             while let Some(sig) = signals.forever().next() {
-                if cancel_triggered {
-                    warn!("received signal {:?}, forcing shutdown", sig);
-                    std::process::exit(1)
-                }
-                warn!(
-                    "received signal {:?}, trying to shut down gracefully (timeout {:?})",
-                    sig, shutdown_timeout
-                );
-                token.cancel();
-                cancel_triggered = true;
-
-                let shutdown_complete = shutdown_complete.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(shutdown_timeout);
-                    if !shutdown_complete.load(Ordering::Acquire) {
-                        warn!(
-                            "could not shut down within {:?}, killing myself",
-                            shutdown_timeout
-                        );
-                        std::process::exit(1)
-                    }
-                });
+                shutdown.on_signal(&format!("signal {sig:?}"));
             }
         });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _guard = rt.enter();
+        windows_ctrl::install(shutdown)?;
     }
 
     let result = rt.block_on(async_main(opts, token.clone()));
@@ -880,7 +872,81 @@ fn main() -> anyhow::Result<()> {
         // cancellation error, but it must still produce a successful process
         // exit after the session has flushed its state.
         Err(e) if librtbit_core::spawn_utils::is_cancelled(&e) => std::process::exit(0),
+        Err(e) if e.is::<daemon_state::AlreadyRunning>() => {
+            eprintln!("rtbit: {e}");
+            std::process::exit(daemon_state::EXIT_ALREADY_RUNNING)
+        }
         Err(_) => std::process::exit(1),
+    }
+}
+
+/// Shared by the Unix signal path and the Windows console-ctrl handler. The first event cancels
+/// the shutdown token (the HTTP API stops, then the session saves its state) and arms a
+/// watchdog that exits after `shutdown_timeout`; a second event exits at once.
+#[derive(Clone)]
+struct GracefulShutdown {
+    token: CancellationToken,
+    shutdown_complete: Arc<AtomicBool>,
+    shutdown_timeout: Duration,
+    triggered: Arc<AtomicBool>,
+}
+
+impl GracefulShutdown {
+    fn on_signal(&self, what: &str) {
+        if self.triggered.swap(true, Ordering::AcqRel) {
+            warn!("received {what}, forcing shutdown");
+            std::process::exit(1)
+        }
+        warn!(
+            "received {what}, trying to shut down gracefully (timeout {:?})",
+            self.shutdown_timeout
+        );
+        self.token.cancel();
+
+        let shutdown_complete = self.shutdown_complete.clone();
+        let shutdown_timeout = self.shutdown_timeout;
+        std::thread::spawn(move || {
+            std::thread::sleep(shutdown_timeout);
+            if !shutdown_complete.load(Ordering::Acquire) {
+                warn!(
+                    "could not shut down within {:?}, killing myself",
+                    shutdown_timeout
+                );
+                std::process::exit(1)
+            }
+        });
+    }
+}
+
+/// Graceful stop on Windows: Ctrl+C, Ctrl+Break, console close and system shutdown/logoff all
+/// cancel the same token the Unix SIGINT/SIGTERM path does.
+#[cfg(target_os = "windows")]
+mod windows_ctrl {
+    use super::GracefulShutdown;
+    use tokio::signal::windows;
+
+    /// Must be called inside the runtime context. Registration happens synchronously, so the
+    /// handlers are live before `async_main` starts.
+    pub(super) fn install(shutdown: GracefulShutdown) -> anyhow::Result<()> {
+        let mut ctrl_c = windows::ctrl_c()?;
+        let mut ctrl_break = windows::ctrl_break()?;
+        let mut ctrl_close = windows::ctrl_close()?;
+        let mut ctrl_shutdown = windows::ctrl_shutdown()?;
+        let mut ctrl_logoff = windows::ctrl_logoff()?;
+        tokio::spawn(async move {
+            loop {
+                let what = tokio::select! {
+                    Some(()) = ctrl_c.recv() => "CTRL_C",
+                    Some(()) = ctrl_break.recv() => "CTRL_BREAK",
+                    Some(()) = ctrl_close.recv() => "CTRL_CLOSE",
+                    Some(()) = ctrl_shutdown.recv() => "CTRL_SHUTDOWN",
+                    Some(()) = ctrl_logoff.recv() => "CTRL_LOGOFF",
+                    else => break,
+                };
+                shutdown.on_signal(what);
+            }
+        });
+        Ok(())
     }
 }
 
@@ -1172,6 +1238,15 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                 sopts.fastresume_validation_denom = start_opts.fastresume_validation_denom;
                 sopts.completed_folder = start_opts.completed_folder.as_deref().map(PathBuf::from);
 
+                // One server per run directory: the JSON persistence folder, or the
+                // credentials directory when state lives elsewhere. Held until this scope
+                // ends, which also removes daemon.json on a clean exit.
+                let run_dir = match &sopts.persistence {
+                    Some(SessionPersistenceConfig::Json { folder: Some(f) }) => f.clone(),
+                    _ => credentials_dir(),
+                };
+                let mut run_dir_lock = daemon_state::RunDirLock::acquire(&run_dir)?;
+
                 let startup = StartupInfo::new(&sopts, Some(start_opts.output_folder.clone()));
                 let session =
                     Session::new_with_opts(PathBuf::from(&start_opts.output_folder), sopts)
@@ -1194,6 +1269,14 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                     startup,
                 )
                 .await?;
+                let (bound_addr, http_api_fut) = http_api_fut;
+                run_dir_lock.write_state(bound_addr).with_context(|| {
+                    format!(
+                        "cannot write {} in {}",
+                        daemon_state::STATE_FILE,
+                        run_dir_lock.run_dir().display()
+                    )
+                })?;
 
                 let result = http_api_fut.await;
                 // The signal handler cancels the HTTP API, so this also runs on
@@ -1280,7 +1363,8 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                     log_config,
                     startup,
                 )
-                .await?;
+                .await?
+                .1;
                 librtbit_spawn(debug_span!("http_api"), "http_api", http_api_fut);
             }
 
@@ -1401,7 +1485,8 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                 log_config,
                 startup,
             )
-            .await?;
+            .await?
+            .1;
 
             let (create_result, _) = session
                 .create_and_serve_torrent(
@@ -1531,6 +1616,23 @@ fn run_auth_command(opts: &AuthOpts) -> anyhow::Result<()> {
             );
             println!("restart rtbit so a running server picks them up");
         }
+        AuthSubcommand::Provision(account) => {
+            anyhow::ensure!(!account.username.is_empty(), "username must not be empty");
+            let password = read_password_from_stdin()?;
+
+            let dir = credentials_dir();
+            let created = CredentialStore::provision(dir.clone(), &account.username, &password)
+                .with_context(|| format!("cannot write credentials to {}", dir.display()))?;
+            if created {
+                println!("provisioned admin user {}", account.username);
+            } else {
+                eprintln!(
+                    "credentials already exist in {}; nothing changed",
+                    dir.join("credentials.json").display()
+                );
+                std::process::exit(EXIT_ALREADY_PROVISIONED);
+            }
+        }
         AuthSubcommand::SetReadOnlyUser(account) => {
             anyhow::ensure!(!account.username.is_empty(), "username must not be empty");
             let password = read_password_from_stdin()?;
@@ -1557,6 +1659,9 @@ fn run_auth_command(opts: &AuthOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Exit code of `rtbit auth provision` when credentials already exist.
+const EXIT_ALREADY_PROVISIONED: i32 = 4;
+
 /// Reads one line from stdin, so a password never appears in argv.
 fn read_password_from_stdin() -> anyhow::Result<String> {
     let mut line = String::new();
@@ -1576,7 +1681,10 @@ async fn start_http_api(
     opts: &Opts,
     log_config: InitLoggingResult,
     startup: StartupInfo,
-) -> anyhow::Result<impl Future<Output = anyhow::Result<()>> + use<> + 'static> {
+) -> anyhow::Result<(
+    SocketAddr,
+    impl Future<Output = anyhow::Result<()>> + use<> + 'static,
+)> {
     let api = Api::new(
         session.clone(),
         Some(log_config.rust_log_reload_tx),
@@ -1655,7 +1763,7 @@ async fn start_http_api(
     let upnp_router = upnp_server.as_mut().and_then(|s| s.take_router().ok());
     let http_api_fut = http_api.make_http_api_and_run(listener, upnp_router);
 
-    Ok(async move {
+    Ok((listen_addr, async move {
         let res = match upnp_server {
             Some(srv) => {
                 let upnp_fut = srv.run_ssdp_forever();
@@ -1671,7 +1779,7 @@ async fn start_http_api(
             },
         };
         res.context("error running server")
-    })
+    }))
 }
 
 async fn stats_printer(session: Arc<Session>) -> Result<(), &'static str> {
