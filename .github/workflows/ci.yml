@@ -121,7 +121,6 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, linux, rust-heavy]
     env:
-      CARGO_INCREMENTAL: 0
       # Restore the cache on every run, but only save it from the queue and
       # manual runs. A PR run is untrusted input; letting it write the shared
       # key would let one PR evict or poison what everyone else restores.
