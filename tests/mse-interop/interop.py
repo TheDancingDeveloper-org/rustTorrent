@@ -285,6 +285,13 @@ def cell(rt_mode, qb_mode):
             end = time.monotonic() + DEADLINE
             while counters()["mse_fail"] < 1 and time.monotonic() < end:
                 time.sleep(1)
+            # Outcome, not just time: the stall must be the failed handshake.
+            if counters()["mse_fail"] < 1:
+                problems.append(f"no mse_fail within {DEADLINE:.0f}s: the stall is not an MSE handshake failure")
+        # A stall must never be rtbit rejecting a plaintext peer: qBittorrent does
+        # not connect in here, so mse_in_rejected_plain stays 0 (checked below).
+        # ("disabled", "required") has no rtbit-side counter: rtbit sends plain
+        # and qBittorrent drops it, so only the window and zero counters show it.
         # Absence can only be shown over a window.
         time.sleep(STALL_WINDOW)
         s = stats()

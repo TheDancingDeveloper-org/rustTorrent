@@ -324,6 +324,9 @@ pub(crate) struct PrefixedRead<R> {
     prefix: Vec<u8>,
     pos: usize,
     inner: R,
+    /// An inner read error that arrived while topping up after the prefix.
+    /// The prefix bytes are returned first; the error surfaces on the next read.
+    deferred_err: Option<std::io::Error>,
 }
 
 impl<R> PrefixedRead<R> {
@@ -332,6 +335,7 @@ impl<R> PrefixedRead<R> {
             prefix,
             pos: 0,
             inner,
+            deferred_err: None,
         }
     }
 }
@@ -343,6 +347,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for PrefixedRead<R> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
+        if let Some(e) = this.deferred_err.take() {
+            return Poll::Ready(Err(e));
+        }
         if this.pos < this.prefix.len() {
             let n = (this.prefix.len() - this.pos).min(buf.remaining());
             buf.put_slice(&this.prefix[this.pos..this.pos + n]);
@@ -358,6 +365,12 @@ impl<R: AsyncRead + Unpin> AsyncRead for PrefixedRead<R> {
             if buf.remaining() > 0 {
                 return match Pin::new(&mut this.inner).poll_read(cx, buf) {
                     Poll::Pending => Poll::Ready(Ok(())),
+                    // The prefix is already in `buf`: hand it over and report
+                    // the error on the next read instead of dropping the prefix.
+                    Poll::Ready(Err(e)) => {
+                        this.deferred_err = Some(e);
+                        Poll::Ready(Ok(()))
+                    }
                     ready => ready,
                 };
             }
@@ -448,6 +461,16 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for Rc4Write<W> {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let this = self.get_mut();
+        if this.pending_accepted > buf.len() {
+            // The held ciphertext stands for `pending_accepted` plaintext bytes;
+            // a shorter retry buffer could not be acknowledged without
+            // reporting more than it holds. Callers must retry with the same
+            // buffer, so refuse instead of returning `n > buf.len()`.
+            return Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Rc4Write retried with a shorter buffer than the pending write",
+            )));
+        }
         if this.pending_accepted == 0 {
             if buf.is_empty() {
                 return Poll::Ready(Ok(0));
@@ -577,6 +600,80 @@ mod tests {
         assert_eq!(&buf[..20], PLAINTEXT_HANDSHAKE_PREFIX);
         assert_eq!(&buf[20..n], rest);
         assert_eq!(r.read(&mut buf).await.unwrap(), 0);
+    }
+
+    /// Inner writer that returns `Pending` on its first write, then accepts all.
+    struct StallOnce {
+        stalled: bool,
+        written: Vec<u8>,
+    }
+
+    impl AsyncWrite for StallOnce {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if !self.stalled {
+                self.stalled = true;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            self.written.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn rc4_write_never_acknowledges_more_than_the_buffer() {
+        let mut w = Rc4Write::new(
+            StallOnce {
+                stalled: false,
+                written: Vec::new(),
+            },
+            Rc4::new_discarded(b"k"),
+        );
+        let long = [1u8; 100];
+        let short = [1u8; 10];
+        // First poll stalls, leaving 100 bytes of ciphertext held.
+        let first =
+            std::future::poll_fn(|cx| Poll::Ready(Pin::new(&mut w).poll_write(cx, &long))).await;
+        assert!(first.is_pending());
+        // Abandoned; the retry carries a shorter buffer.
+        let retry = std::future::poll_fn(|cx| Pin::new(&mut w).poll_write(cx, &short)).await;
+        match retry {
+            Ok(n) => assert!(n <= short.len(), "acknowledged {n} > {}", short.len()),
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput),
+        }
+    }
+
+    /// Read that fails on first poll.
+    struct FailRead;
+
+    impl AsyncRead for FailRead {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::other("boom")))
+        }
+    }
+
+    #[tokio::test]
+    async fn prefixed_read_returns_prefix_before_inner_error() {
+        let mut r = PrefixedRead::new(PLAINTEXT_HANDSHAKE_PREFIX.to_vec(), FailRead);
+        let mut buf = [0u8; 256];
+        let n = r.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], PLAINTEXT_HANDSHAKE_PREFIX);
+        let err = r.read(&mut buf).await.unwrap_err();
+        assert_eq!(err.to_string(), "boom");
     }
 
     #[test]
