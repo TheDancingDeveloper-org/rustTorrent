@@ -979,7 +979,7 @@ impl PeerHandler {
 
     /// Re-request the chunks this peer rejected, for pieces it still owns.
     /// A piece that was stolen, released or completed meanwhile is skipped:
-    /// its new owner requests the whole piece. Returns `Ok(false)` if the peer
+    /// its new owner requests only the chunks not yet received. Returns `Ok(false)` if the peer
     /// is gone.
     async fn request_rejected_chunks(&self) -> crate::Result<bool> {
         let rejected = std::mem::take(&mut self.lock_write("take rejected_chunks").rejected_chunks);
