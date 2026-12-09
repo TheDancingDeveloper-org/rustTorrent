@@ -20,7 +20,6 @@ fail() {
 artifacts=(
   "rtbit-$tag-linux-x86_64"
   "rtbit-$tag-service-files.tar.gz"
-  "rtbit-$tag-vendor.tar.xz"
   "rtbit-$tag-windows-x86_64.exe"
 )
 mkdir "$work/full"
@@ -29,7 +28,7 @@ for i in "${!artifacts[@]}"; do
 done >"$work/full/SHA256SUMS-$tag.txt"
 sha() { printf '%064d' "$1"; }
 
-for channel in aur homebrew flatpak winget; do
+for channel in aur homebrew winget; do
   out="$work/out-$channel"
   bash "packaging/scripts/render-$channel.sh" "$tag" "$work/full" "$out" >/dev/null ||
     fail "render-$channel.sh failed on a complete checksum file"
@@ -45,8 +44,7 @@ grep -qF "$(sha 1)" "$work/out-homebrew/rtbit.rb" || fail "homebrew: wrong linux
 grep -qF "$(sha 1)" "$work/out-aur/PKGBUILD" || fail "aur: wrong binary checksum"
 grep -qF "$(sha 2)" "$work/out-aur/PKGBUILD" || fail "aur: wrong service-files checksum"
 grep -q 'pkgver=9.9.9rc.1' "$work/out-aur/PKGBUILD" || fail "aur: pkgver keeps the hyphen"
-grep -rqF "$(sha 3)" "$work/out-flatpak" || fail "flatpak: wrong vendor checksum"
-grep -rqiF "$(sha 4)" "$work/out-winget" || fail "winget: wrong exe checksum"
+grep -rqiF "$(sha 3)" "$work/out-winget" || fail "winget: wrong exe checksum"
 
 # Each renderer refuses a checksum file that lacks its artifact.
 check_missing() {
@@ -60,7 +58,6 @@ check_missing() {
 }
 check_missing homebrew "rtbit-$tag-linux-x86_64"
 check_missing aur "rtbit-$tag-service-files.tar.gz"
-check_missing flatpak "rtbit-$tag-vendor.tar.xz"
 check_missing winget "rtbit-$tag-windows-x86_64.exe"
 
 echo "packaging renderers: all checks passed"
