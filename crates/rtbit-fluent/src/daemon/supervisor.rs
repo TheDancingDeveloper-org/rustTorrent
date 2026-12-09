@@ -17,7 +17,7 @@ use super::locate::locate_rtbit;
 use super::paths::DaemonPaths;
 use super::port::{pick_port, port_is_free};
 use super::restart::{CRASH_WINDOW, CrashTracker, MAX_CRASHES, RestartDecision};
-use super::state::{DaemonState, LocalDaemonSettings, read_state};
+use super::state::{DaemonState, LocalDaemonSettings, pid_alive, read_state};
 
 /// `rtbit server start` exit code when another server holds the run-dir lock (WI-5410).
 const EXIT_ALREADY_RUNNING: i32 = 3;
@@ -86,15 +86,29 @@ impl RunningDaemon {
     }
 }
 
-/// The daemon serving `run_dir`, if one is up: its `daemon.json` names an address that answers
-/// `/healthz`.
+/// The daemon serving `run_dir`, if one is up and is ours: see [`is_our_daemon`].
 ///
 /// This never touches `rtbit.lock`. Probing the lock means briefly taking it, and a concurrent
 /// `rtbit server start` that tried its own lock in that instant would exit 3 (WI-5424). A daemon
 /// that holds the lock but is not healthy yet is not reported; spawning ours then exits 3, and
 /// [`Worker::await_attach`] waits for the other one.
 fn live_state(run_dir: &std::path::Path) -> Option<DaemonState> {
-    read_state(run_dir).filter(|state| http::healthz(connect_addr(state.http_addr)))
+    read_state(run_dir).filter(is_our_daemon)
+}
+
+/// The rtbit that wrote `state` is still running and is what answers on its address: the pid is
+/// alive and `/healthz` returns the instance id from `daemon.json`.
+///
+/// A healthy reply alone is not enough. `daemon.json` stays behind when rtbit dies uncleanly
+/// (crash, the Windows job-object kill, power loss), and whatever later listens on that port (a
+/// user's own rtbit, any web server, another user's listener) would otherwise be taken for our
+/// daemon and sent the admin password. Nothing that fails this check is ever signed in to or
+/// asked to shut down. The id is an identity check, not a secret.
+fn is_our_daemon(state: &DaemonState) -> bool {
+    !state.instance_id.is_empty()
+        && pid_alive(state.pid)
+        && http::healthz_instance(connect_addr(state.http_addr)).as_deref()
+            == Some(state.instance_id.as_str())
 }
 
 fn connect_addr(addr: SocketAddr) -> SocketAddr {
@@ -284,6 +298,12 @@ impl DaemonSupervisor {
     pub fn credentials(&self) -> Option<(String, AdminPassword)> {
         let password = self.shared.lock().password.clone()?;
         Some((self.username.clone(), password))
+    }
+
+    /// Use `password` from now on (sign-in, shutdown): the user signed in with it after the stored
+    /// one was refused. Clears an [`DaemonNotice::ExistingCredentials`] state's missing password.
+    pub fn set_password(&self, password: AdminPassword) {
+        self.shared.lock().password = Some(password);
     }
 
     /// The folder holding `rtbit.log`, for the "Open logs" button.
@@ -488,6 +508,9 @@ impl Worker {
         let Some(password) = self.shared.lock().password.clone() else {
             return;
         };
+        if !is_our_daemon(live.state()) {
+            return;
+        }
         let addr = connect_addr(live.state().http_addr);
         if let Ok(http::Login::Refused(_)) = http::login(addr, &self.config.username, &password) {
             self.shared.lock().password = None;
@@ -540,7 +563,7 @@ impl Worker {
             }
             if let Some(state) = read_state(&run_dir)
                 && state.pid == pid
-                && http::healthz(connect_addr(state.http_addr))
+                && is_our_daemon(&state)
             {
                 return Ok(Live::Owned(spawned, state));
             }
@@ -585,12 +608,14 @@ impl Worker {
                 Live::Attached(state) => {
                     // Another daemon took the run dir (the old one exited and something
                     // started a new one): attach again rather than watch a stale address.
-                    if read_state(&run_dir).is_some_and(|now| now.pid != state.pid) {
+                    if read_state(&run_dir).is_some_and(|now| {
+                        now.pid != state.pid || now.instance_id != state.instance_id
+                    }) {
                         return Ended::Crashed("the attached daemon was replaced".into());
                     }
                 }
             }
-            if http::healthz(connect_addr(live.state().http_addr)) {
+            if is_our_daemon(live.state()) {
                 unhealthy = 0;
                 continue;
             }
@@ -622,7 +647,14 @@ impl Worker {
 
     /// `POST /api/v2/app/shutdown`, wait up to the shutdown timeout, then kill.
     fn graceful_stop(&self, mut live: Live) -> StopOutcome {
-        let password = self.shared.lock().password.clone();
+        // Re-check right before sending the password: the daemon may have gone and something
+        // else taken its port since the last health poll.
+        let password = self
+            .shared
+            .lock()
+            .password
+            .clone()
+            .filter(|_| is_our_daemon(live.state()));
         let asked = password.is_some_and(|password| {
             http::shutdown(
                 connect_addr(live.state().http_addr),
@@ -638,7 +670,7 @@ impl Worker {
             while Instant::now() < deadline {
                 let exited = match &mut live {
                     Live::Owned(spawned, _) => matches!(spawned.child.try_wait(), Ok(Some(_))),
-                    Live::Attached(state) => !http::healthz(connect_addr(state.http_addr)),
+                    Live::Attached(state) => !is_our_daemon(state),
                 };
                 if exited {
                     return StopOutcome::Graceful;
@@ -669,41 +701,106 @@ fn running(live: &Live) -> RunningDaemon {
 
 #[cfg(test)]
 mod tests {
-    use super::{connect_addr, live_state};
+    use super::{Shared, SupervisorConfig, Worker, connect_addr, live_state};
+    use crate::daemon::credentials::AdminPassword;
+    use crate::daemon::launch::Launcher;
+    use crate::daemon::paths::DaemonPaths;
     use crate::daemon::state::STATE_FILE;
     use std::fs::{File, TryLockError};
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     /// Held by a running `rtbit server start`.
     const LOCK_FILE: &str = "rtbit.lock";
 
-    /// A loopback listener that answers every request with `200 OK`, like rtbit's `/healthz`.
-    fn healthy_server() -> std::net::SocketAddr {
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A loopback listener that answers every request with `200 OK`, like rtbit's `/healthz`,
+    /// carrying `instance` in the instance-id header when given. Counts requests to the sign-in
+    /// path, so a test can assert no credentials were sent.
+    fn healthy_server_with(instance: Option<&str>) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let logins = Arc::new(AtomicUsize::new(0));
+        let header = instance
+            .map(|id| format!("x-rtbit-instance: {id}\r\n"))
+            .unwrap_or_default();
+        let counter = Arc::clone(&logins);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if String::from_utf8_lossy(&buf[..n]).contains("/auth/login") {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
                 let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    format!(
+                        "HTTP/1.1 200 OK\r\n{header}Content-Length: 2\r\nConnection: close\r\n\r\nok"
+                    )
+                    .as_bytes(),
                 );
             }
         });
-        addr
+        (addr, logins)
     }
 
+    /// An rtbit-like `/healthz` with instance id [`ID`].
+    fn healthy_server() -> std::net::SocketAddr {
+        healthy_server_with(Some(ID)).0
+    }
+
+    /// A pid that is certainly not running: a child that has exited and been reaped.
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    /// `daemon.json` naming this test process (alive) with instance id [`ID`].
     fn write_state(dir: &std::path::Path, addr: std::net::SocketAddr) {
+        write_state_with(dir, addr, std::process::id(), ID);
+    }
+
+    fn write_state_with(dir: &std::path::Path, addr: std::net::SocketAddr, pid: u32, id: &str) {
         std::fs::write(
             dir.join(STATE_FILE),
-            format!(r#"{{"pid":7,"http_addr":"{addr}","version":"0.2.0","started_at":"x"}}"#),
+            format!(
+                r#"{{"pid":{pid},"http_addr":"{addr}","version":"0.2.0","started_at":"x","instance_id":"{id}"}}"#
+            ),
         )
         .unwrap();
+    }
+
+    /// A worker whose rtbit binary does not exist, so any spawn fails at once, with a stored
+    /// password ready to be (wrongly) sent.
+    fn worker(home: &std::path::Path) -> Worker {
+        let launcher = Launcher::new(
+            home.join("no-such-rtbit"),
+            DaemonPaths::under(&home.join("app")),
+        );
+        let mut config = SupervisorConfig::new(launcher);
+        config.start_timeout = Duration::from_millis(500);
+        Worker {
+            shared: Arc::new(Shared {
+                inner: Mutex::new(super::Inner {
+                    status: super::DaemonStatus::Starting,
+                    notices: Vec::new(),
+                    password: Some(AdminPassword::generate()),
+                    request: None,
+                }),
+                changed: Condvar::new(),
+            }),
+            config,
+        }
     }
 
     #[test]
@@ -719,6 +816,67 @@ mod tests {
         let addr = healthy_server();
         write_state(dir.path(), addr);
         assert_eq!(live_state(dir.path()).unwrap().http_addr, addr);
+    }
+
+    /// WI-5424 review: a stale daemon.json whose port is now served by something else must
+    /// never be attached to, whatever that listener answers.
+    #[test]
+    fn a_stale_daemon_json_is_never_matched_to_a_foreign_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        // Any web server: 200 for every path, no instance id.
+        let (plain, _) = healthy_server_with(None);
+        write_state(dir.path(), plain);
+        assert_eq!(live_state(dir.path()), None, "200 without an instance id");
+        // Another rtbit (or a copycat): a different instance id.
+        let (other, _) = healthy_server_with(Some("ffffffffffffffffffffffffffffffff"));
+        write_state(dir.path(), other);
+        assert_eq!(live_state(dir.path()), None, "another instance id");
+        // The right id, but the pid in daemon.json is gone.
+        let addr = healthy_server();
+        write_state_with(dir.path(), addr, dead_pid(), ID);
+        assert_eq!(live_state(dir.path()), None, "dead pid");
+        // An older rtbit's file has no id at all.
+        write_state_with(dir.path(), addr, std::process::id(), "");
+        assert_eq!(
+            live_state(dir.path()),
+            None,
+            "no instance id in daemon.json"
+        );
+    }
+
+    /// The same, end to end through `bring_up`: the app does not attach, and never posts the
+    /// stored password to the foreign listener.
+    #[test]
+    fn bring_up_does_not_attach_or_sign_in_to_a_foreign_listener() {
+        let home = tempfile::tempdir().unwrap();
+        let worker = worker(home.path());
+        let run_dir = worker.config.launcher.paths.run_dir();
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let (foreign, logins) = healthy_server_with(None);
+        write_state_with(&run_dir, foreign, dead_pid(), ID);
+
+        let err = match worker.bring_up() {
+            Ok(_) => panic!("attached to a foreign listener"),
+            Err(err) => err,
+        };
+        assert!(err.contains("could not start"), "{err}");
+        assert_eq!(logins.load(Ordering::SeqCst), 0, "credentials were sent");
+    }
+
+    #[test]
+    fn bring_up_attaches_when_the_instance_id_matches() {
+        let home = tempfile::tempdir().unwrap();
+        let worker = worker(home.path());
+        let run_dir = worker.config.launcher.paths.run_dir();
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let (addr, _) = healthy_server_with(Some(ID));
+        write_state_with(&run_dir, addr, std::process::id(), ID);
+
+        match worker.bring_up() {
+            Ok(super::Live::Attached(state)) => assert_eq!(state.http_addr, addr),
+            Ok(_) => panic!("expected to attach, not own"),
+            Err(err) => panic!("did not attach: {err}"),
+        }
     }
 
     /// WI-5424: the probe used to take `rtbit.lock` for an instant, so a daemon starting at that

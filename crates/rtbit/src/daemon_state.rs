@@ -30,6 +30,10 @@ pub struct DaemonState {
     pub version: String,
     /// RFC 3339, UTC.
     pub started_at: String,
+    /// This process's random id, also returned by `GET /healthz` in the
+    /// `x-rtbit-instance` header. A managing app compares the two before it attaches, so a
+    /// stale file never leads it to some other listener on the same port. Not a secret.
+    pub instance_id: String,
 }
 
 /// Another server owns the run directory.
@@ -119,6 +123,7 @@ impl RunDirLock {
             http_addr,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             started_at: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+            instance_id: librtbit::http_api::instance_id().to_owned(),
         };
         let json = serde_json::to_vec_pretty(&state).map_err(io::Error::other)?;
         let tmp = self.run_dir.join("daemon.json.tmp");
@@ -177,6 +182,8 @@ mod tests {
         let written = lock.write_state(addr()).unwrap();
         assert_eq!(read_state(temp.path()), Some(written.clone()));
         assert_eq!(written.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(written.instance_id, librtbit::http_api::instance_id());
+        assert_eq!(written.instance_id.len(), 32);
         drop(lock);
         assert!(!temp.path().join(STATE_FILE).exists());
         // The lock is free again.
@@ -188,7 +195,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(
             temp.path().join(STATE_FILE),
-            r#"{"pid":999999,"http_addr":"127.0.0.1:1","version":"0","started_at":"x"}"#,
+            r#"{"pid":999999,"http_addr":"127.0.0.1:1","version":"0","started_at":"x","instance_id":"00"}"#,
         )
         .unwrap();
         std::fs::write(temp.path().join(LOCK_FILE), "").unwrap();

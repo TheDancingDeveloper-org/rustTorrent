@@ -149,6 +149,27 @@ fn second_server_on_the_same_run_dir_is_refused_and_state_is_cleaned_up() {
     assert!(state["started_at"].as_str().is_some());
     let addr: std::net::SocketAddr = state["http_addr"].as_str().unwrap().parse().unwrap();
     assert_ne!(addr.port(), 0, "the bound port is recorded");
+    // /healthz answers, without credentials, with the instance id from daemon.json.
+    let instance_id = state["instance_id"].as_str().expect("instance_id");
+    assert_eq!(instance_id.len(), 32, "{instance_id}");
+    let healthz = {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        raw.to_ascii_lowercase()
+    };
+    assert!(healthz.starts_with("http/1.1 200"), "{healthz}");
+    assert!(
+        healthz.contains(&format!("x-rtbit-instance: {instance_id}\r\n")),
+        "{healthz}"
+    );
 
     let second = start_server(home.path(), &run_dir, &home.path().join("second.log"))
         .output()

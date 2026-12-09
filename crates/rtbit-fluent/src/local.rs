@@ -18,7 +18,7 @@ use rtbit_ui_core::OsKeychain;
 
 use crate::daemon::{
     AdminPassword, DaemonNotice, DaemonStatus, DaemonSupervisor, Launcher, LocalDaemonSettings,
-    StopOutcome, SupervisorConfig, reset_password,
+    StopOutcome, SupervisorConfig, remember_password, reset_password,
 };
 
 /// How often the UI reads the supervisor's status. Reading is a mutex lock, never a wait.
@@ -36,6 +36,9 @@ pub trait Supervise: Send + 'static {
     fn status(&self) -> DaemonStatus;
     fn credentials(&self) -> Option<(String, AdminPassword)>;
     fn take_notices(&self) -> Vec<DaemonNotice>;
+    /// Keep `password` under `keychain_key` and use it from now on: the user signed in with it
+    /// after the stored one was refused.
+    fn remember_password(&self, keychain_key: &str, password: AdminPassword) -> Result<(), String>;
     /// Blocks until the daemon is down. Background executor only.
     fn stop(self: Box<Self>) -> StopOutcome;
 }
@@ -51,6 +54,12 @@ impl Supervise for DaemonSupervisor {
 
     fn take_notices(&self) -> Vec<DaemonNotice> {
         DaemonSupervisor::take_notices(self)
+    }
+
+    fn remember_password(&self, keychain_key: &str, password: AdminPassword) -> Result<(), String> {
+        remember_password(&OsKeychain, keychain_key, &password)?;
+        self.set_password(password);
+        Ok(())
     }
 
     fn stop(self: Box<Self>) -> StopOutcome {
@@ -353,6 +362,21 @@ impl LocalDaemon {
         self.supervisor.as_ref()?.credentials()
     }
 
+    /// The user signed in to the local daemon through the form with `username` and `password`
+    /// (the stored password was refused, e.g. after `rtbit auth reset-password`). When that is
+    /// the app's account, keep the password under the config's keychain entry so later launches
+    /// sign in on their own instead of hitting the same 401. Returns whether it was kept.
+    pub fn remember_sign_in(&self, username: &str, password: AdminPassword) -> bool {
+        if username != self.config.username {
+            return false;
+        }
+        self.supervisor.as_ref().is_some_and(|supervisor| {
+            supervisor
+                .remember_password(&self.config.keychain_key, password)
+                .is_ok()
+        })
+    }
+
     /// The folder holding `rtbit.log`.
     #[must_use]
     pub fn log_dir(&self) -> PathBuf {
@@ -550,6 +574,8 @@ pub(crate) mod fake {
         pub reset_error: Option<String>,
         /// The keychain entry each reset was asked to write.
         pub reset_keys: Vec<String>,
+        /// `(keychain_key, password)` for each password kept after a form sign-in.
+        pub remembered: Vec<(String, AdminPassword)>,
     }
 
     #[derive(Clone, Default)]
@@ -574,6 +600,19 @@ pub(crate) mod fake {
 
         fn take_notices(&self) -> Vec<DaemonNotice> {
             std::mem::take(&mut self.0.lock().unwrap().notices)
+        }
+
+        fn remember_password(
+            &self,
+            keychain_key: &str,
+            password: AdminPassword,
+        ) -> Result<(), String> {
+            let mut state = self.0.lock().unwrap();
+            state
+                .remembered
+                .push((keychain_key.to_owned(), password.clone()));
+            state.password = Some(password);
+            Ok(())
         }
 
         fn stop(self: Box<Self>) -> StopOutcome {
