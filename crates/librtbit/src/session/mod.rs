@@ -2312,23 +2312,53 @@ impl Session {
             .await
             .with_context(|| format!("error creating completed directory {dest_base:?}"))?;
 
-        let mut copied: Vec<PathBuf> = Vec::new();
-        let copy_result: anyhow::Result<()> = async {
-            for fi in metadata.file_infos.iter() {
-                if fi.attrs.padding {
+        // Resolve what is actually on disk for each file. The metadata already
+        // carries renamed paths (rename_files rewrites `relative_filename`), but
+        // an incomplete file lives under `<name>.part`, and a file that is not
+        // selected (only_files) may be a placeholder or missing altogether.
+        // Unselected files are left where they are; selected files that are
+        // not on disk under either name are skipped rather than failing the
+        // whole move.
+        let only_files = handle.only_files();
+        let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for (idx, fi) in metadata.file_infos.iter().enumerate() {
+            if fi.attrs.padding {
+                continue;
+            }
+            if only_files.as_ref().is_some_and(|o| !o.contains(&idx)) {
+                continue;
+            }
+            let full = current_output.join(&fi.relative_filename);
+            let src = if tokio::fs::try_exists(&full).await.unwrap_or(false) {
+                full
+            } else {
+                let part = crate::storage::filesystem::part_path(&full);
+                if tokio::fs::try_exists(&part).await.unwrap_or(false) {
+                    part
+                } else {
+                    debug!(id, ?full, "file is not on disk, not moving it");
                     continue;
                 }
-                let src = current_output.join(&fi.relative_filename);
-                let dst = dest_base.join(&fi.relative_filename);
+            };
+            let relative = src
+                .strip_prefix(&current_output)
+                .context("bug: file is outside the torrent's folder")?;
+            let dst = dest_base.join(relative);
+            moves.push((src, dst));
+        }
+
+        let mut copied: Vec<PathBuf> = Vec::new();
+        let copy_result: anyhow::Result<()> = async {
+            for (src, dst) in moves.iter() {
                 if let Some(parent) = dst.parent() {
                     tokio::fs::create_dir_all(parent)
                         .await
                         .with_context(|| format!("error creating directory {parent:?}"))?;
                 }
-                tokio::fs::copy(&src, &dst)
+                tokio::fs::copy(src, dst)
                     .await
                     .with_context(|| format!("error copying {src:?} to {dst:?}"))?;
-                copied.push(dst);
+                copied.push(dst.clone());
             }
             Ok(())
         }
@@ -2349,12 +2379,8 @@ impl Session {
 
         // The torrent now reads from `dest_base` and the new location is
         // persisted; drop the old copies.
-        for fi in metadata.file_infos.iter() {
-            if fi.attrs.padding {
-                continue;
-            }
-            let src = current_output.join(&fi.relative_filename);
-            if let Err(e) = tokio::fs::remove_file(&src).await {
+        for (src, _) in moves.iter() {
+            if let Err(e) = tokio::fs::remove_file(src).await {
                 warn!(id, ?src, "error removing source file after copy: {e}");
             }
         }
