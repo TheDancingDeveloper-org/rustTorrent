@@ -250,13 +250,13 @@ fn share_limits_update(preferences: &SetPreferences, current: ShareLimits) -> Sh
             current.max_seeding_time,
             preferences.max_seeding_time_enabled,
             minutes(preferences.max_seeding_time),
-            std::time::Duration::from_secs(1440 * 60),
+            std::time::Duration::from_mins(1440),
         ),
         max_inactive_seeding_time: merge_limit(
             current.max_inactive_seeding_time,
             preferences.max_inactive_seeding_time_enabled,
             minutes(preferences.max_inactive_seeding_time),
-            std::time::Duration::from_secs(1440 * 60),
+            std::time::Duration::from_mins(1440),
         ),
     }
 }

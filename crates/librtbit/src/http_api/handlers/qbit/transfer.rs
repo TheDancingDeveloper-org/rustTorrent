@@ -23,13 +23,15 @@ pub(super) async fn h_transfer_info(State(state): State<Arc<QbitState>>) -> impl
 
 /// Nodes in the DHT routing tables (IPv4 + IPv6); 0 when DHT is disabled.
 pub(super) fn dht_nodes(state: &QbitState) -> u64 {
-    state.api_state.api.api_dht_stats().map_or(0, |s| {
-        (s.routing_table_size + s.routing_table_size_v6) as u64
-    })
+    state
+        .api_state
+        .api
+        .api_dht_stats()
+        .map_or_default(|s| (s.routing_table_size + s.routing_table_size_v6) as u64)
 }
 
 pub(super) fn bps_to_u64(bps: Option<NonZeroU32>) -> u64 {
-    bps.map_or(0, |v| u64::from(v.get()))
+    bps.map_or_default(|v| u64::from(v.get()))
 }
 
 /// Parse a qBittorrent byte-rate limit (0 means unlimited).

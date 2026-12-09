@@ -190,7 +190,7 @@ const PEER_HEALTH_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Long backoff duration assigned to peers whose backoff was exhausted,
 /// so they are retried eventually rather than dropped permanently.
-const FROZEN_PEER_RETRY_INTERVAL: Duration = Duration::from_secs(600);
+const FROZEN_PEER_RETRY_INTERVAL: Duration = Duration::from_mins(10);
 
 pub struct TorrentStateLive {
     pub(crate) peers: PeerStates,

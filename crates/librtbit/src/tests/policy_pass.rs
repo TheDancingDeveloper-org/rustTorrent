@@ -351,7 +351,7 @@ async fn share_limits_and_uploads_survive_restart() -> anyhow::Result<()> {
     let persist = TempDir::with_prefix("policy_share_restart_state")?;
     let limits = ShareLimits {
         max_ratio: Some(1.5),
-        max_seeding_time: Some(Duration::from_secs(3600)),
+        max_seeding_time: Some(Duration::from_hours(1)),
         max_inactive_seeding_time: Some(Duration::from_secs(900)),
     };
 
@@ -720,7 +720,7 @@ async fn share_limits_saved_on_set_survive_drop_without_stop() -> anyhow::Result
     let session = create_session_saving_every(
         payload.path(),
         persist.path(),
-        Duration::from_secs(3600),
+        Duration::from_hours(1),
         kill.clone(),
     )
     .await?;

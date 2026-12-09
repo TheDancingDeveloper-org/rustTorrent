@@ -184,7 +184,7 @@ pub(super) fn build_torrent_info(
     let time_active = now.saturating_sub(added_on);
     let seeding_time = completion_on
         .checked_sub(added_on)
-        .map_or(0, |_| now.saturating_sub(completion_on));
+        .map_or_default(|_| now.saturating_sub(completion_on));
 
     let tracker = handle
         .shared()

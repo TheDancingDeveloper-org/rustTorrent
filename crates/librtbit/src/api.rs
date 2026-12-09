@@ -707,7 +707,9 @@ impl Api {
     }
 
     pub fn api_listen_port(&self) -> u16 {
-        self.session.listen_addr().map_or(0, |addr| addr.port())
+        self.session
+            .listen_addr()
+            .map_or_default(|addr| addr.port())
     }
 
     pub fn api_announce_port(&self) -> u16 {

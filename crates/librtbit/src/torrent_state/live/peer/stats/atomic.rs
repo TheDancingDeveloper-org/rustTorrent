@@ -54,7 +54,7 @@ fn backoff() -> ExponentialBackoff {
         .with_min_delay(Duration::from_secs(10))
         .with_factor(6.)
         .with_jitter()
-        .with_max_delay(Duration::from_secs(3600))
+        .with_max_delay(Duration::from_hours(1))
         .with_total_delay(Some(Duration::from_secs(86400)))
         .without_max_times()
         .build()

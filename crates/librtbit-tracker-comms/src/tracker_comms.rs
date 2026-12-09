@@ -94,7 +94,7 @@ impl TorrentStatsProvider for () {
 type Sender = tokio::sync::mpsc::Sender<SocketAddr>;
 
 const TRACKER_RETRY_BASE: Duration = Duration::from_secs(10);
-const TRACKER_RETRY_CAP: Duration = Duration::from_secs(60 * 60);
+const TRACKER_RETRY_CAP: Duration = Duration::from_mins(60);
 
 fn tracker_retry_delay(failures: u32) -> Duration {
     let exponent = failures.saturating_sub(1).min(31);
@@ -390,7 +390,7 @@ impl TrackerComms {
                     .with_jitter()
                     .with_factor(2.)
                     .with_min_delay(Duration::from_secs(10))
-                    .with_max_delay(Duration::from_secs(60 * 60)),
+                    .with_max_delay(Duration::from_mins(60)),
             )
             .when(|_| self.is_active(&tracker_url, generation))
             .notify(|err, retry_in| {

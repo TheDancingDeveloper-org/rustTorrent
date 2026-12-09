@@ -1116,7 +1116,7 @@ impl DhtWorker {
 
     async fn bootstrap(&self, bootstrap_addrs: &[String]) -> crate::Result<()> {
         let backoff = ExponentialBuilder::new()
-            .with_max_delay(Duration::from_secs(60 * 60))
+            .with_max_delay(Duration::from_mins(60))
             .with_jitter()
             .without_max_times();
 
@@ -1353,7 +1353,7 @@ impl DhtWorker {
             let dht = self.dht.clone();
             async move {
                 // Run GC every 5 minutes to clean up stale peers and tokens.
-                let mut interval = tokio::time::interval(Duration::from_secs(5 * 60));
+                let mut interval = tokio::time::interval(Duration::from_mins(5));
                 // Skip the first immediate tick so we don't GC right at startup.
                 interval.tick().await;
                 loop {

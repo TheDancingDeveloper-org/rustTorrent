@@ -75,7 +75,7 @@ use transfer::*;
 
 /// Idle time after which a compat session cookie stops being accepted. Every
 /// authenticated request refreshes the timestamp (sliding expiry).
-const SESSION_IDLE_TTL: Duration = Duration::from_secs(3600);
+const SESSION_IDLE_TTL: Duration = Duration::from_hours(1);
 
 /// In-memory session store for qBittorrent auth cookies.
 struct QbitSessions {
@@ -501,7 +501,7 @@ fn pref_limit(limit: i64) -> Option<u64> {
 
 /// An rtbit byte-rate limit as preferences report it: 0 means unlimited.
 fn pref_limit_to_qbit(limit: Option<u64>) -> i64 {
-    limit.map_or(0, |n| i64::try_from(n).unwrap_or(i64::MAX))
+    limit.map_or_default(|n| i64::try_from(n).unwrap_or(i64::MAX))
 }
 
 /// The queue limit qBittorrent reports for an rtbit limit: -1 for unlimited.

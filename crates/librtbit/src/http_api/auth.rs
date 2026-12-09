@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
-const ACCESS_TOKEN_TTL: Duration = Duration::from_secs(15 * 60); // 15 minutes
-const REFRESH_TOKEN_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60); // 30 days
+const ACCESS_TOKEN_TTL: Duration = Duration::from_mins(15); // 15 minutes
+const REFRESH_TOKEN_TTL: Duration = Duration::from_hours(30 * 24); // 30 days
 
 /// Prefix on API keys, so `Authorization: Bearer` can tell a key from a session token.
 pub const API_KEY_PREFIX: &str = "rtb_";
@@ -47,7 +47,7 @@ pub struct Caller(pub Role);
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+        .map_or_default(|d| d.as_secs())
 }
 
 /// Tokens and keys are stored by their SHA-256, so a copy of the file cannot be replayed.
@@ -57,7 +57,7 @@ fn sha256_hex(value: &str) -> String {
 
 /// Longest a login may last, however often its refresh tokens are used. Refresh extends a
 /// session only up to this point, so a stolen refresh chain cannot keep a session alive forever.
-const SESSION_MAX_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60); // 30 days
+const SESSION_MAX_LIFETIME: Duration = Duration::from_hours(30 * 24); // 30 days
 
 /// Answers the current credential fingerprint for `role`, or None if that account no longer
 /// exists. Sessions are valid only while this still matches the fingerprint they were issued under.
@@ -419,10 +419,10 @@ impl ApiKeyStore {
 
 const LOGIN_FAILURES_BEFORE_LOCKOUT: u32 = 5;
 const LOGIN_INITIAL_LOCKOUT: Duration = Duration::from_secs(30);
-const LOGIN_MAX_LOCKOUT: Duration = Duration::from_secs(60 * 60);
+const LOGIN_MAX_LOCKOUT: Duration = Duration::from_mins(60);
 /// Failures older than this no longer count towards a lockout. It must be longer than
 /// the longest lockout, or a client that waits out a lockout would start counting afresh.
-const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+const LOGIN_FAILURE_WINDOW: Duration = Duration::from_hours(24);
 /// Most clients tracked at once. When full, the least active quarter is evicted, so memory
 /// stays bounded however many addresses a client cycles through.
 const LOGIN_TRACKED_CLIENTS_MAX: usize = 4096;
