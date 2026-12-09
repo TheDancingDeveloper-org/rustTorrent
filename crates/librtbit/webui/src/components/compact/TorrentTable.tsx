@@ -703,6 +703,12 @@ export const TorrentTable: React.FC<TorrentTableProps> = ({
                     : col.align === "right"
                       ? "text-right"
                       : "text-left";
+                const justifyClass =
+                  col.align === "center"
+                    ? "justify-center"
+                    : col.align === "right"
+                      ? "justify-end"
+                      : "justify-start";
                 const isSortable = col.sortable;
                 const canResize = col.configurable;
                 const ariaSort = !isSortable
@@ -724,7 +730,7 @@ export const TorrentTable: React.FC<TorrentTableProps> = ({
                       <button
                         type="button"
                         onClick={() => handleSort(col.id as TableSortColumn)}
-                        className="inline-flex items-center gap-0.5 rounded focus-ring cursor-pointer hover:text-text"
+                        className={`flex w-full items-center gap-0.5 rounded focus-ring cursor-pointer hover:text-text ${justifyClass}`}
                       >
                         {col.label}
                         <SortIcon
