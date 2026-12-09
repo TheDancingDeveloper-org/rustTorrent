@@ -57,9 +57,18 @@ pub fn healthz(addr: SocketAddr) -> bool {
     request(addr, "GET", "/healthz", &[], b"").is_ok_and(|r| r.status == 200)
 }
 
-/// Sign in to the WebUI API v2 compat layer and ask the daemon to shut down. The daemon stops
-/// the session (persisting it) and then exits. Errors never contain the password.
-pub fn shutdown(addr: SocketAddr, username: &str, password: &AdminPassword) -> Result<(), String> {
+/// The result of a sign-in attempt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Login {
+    /// Signed in; the session id.
+    Accepted(String),
+    /// The daemon answered and refused the credentials (HTTP status).
+    Refused(u16),
+}
+
+/// Sign in to the WebUI API v2 compat layer. `Err` means the daemon could not be asked (or
+/// answered without a session); errors never contain the password.
+pub fn login(addr: SocketAddr, username: &str, password: &AdminPassword) -> Result<Login, String> {
     let form = format!(
         "username={}&password={}",
         form_encode(username),
@@ -72,14 +81,11 @@ pub fn shutdown(addr: SocketAddr, username: &str, password: &AdminPassword) -> R
         &[("Content-Type", "application/x-www-form-urlencoded")],
         form.as_bytes(),
     )
-    .map_err(|err| format!("login for shutdown failed: {err}"))?;
+    .map_err(|err| format!("login failed: {err}"))?;
     if login.status != 200 {
-        return Err(format!(
-            "login for shutdown refused (HTTP {})",
-            login.status
-        ));
+        return Ok(Login::Refused(login.status));
     }
-    let sid = login
+    login
         .headers
         .iter()
         .filter(|(name, _)| name == "set-cookie")
@@ -90,7 +96,20 @@ pub fn shutdown(addr: SocketAddr, username: &str, password: &AdminPassword) -> R
                 .and_then(|pair| pair.trim().strip_prefix("SID="))
                 .map(str::to_owned)
         })
-        .ok_or("login for shutdown returned no session")?;
+        .map(Login::Accepted)
+        .ok_or_else(|| "login returned no session".to_owned())
+}
+
+/// Sign in to the WebUI API v2 compat layer and ask the daemon to shut down. The daemon stops
+/// the session (persisting it) and then exits. Errors never contain the password.
+pub fn shutdown(addr: SocketAddr, username: &str, password: &AdminPassword) -> Result<(), String> {
+    let sid =
+        match login(addr, username, password).map_err(|err| format!("{err} (for shutdown)"))? {
+            Login::Accepted(sid) => sid,
+            Login::Refused(status) => {
+                return Err(format!("login for shutdown refused (HTTP {status})"));
+            }
+        };
     let cookie = format!("SID={sid}");
     let reply = request(
         addr,
