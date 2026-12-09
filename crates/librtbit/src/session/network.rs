@@ -1,6 +1,6 @@
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -17,7 +17,7 @@ use crate::{
     mse_stream::{self, PLAINTEXT_HANDSHAKE_LEN, PLAINTEXT_HANDSHAKE_PREFIX, PrefixedRead},
     read_buf::ReadBuf,
     session::EncryptionMode,
-    stream_connect::ConnectionKind,
+    stream_connect::{ConnectionKind, StreamConnector},
     torrent_state::TorrentStateLive,
     type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite},
     vectored_traits::AsyncReadVectoredIntoCompat,
@@ -67,14 +67,18 @@ impl Session {
     /// else is taken as an MSE handshake. Applies the encryption mode and
     /// returns a stream positioned at the start of the BitTorrent handshake.
     /// Failures are ordinary connection errors, never bans.
+    ///
+    /// Holds only a weak session reference across the reads (see
+    /// [`Self::check_incoming_connection`]).
     async fn detect_incoming_encryption(
-        &self,
+        session: &Weak<Self>,
+        connector: &StreamConnector,
         addr: SocketAddr,
         mut reader: BoxAsyncReadVectored,
         mut writer: BoxAsyncWrite,
         rwtimeout: Duration,
     ) -> anyhow::Result<(BoxAsyncReadVectored, BoxAsyncWrite)> {
-        let mse = self.connector.mse();
+        let mse = connector.mse();
         let mode = mse.mode();
         let mut first = [0u8; 20];
         tokio::time::timeout(rwtimeout, reader.read_exact(&mut first))
@@ -102,7 +106,9 @@ impl Session {
             bail!("closing MSE handshake from {addr}: encryption is disabled");
         };
         let resolver = |req2: &[u8; 20]| -> Option<[u8; 20]> {
-            self.db.read().info_hash_for_mse_req2(req2).map(|ih| ih.0)
+            let session = session.upgrade()?;
+            let ih = session.db.read().info_hash_for_mse_req2(req2);
+            ih.map(|ih| ih.0)
         };
         let est = match tokio::time::timeout(
             rwtimeout,
@@ -125,35 +131,44 @@ impl Session {
         Ok(mse_stream::wrap(reader, writer, est))
     }
 
+    /// Check an incoming connection and find the live torrent it is for.
+    ///
+    /// Takes a weak session reference and only upgrades it for the synchronous
+    /// checks, never across a network read. A strong reference held across the
+    /// handshake reads (up to `read_write_timeout` each) would keep a dropped
+    /// session, and with it every task its drop guard cancels, alive until a
+    /// silent peer timed out. That happens on uTP, where a peer whose session
+    /// went away never closes the stream (WI-5295).
     pub(super) async fn check_incoming_connection(
-        self: Arc<Self>,
+        session: Weak<Self>,
         addr: SocketAddr,
         kind: ConnectionKind,
         reader: BoxAsyncReadVectored,
         writer: BoxAsyncWrite,
     ) -> anyhow::Result<(Arc<TorrentStateLive>, CheckedIncomingConnection)> {
-        let rwtimeout = self
+        let this = session.upgrade().context("session is dead")?;
+        let rwtimeout = this
             .peer_opts
             .read_write_timeout
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let incoming_ip = addr.ip();
-        if self.blocklist.read().has(incoming_ip) {
-            self.stats
+        if this.blocklist.read().has(incoming_ip) {
+            this.stats
                 .counters
                 .blocked_incoming
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             bail!("Incoming ip {incoming_ip} is in blocklist");
         }
-        if self.allowlist.as_ref().is_some_and(|l| !l.has(incoming_ip)) {
-            self.stats
+        if this.allowlist.as_ref().is_some_and(|l| !l.has(incoming_ip)) {
+            this.stats
                 .counters
                 .blocked_incoming
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             bail!("Incoming ip {incoming_ip} is not in allowlist");
         }
-        if self.is_peer_banned(incoming_ip) {
-            self.stats
+        if this.is_peer_banned(incoming_ip) {
+            this.stats
                 .counters
                 .blocked_incoming
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -161,9 +176,13 @@ impl Session {
             bail!("Incoming ip {incoming_ip} is banned");
         }
 
-        let (mut reader, writer) = self
-            .detect_incoming_encryption(addr, reader, writer, rwtimeout)
-            .await?;
+        let connector = this.connector.clone();
+        let peer_id = this.peer_id;
+        drop(this);
+
+        let (mut reader, writer) =
+            Self::detect_incoming_encryption(&session, &connector, addr, reader, writer, rwtimeout)
+                .await?;
 
         let mut read_buf = ReadBuf::new();
         let h = read_buf
@@ -172,16 +191,18 @@ impl Session {
             .context("error reading handshake")?;
         trace!("received handshake from {addr}: {:?}", h);
 
-        if h.peer_id == self.peer_id {
+        if h.peer_id == peer_id {
             bail!("seems like we are connecting to ourselves, ignoring");
         }
 
-        let (id, torrent) = self
+        let this = session.upgrade().context("session is dead")?;
+        let (id, torrent) = this
             .db
             .read()
             .get_by_info_hash(h.info_hash)
             .map(|(id, t)| (id, t.clone()))
             .with_context(|| format!("didn't find a matching torrent {:?}", h.info_hash))?;
+        drop(this);
 
         let live = torrent
             .live_wait_initializing(Duration::from_secs(5))
@@ -224,11 +245,15 @@ impl Session {
                                 }
                             };
                             trace!("accepted connection from {addr}");
-                            let session = session.upgrade().context("session is dead")?;
-                            let span = debug_span!(parent: session.rs(), "incoming", addr=%addr);
+                            let span = {
+                                let session = session.upgrade().context("session is dead")?;
+                                debug_span!(parent: session.rs(), "incoming", addr=%addr)
+                            };
+                            // Weak: an in-flight handshake must not keep the session alive.
+                            let session = session.clone();
                             futs.push(
                                 async move {
-                                    let result = session.check_incoming_connection(addr, A::KIND, Box::new(read), Box::new(write))
+                                    let result = Session::check_incoming_connection(session, addr, A::KIND, Box::new(read), Box::new(write))
                                         .map_err(|e| {
                                             debug!("error checking incoming connection: {e:#}");
                                             e
