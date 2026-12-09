@@ -120,12 +120,21 @@ fn is_our_daemon(state: &DaemonState, rtbit: &std::path::Path) -> bool {
 
 /// Why the daemon holding the run-dir lock could not be attached to. An rtbit from before
 /// instance ids (WI-5424) writes no id, and one from before WI-5410 writes no `daemon.json`:
-/// either is an older rtbit the app cannot manage, and the user has to stop it.
-fn not_attached_reason(state: Option<DaemonState>) -> String {
+/// either is an older rtbit the app cannot manage, and the user has to stop it. A daemon with an
+/// id whose pid runs another executable than the launcher's `rtbit` (another install, a reused
+/// pid) is named as such (WI-5455).
+fn not_attached_reason(state: Option<DaemonState>, rtbit: &std::path::Path) -> String {
     match state {
         Some(state) if state.instance_id.is_empty() && pid_alive(state.pid) => format!(
             "an older rtbit ({}, pid {}) is running; stop it, then start the engine again",
             state.version, state.pid
+        ),
+        Some(state) if pid_alive(state.pid) && !pid_runs(state.pid, rtbit) => format!(
+            "another rtbit ({}, pid {}) is running from a different executable than {}; stop \
+             it, then start the engine again",
+            state.version,
+            state.pid,
+            rtbit.display()
         ),
         None => "another rtbit is running (probably an older version); stop it, then start the \
                  engine again"
@@ -660,7 +669,10 @@ impl Worker {
             }
             std::thread::sleep(STEP);
         }
-        Err(not_attached_reason(read_state(&run_dir)))
+        Err(not_attached_reason(
+            read_state(&run_dir),
+            &self.shared.rtbit,
+        ))
     }
 
     fn monitor(&self, mut live: Live) -> Ended {
@@ -866,14 +878,28 @@ mod tests {
         let addr = healthy_server();
         write_state_with(dir.path(), addr, std::process::id(), "");
         let state = crate::daemon::state::read_state(dir.path());
-        let reason = super::not_attached_reason(state);
+        let reason = super::not_attached_reason(state, &me());
         assert!(reason.contains("older rtbit (0.2.0"), "{reason}");
         assert!(reason.contains("stop it"), "{reason}");
-        let reason = super::not_attached_reason(None);
+        let reason = super::not_attached_reason(None, &me());
         assert!(reason.contains("older version"), "{reason}");
         write_state_with(dir.path(), addr, std::process::id(), ID);
         let state = crate::daemon::state::read_state(dir.path());
-        assert!(super::not_attached_reason(state).contains("/healthz"));
+        assert!(super::not_attached_reason(state, &me()).contains("/healthz"));
+    }
+
+    /// WI-5455 item c: a daemon with an instance id that runs another executable (rejected by
+    /// the executable check) is named, not reported as not answering /healthz.
+    #[test]
+    fn a_daemon_running_another_executable_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        write_state_with(dir.path(), healthy_server(), std::process::id(), ID);
+        let other = dir.path().join("rtbit");
+        std::fs::write(&other, b"").unwrap();
+        let state = crate::daemon::state::read_state(dir.path());
+        let reason = super::not_attached_reason(state, &other);
+        assert!(reason.contains("different executable"), "{reason}");
+        assert!(!reason.contains("/healthz"), "{reason}");
     }
 
     /// The executable of this process, which plays the daemon in these tests.
