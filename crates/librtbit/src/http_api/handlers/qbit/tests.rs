@@ -1534,6 +1534,28 @@ async fn legacy_tag_store_is_imported_once() {
 }
 
 #[tokio::test]
+async fn legacy_tag_store_skips_invalid_tags_and_imports_the_rest() {
+    let (state, session, output) = qbit_state().await;
+    let a = add_paused_torrent(&session, &output, 0x34).await;
+    let path = output.path().join("qbit-tags.json");
+    let oversized = "x".repeat(crate::api::MAX_TAG_NAME_CHARS + 1);
+    let legacy = serde_json::json!({
+        "all": ["movies", oversized.clone(), "a,b"],
+        "per_torrent": {
+            a.info_hash().as_string(): ["hd", oversized, "c,d"],
+        },
+    });
+    std::fs::write(&path, legacy.to_string()).unwrap();
+
+    super::migrate_legacy_tag_store(&state.api_state.api, &path).await;
+
+    assert_eq!(torrent_tags(&a), vec!["hd"]);
+    assert_eq!(session.tags().list(), vec!["hd", "movies"]);
+    assert!(!path.exists());
+    assert!(path.with_extension("json.migrated").exists());
+}
+
+#[tokio::test]
 async fn unreadable_legacy_tag_store_is_left_in_place() {
     let (state, session, output) = qbit_state().await;
     let path = output.path().join("qbit-tags.json");
