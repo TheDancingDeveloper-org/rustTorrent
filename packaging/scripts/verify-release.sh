@@ -10,6 +10,11 @@
 # executable and on the desktop MSI against the public signing certificate, which is read base64 PEM
 # from RUSTTORRENT_AUTHENTICODE_CERT_PEM_B64.
 # Fails closed on any missing file, bad signature or digest mismatch.
+#
+# VERIFY_RELEASE_DRY_RUN=1 skips only the cosign check, for
+# release-dry-run.yml, which has no OIDC identity to sign with; every other
+# check still runs against its throwaway Authenticode certificate. It is
+# refused inside release.yml.
 set -euo pipefail
 
 tag="${1:?usage: verify-release.sh <tag> <dir>}"
@@ -17,15 +22,26 @@ dir="${2:?usage: verify-release.sh <tag> <dir>}"
 : "${RUSTTORRENT_AUTHENTICODE_CERT_PEM_B64:?RUSTTORRENT_AUTHENTICODE_CERT_PEM_B64 is not set}"
 
 sums="$dir/SHA256SUMS-$tag.txt"
-test -f "$sums.sig"
-test -f "$sums.pem"
+test -f "$sums"
 
-cosign verify-blob \
-  --certificate "$sums.pem" \
-  --signature "$sums.sig" \
-  --certificate-identity-regexp '^https://github.com/TheDancingDeveloper-org/rustTorrent/\.github/workflows/release\.yml@refs/(tags|heads)/.+$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  "$sums"
+if [ "${VERIFY_RELEASE_DRY_RUN:-}" = 1 ]; then
+  case "${GITHUB_WORKFLOW_REF:-}" in
+    */.github/workflows/release.yml@*)
+      echo "::error::VERIFY_RELEASE_DRY_RUN is not allowed in release.yml" >&2
+      exit 1
+      ;;
+  esac
+  echo "::warning::dry run: skipping the cosign signature check on $sums"
+else
+  test -f "$sums.sig"
+  test -f "$sums.pem"
+  cosign verify-blob \
+    --certificate "$sums.pem" \
+    --signature "$sums.sig" \
+    --certificate-identity-regexp '^https://github.com/TheDancingDeveloper-org/rustTorrent/\.github/workflows/release\.yml@refs/(tags|heads)/.+$' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    "$sums"
+fi
 
 (cd "$dir" && sha256sum -c "SHA256SUMS-$tag.txt")
 
