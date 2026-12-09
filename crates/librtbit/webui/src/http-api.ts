@@ -40,6 +40,7 @@ import {
 } from "./api-types";
 import { useAuthStore } from "./stores/authStore";
 import { createSession } from "./helper/authSession";
+import { buildUploadTorrentUrl } from "./helper/uploadTorrentUrl";
 
 // --- Auth API types ---
 export interface AuthStatus {
@@ -306,34 +307,7 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
   },
 
   uploadTorrent: (data, opts): Promise<AddTorrentResponse> => {
-    let url = "/torrents?&overwrite=true";
-    if (opts?.list_only) {
-      url += "&list_only=true";
-    }
-    if (opts?.only_files != null) {
-      url += `&only_files=${opts.only_files.join(",")}`;
-    }
-    if (opts?.peer_opts?.connect_timeout) {
-      url += `&peer_connect_timeout=${opts.peer_opts.connect_timeout}`;
-    }
-    if (opts?.peer_opts?.read_write_timeout) {
-      url += `&peer_read_write_timeout=${opts.peer_opts.read_write_timeout}`;
-    }
-    if (opts?.paused) {
-      url += "&paused=true";
-    }
-    if (opts?.initial_peers) {
-      url += `&initial_peers=${opts.initial_peers.join(",")}`;
-    }
-    if (opts?.output_folder) {
-      url += `&output_folder=${opts.output_folder}`;
-    }
-    if (opts?.category) {
-      url += `&category=${encodeURIComponent(opts.category)}`;
-    }
-    if (typeof data === "string") {
-      url += "&is_url=true";
-    }
+    const url = buildUploadTorrentUrl(data, opts);
     return makeRequest("POST", url, data);
   },
 
