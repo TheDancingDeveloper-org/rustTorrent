@@ -67,12 +67,19 @@
       <!-- The daemon the app starts and manages, with an inbound firewall rule
            for the program (TCP and UDP, any port) so peers can connect on the
            BitTorrent listen port. The daemon binds the Web UI to loopback
-           unless remote access is turned on in the app. -->
+           unless remote access is turned on in the app. The rule covers the
+           Domain and Private profiles only (one rule each; the
+           extension's Profile takes a single value): on a Public network (cafe, hotel)
+           Windows keeps blocking inbound, so a Web UI bound to 0.0.0.0 is not
+           exposed there. -->
       <Component Id="RtbitComponent">
         <File Id="RtbitExe" Source="$(BundleDir)\rtbit.exe" KeyPath="yes" />
-        <fw:FirewallException Id="RtbitFirewallRule" Name="rustTorrent daemon (rtbit)"
+        <fw:FirewallException Id="RtbitFirewallRuleDomain" Name="rustTorrent daemon (rtbit)"
                               Description="Inbound BitTorrent connections to the rustTorrent daemon"
-                              Program="[#RtbitExe]" Scope="any" Profile="all" IgnoreFailure="yes" />
+                              Program="[#RtbitExe]" Scope="any" Profile="domain" IgnoreFailure="yes" />
+        <fw:FirewallException Id="RtbitFirewallRulePrivate" Name="rustTorrent daemon (rtbit)"
+                              Description="Inbound BitTorrent connections to the rustTorrent daemon"
+                              Program="[#RtbitExe]" Scope="any" Profile="private" IgnoreFailure="yes" />
       </Component>
 
       <!-- magnet: links open in the desktop app. -->
