@@ -239,3 +239,39 @@ async fn read_only_basic_auth_user_is_limited_to_reads() {
         401
     );
 }
+
+#[tokio::test]
+async fn dht_stats_reports_disabled_and_native_tags_accept_bearer_only_with_credentials() {
+    let config = tempfile::TempDir::with_prefix("auth_mw_tags").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    let keys = ApiKeyStore::load(config.path().to_owned()).unwrap();
+    let (_, key) = keys.create("webui", Role::Admin).unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            api_keys: Some(Arc::new(keys)),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+    let bearer = format!("Bearer {key}");
+
+    // DHT is disabled in this server: a 200 "disabled" state, not a 404.
+    let (status, body) = send(server.addr, "GET", "/dht/stats", Some(&bearer)).await;
+    assert_eq!(status, 200, "body: {body:?}");
+    assert!(body.contains("\"disabled\":true"), "body: {body:?}");
+
+    // The native tag list works with the Web UI's bearer token.
+    let (status, body) = send(server.addr, "GET", "/tags", Some(&bearer)).await;
+    assert_eq!(status, 200, "body: {body:?}");
+    assert!(body.trim().ends_with("[]"), "body: {body:?}");
+
+    // Auth is unchanged: no credentials, no access, on the native route and
+    // on the qbit compat route.
+    assert_eq!(send(server.addr, "GET", "/tags", None).await.0, 401);
+    assert_eq!(send(server.addr, "GET", "/dht/stats", None).await.0, 401);
+    let (status, _) = send(server.addr, "GET", "/api/v2/torrents/tags", None).await;
+    assert!(status == 401 || status == 403, "status: {status}");
+}

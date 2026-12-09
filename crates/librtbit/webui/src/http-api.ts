@@ -477,7 +477,7 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
 
   // Tags ride the compat form endpoints (hashes + comma-separated tags).
   getTags: (): Promise<string[]> => {
-    return makeRequest("GET", "/api/v2/torrents/tags");
+    return makeRequest("GET", "/tags");
   },
   createTags: (tags: string[]): Promise<void> => {
     return postTagForm("/api/v2/torrents/createTags", [], tags);

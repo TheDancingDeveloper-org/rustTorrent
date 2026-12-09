@@ -105,7 +105,6 @@ export const SETTINGS: readonly SettingDefinition[] = [
     id: "pex-enabled",
     tab: "connections",
     label: "Peer exchange (PEX)",
-    restartRequired: true,
     description: "Always on. There is no flag to turn it off.",
   },
   {

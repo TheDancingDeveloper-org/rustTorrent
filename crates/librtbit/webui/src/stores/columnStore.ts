@@ -103,7 +103,7 @@ export const COLUMN_DEFS: ColumnDef[] = [
     label: "Name",
     defaultWidth: 0,
     minWidth: 100,
-    align: "center",
+    align: "left",
     defaultVisible: true,
     configurable: true,
     sortable: true,

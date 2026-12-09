@@ -11,6 +11,9 @@ pub struct StatsSnapshot {
     pub fetched_bytes: u64,
     pub uploaded_bytes: u64,
 
+    /// Pieces held and verified (initial check plus this session). Unlike
+    /// `downloaded_and_checked_pieces`, which counts this session only.
+    pub have_pieces: u64,
     pub downloaded_and_checked_pieces: u64,
     pub total_piece_download_ms: u64,
     pub peer_stats: AggregatePeerStats,

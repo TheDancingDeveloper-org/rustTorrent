@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import { FaArrowDown, FaArrowUp } from "react-icons/fa";
-import { BsPeople, BsClock, BsSpeedometer2, BsHdd, BsDiagram3 } from "react-icons/bs";
+import { BsPeople, BsClock, BsSpeedometer2, BsDiagram3 } from "react-icons/bs";
 import { APIContext } from "../context";
 import { formatBytes } from "../helper/formatBytes";
 import { formatSecondsToTime } from "../helper/formatSecondsToTime";
@@ -30,7 +30,7 @@ const FooterPiece: React.FC<{
 };
 
 function dhtNodeCount(stats: DhtStats | null): number | null {
-  if (!stats) return null;
+  if (!stats || stats.disabled) return null;
   const v4 = Number(stats.routing_table_size ?? 0);
   const v6 = Number(stats.routing_table_size_v6 ?? 0);
   if (!Number.isFinite(v4) || !Number.isFinite(v6)) return null;
@@ -66,7 +66,7 @@ function connectionSummary(stats: ReturnType<typeof useStatsStore.getState>["sta
       title: `No successful session connections (${errors} errors)`,
     };
   }
-  return { label: "disconnected", title: "No session connections yet" };
+  return { label: "no peers", title: "No peer connections made yet" };
 }
 
 export const Footer: React.FC = () => {
@@ -199,11 +199,7 @@ export const Footer: React.FC = () => {
             {formatSecondsToTime(stats.uptime_seconds)}
           </span>
         </FooterPiece>
-        <FooterPiece title="Free disk space is not exposed by the API yet">
-          <BsHdd className="w-3.5 h-3.5 text-tertiary" />
-          <span className="text-tertiary">Free</span>
-          <span className="tabular-nums">n/a</span>
-        </FooterPiece>
+        {/* Free disk space is not exposed by the API yet, so the item is hidden. */}
         <FooterPiece>
           <button
             type="button"

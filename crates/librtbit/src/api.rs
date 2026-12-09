@@ -740,6 +740,10 @@ impl Api {
         Ok(())
     }
 
+    pub fn dht_enabled(&self) -> bool {
+        self.session.get_dht().is_some()
+    }
+
     pub fn api_dht_stats(&self) -> Result<DhtStats> {
         self.session
             .get_dht()

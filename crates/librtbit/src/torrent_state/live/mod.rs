@@ -258,6 +258,9 @@ impl TorrentStateLive {
 
         let have_bytes = paused.chunk_tracker.get_hns().have_bytes;
         let lengths = *paused.chunk_tracker.get_lengths();
+        let have_pieces = paused.chunk_tracker.get_have_pieces().as_slice()
+            [..lengths.total_pieces() as usize]
+            .count_ones() as u64;
 
         // TODO: make it configurable
         let file_priorities = {
@@ -305,6 +308,7 @@ impl TorrentStateLive {
             files: paused.files,
             stats: AtomicStats {
                 have_bytes: AtomicU64::new(have_bytes),
+                have_pieces: AtomicU64::new(have_pieces),
                 ..Default::default()
             },
             lengths,
@@ -580,6 +584,7 @@ impl TorrentStateLive {
             .seed_leecher_counts(self.lengths.total_pieces() as usize);
         StatsSnapshot {
             downloaded_and_checked_bytes: downloaded_bytes,
+            have_pieces: self.stats.have_pieces.load(Relaxed),
             downloaded_and_checked_pieces: self.stats.downloaded_and_checked_pieces.load(Relaxed),
             fetched_bytes: self.stats.fetched_bytes.load(Relaxed),
             uploaded_bytes: self.stats.uploaded_bytes.load(Relaxed),

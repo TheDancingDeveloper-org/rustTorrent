@@ -152,7 +152,7 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
         },
         {
           id: "connections",
-          label: "Connections",
+          label: "Peers & encryption",
           content: <ConnectionTab />,
         },
         {
@@ -192,7 +192,7 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
         },
         {
           id: "connection",
-          label: "Connection",
+          label: "Proxy & filters",
           content: <ProxyFilterTab />,
         },
         {
