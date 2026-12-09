@@ -197,6 +197,8 @@ export interface QueueLimitsConfig {
 }
 
 export interface DhtStats {
+  /** Set (and nothing else) when the server runs with DHT off. */
+  disabled?: boolean;
   id?: string;
   outstanding_requests?: number;
   routing_table_size?: number;
@@ -205,7 +207,7 @@ export interface DhtStats {
   seen_peers?: number;
   have_peers?: number;
   inflight_peers?: number;
-  [key: string]: string | number | undefined;
+  [key: string]: string | number | boolean | undefined;
 }
 
 // Interface for the Torrent Stats API response
@@ -213,6 +215,7 @@ export interface LiveTorrentStats {
   snapshot: {
     have_bytes: number;
     downloaded_and_checked_bytes: number;
+    have_pieces?: number;
     downloaded_and_checked_pieces: number;
     fetched_bytes: number;
     uploaded_bytes: number;
