@@ -37,7 +37,9 @@ fn request(
     stream.write_all(body)?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw)?;
-    parse_response(&raw).ok_or_else(|| std::io::Error::other("malformed HTTP response"))
+    parse_response(&raw).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed HTTP response")
+    })
 }
 
 fn parse_response(raw: &[u8]) -> Option<Response> {
@@ -61,10 +63,15 @@ pub fn healthz_instance(addr: SocketAddr) -> Option<String> {
     healthz_probe(addr).ok().flatten()
 }
 
-/// Like [`healthz_instance`], but tells "could not ask" (`Err`: refused, timed out, a malformed
-/// reply) apart from "something answered without our id" (`Ok(None)`).
+/// Like [`healthz_instance`], but tells "could not ask" (`Err`: refused, timed out, reset)
+/// apart from "something answered without our id" (`Ok(None)`). A reply that is not HTTP is
+/// something else answering on the address, so it is `Ok(None)` too.
 pub fn healthz_probe(addr: SocketAddr) -> std::io::Result<Option<String>> {
-    let reply = request(addr, "GET", "/healthz", &[], b"")?;
+    let reply = match request(addr, "GET", "/healthz", &[], b"") {
+        Ok(reply) => reply,
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => return Ok(None),
+        Err(err) => return Err(err),
+    };
     if reply.status != 200 {
         return Ok(None);
     }

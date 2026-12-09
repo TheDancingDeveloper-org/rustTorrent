@@ -1183,6 +1183,35 @@ mod tests {
         }
     }
 
+    /// WI-5457 note 2: something answering garbage on the daemon's address is a definite
+    /// mismatch, not a failed probe: no password, and the run ends at once.
+    #[test]
+    fn a_malformed_healthz_reply_is_not_ours() {
+        let home = tempfile::tempdir().unwrap();
+        let worker = worker(home.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"SSH-2.0-not-http\r\n");
+            }
+        });
+        let ours = super::DaemonState {
+            pid: std::process::id(),
+            http_addr: addr,
+            version: "0.2.0".into(),
+            started_at: "x".into(),
+            instance_id: ID.into(),
+        };
+        worker.shared.set_running(&super::Live::Attached(ours));
+        assert!(!worker.shared.check_identity(&format!("http://{addr}")));
+        assert!(worker.shared.lock().live.is_none());
+        assert!(worker.shared.lock().identity_failed);
+    }
+
     #[test]
     fn sign_in_urls_are_read_as_socket_addresses() {
         let addr: std::net::SocketAddr = "127.0.0.1:3030".parse().unwrap();
