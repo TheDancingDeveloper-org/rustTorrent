@@ -32,12 +32,6 @@ struct SerializedSessionDatabase {
     torrents: HashMap<usize, SerializedTorrent>,
     #[serde(default)]
     settings: SessionSettings,
-    /// Hashes whose `.bitv` the initial check wrote since the hash's last
-    /// `store`. The initial check of a re-added torrent runs before its record
-    /// lands, so a background delete of an older id for the same hash must
-    /// leave that `.bitv` alone. Cleared by `store`. Not saved.
-    #[serde(skip)]
-    pending_bitv: std::collections::HashSet<Id20>,
 }
 
 pub struct JsonSessionPersistenceStore {
@@ -243,7 +237,6 @@ impl JsonSessionPersistenceStore {
             }
         }
 
-        db_content.pending_bitv.remove(&st.info_hash);
         db_content.torrents.insert(id, st);
         // flush() takes the same lock, so release it first.
         drop(db_content);
@@ -296,14 +289,14 @@ impl BitVFactory for JsonSessionPersistenceStore {
         // to avoid a race where an old flusher's rename steals our temp file before we rename it.
         let tmp_filename = format!("{}.init_tmp", filename.to_str().context("bug")?);
         let data = crate::bitv::bitv_with_header(b.as_raw_slice());
-        // Write under the db lock and mark the file as owned by a torrent
-        // that is not stored yet, so a background delete of an older id for
-        // this hash cannot remove it in between.
-        let mut db_content = self.db_content.write().await;
+        // Write under the db lock so a background delete of an older id for
+        // this hash, which removes files under the same lock, cannot interleave
+        // with the write. The record is always stored before the initial check
+        // runs, so that delete's "added again" recheck keeps this file.
+        let db_content = self.db_content.write().await;
         atomic_write(std::path::Path::new(&tmp_filename), &filename, &data, false)
             .await
             .with_context(|| format!("error writing {filename:?}"))?;
-        db_content.pending_bitv.insert(h);
         drop(db_content);
         trace!(?filename, "stored initial check bitfield");
         Ok(DiskBackedBitV::new(filename.clone(), self.spawner.clone())
@@ -349,13 +342,10 @@ impl SessionPersistenceStore for JsonSessionPersistenceStore {
                 debug!(?id, "torrent was added again, keeping its files");
                 return Ok(());
             }
-            let mut files = vec![self.torrent_bytes_filename(&t.info_hash)];
-            if db_content.pending_bitv.contains(&t.info_hash) {
-                debug!(?id, "a new torrent owns the .bitv, keeping it");
-            } else {
-                files.push(self.bitv_filename(&t.info_hash));
-            }
-            for tf in files {
+            for tf in [
+                self.torrent_bytes_filename(&t.info_hash),
+                self.bitv_filename(&t.info_hash),
+            ] {
                 if let Err(e) = tokio::fs::remove_file(&tf).await {
                     warn!(error=?e, filename=?tf, "error removing");
                 } else {
@@ -950,12 +940,13 @@ mod tests {
         session.stop().await;
     }
 
-    /// The new torrent's `.bitv` is written by the initial check before its
-    /// `store` record lands. A background delete of the old id for the same
-    /// hash that runs in that gap must keep the `.bitv` (WI-5352). Writing
-    /// the `.bitv` first and deleting second is the deterministic form.
-    #[tokio::test]
-    async fn delete_keeps_bitv_written_before_the_new_record() {
+    /// Adds the torrent from the test payload to a fresh session and returns
+    /// the temp dir, the session and its handle.
+    async fn bitv_fixture() -> (
+        tempfile::TempDir,
+        std::sync::Arc<crate::Session>,
+        ManagedTorrentHandle,
+    ) {
         use crate::{AddTorrent, AddTorrentOptions, CreateTorrentOptions, Session, create_torrent};
 
         let dir = tempfile::tempdir().unwrap();
@@ -991,32 +982,66 @@ mod tests {
             .into_handle()
             .unwrap();
         handle.wait_until_initialized().await.unwrap();
+        (dir, session, handle)
+    }
 
+    fn empty_bitfield() -> BF {
+        crate::torrent_state::live::make_piece_bitfield(
+            &librtbit_core::lengths::Lengths::new(32 * 1024, 16_384).unwrap(),
+        )
+    }
+
+    /// Production order: `Session::add_torrent` stores the record, then the
+    /// initial check writes the `.bitv` by hash. Deleting that torrent with no
+    /// metadata update in between must remove its `.bitv` (WI-5352 review).
+    #[tokio::test]
+    async fn delete_after_initial_check_removes_bitv() {
+        let (dir, session, handle) = bitv_fixture().await;
         let store =
             JsonSessionPersistenceStore::new(dir.path().join("db"), BlockingSpawner::new(1))
                 .await
                 .unwrap();
         let h = handle.info_hash();
         store.store(0, &handle).await.unwrap();
-        // The same torrent is added again and its initial check writes the
-        // .bitv before the new record is stored; then the old id's delete runs.
-        let bf = crate::torrent_state::live::make_piece_bitfield(
-            &librtbit_core::lengths::Lengths::new(32 * 1024, 16_384).unwrap(),
-        );
         drop(
             store
-                .store_initial_check(TorrentIdOrHash::Hash(h), bf)
+                .store_initial_check(TorrentIdOrHash::Hash(h), empty_bitfield())
+                .await
+                .unwrap(),
+        );
+        assert!(store.bitv_filename(&h).exists());
+        store.delete(0).await.unwrap();
+        assert!(
+            !store.bitv_filename(&h).exists(),
+            "the deleted torrent's .bitv was left behind"
+        );
+        session.stop().await;
+    }
+
+    /// A re-add stores its new record before its initial check runs, so a
+    /// background delete of the old id that comes after the re-add's check
+    /// keeps the `.bitv` through the "added again" recheck under the lock.
+    #[tokio::test]
+    async fn delete_of_old_id_keeps_bitv_of_the_re_added_torrent() {
+        let (dir, session, handle) = bitv_fixture().await;
+        let store =
+            JsonSessionPersistenceStore::new(dir.path().join("db"), BlockingSpawner::new(1))
+                .await
+                .unwrap();
+        let h = handle.info_hash();
+        store.store(0, &handle).await.unwrap();
+        store.store(1, &handle).await.unwrap();
+        drop(
+            store
+                .store_initial_check(TorrentIdOrHash::Hash(h), empty_bitfield())
                 .await
                 .unwrap(),
         );
         store.delete(0).await.unwrap();
         assert!(
             store.bitv_filename(&h).exists(),
-            "the new torrent's .bitv was removed by the old id's delete"
+            "the re-added torrent's .bitv was removed by the old id's delete"
         );
-
-        // Once the new record lands, deleting it removes the .bitv too.
-        store.store(1, &handle).await.unwrap();
         store.delete(1).await.unwrap();
         assert!(!store.bitv_filename(&h).exists());
         session.stop().await;
