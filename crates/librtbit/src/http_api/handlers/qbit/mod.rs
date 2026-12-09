@@ -168,6 +168,23 @@ struct LegacyTagStore {
     per_torrent: HashMap<String, BTreeSet<String>>,
 }
 
+/// Drop legacy tag names the native API now refuses (a comma, or more than
+/// `MAX_TAG_NAME_CHARS` characters), with a warning each, so one bad name
+/// cannot block the whole import.
+fn importable_legacy_tags(tags: BTreeSet<String>) -> Vec<String> {
+    tags.into_iter()
+        .filter(
+            |tag| match crate::api::validate_new_tags(std::slice::from_ref(tag)) {
+                Ok(()) => true,
+                Err(error) => {
+                    warn!(%tag, %error, "qbit compat: skipping legacy tag");
+                    false
+                }
+            },
+        )
+        .collect()
+}
+
 /// Import a legacy compat tag store into the session's tags, then rename it to
 /// `*.migrated` so the import runs once. Tags for torrents that are no longer
 /// in the session are dropped. A file that cannot be read or parsed is logged
@@ -188,7 +205,7 @@ async fn migrate_legacy_tag_store(api: &Api, path: &Path) {
             return;
         }
     };
-    let all: Vec<String> = legacy.all.into_iter().collect();
+    let all = importable_legacy_tags(legacy.all);
     if let Err(error) = api.api_create_tags(&all).await {
         warn!(%error, "qbit compat: error importing legacy tags");
         return;
@@ -201,7 +218,10 @@ async fn migrate_legacy_tag_store(api: &Api, path: &Path) {
             debug!(%hash, "qbit compat: legacy tags for unknown torrent dropped");
             continue;
         }
-        let tags: Vec<String> = tags.into_iter().collect();
+        let tags = importable_legacy_tags(tags);
+        if tags.is_empty() {
+            continue;
+        }
         if let Err(error) = api.api_add_torrent_tags(idx, &tags).await {
             warn!(%hash, %error, "qbit compat: error importing legacy torrent tags");
         }
