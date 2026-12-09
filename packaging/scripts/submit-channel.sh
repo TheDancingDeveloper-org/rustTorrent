@@ -3,7 +3,7 @@
 #
 #   submit-channel.sh <channel> <tag> <rendered-dir>
 #
-# <channel> is aur, homebrew, winget or flatpak; <rendered-dir> holds the
+# <channel> is aur, homebrew or winget; <rendered-dir> holds the
 # output of the matching render-*.sh, which ran against the verified,
 # cosign-signed SHA256SUMS. Each channel needs its own credential (below). A
 # channel whose credential is unset is skipped with a notice, so a release is
@@ -12,15 +12,12 @@
 #   aur       AUR_SSH_KEY, AUR_KNOWN_HOSTS (pinned host key, fails closed)
 #   homebrew  HOMEBREW_TAP_TOKEN; tap repo HOMEBREW_TAP (default below)
 #   winget    WINGET_TOKEN: a PAT whose owner has a fork of winget-pkgs
-#   flatpak   FLATHUB_TOKEN: a PAT with push access to a fork of the Flathub
-#             app repo (the first Flathub submission is manual)
 set -euo pipefail
 
 channel="${1:?usage: submit-channel.sh <channel> <tag> <rendered-dir>}"
 tag="${2:?usage: submit-channel.sh <channel> <tag> <rendered-dir>}"
 dir="${3:?usage: submit-channel.sh <channel> <tag> <rendered-dir>}"
 version=${tag#v}
-app_id=io.github.TheDancingDeveloper.rustTorrent
 winget_id=TheDancingDeveloper.rustTorrent
 
 skip() {
@@ -101,11 +98,6 @@ case "$channel" in
     fork_pr microsoft/winget-pkgs master \
       "manifests/t/${winget_id%%.*}/${winget_id#*.}/$version" \
       "New version: $winget_id version $version" "$dir"/*.yaml
-    ;;
-  flatpak)
-    [[ -n "${FLATHUB_TOKEN:-}" ]] || skip FLATHUB_TOKEN
-    export GH_TOKEN=$FLATHUB_TOKEN
-    fork_pr "flathub/$app_id" master "" "Update to $version" "$dir"/*
     ;;
   *)
     echo "unknown channel: $channel" >&2
