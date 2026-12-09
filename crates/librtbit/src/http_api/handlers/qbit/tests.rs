@@ -2249,6 +2249,130 @@ mod completed_move {
         session.stop().await;
     }
 
+    /// A file renamed after download is moved from its renamed path.
+    async fn check_completed_move_of_renamed_file(force_copy: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("out");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        session
+            .force_copy_fallback
+            .store(force_copy, std::sync::atomic::Ordering::Relaxed);
+        let handle = add_finished(&session, &data, &["a.bin", "sub/b.bin"]).await;
+        let renamed = std::path::PathBuf::from("renamed/x.bin");
+        let (renamed_id, other) = handle
+            .with_metadata(|m| (0usize, m.file_infos[1].relative_filename.clone()))
+            .unwrap();
+        session
+            .rename_files(&handle, &[(renamed_id, renamed.clone())])
+            .await
+            .unwrap();
+        assert!(data.join(&renamed).exists());
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(handle.output_folder(), completed);
+        for f in [&renamed, &other] {
+            assert!(completed.join(f).exists(), "{f:?} should be in completed");
+            assert!(!data.join(f).exists(), "{f:?} should be gone from source");
+        }
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn cross_device_move_of_renamed_file() {
+        check_completed_move_of_renamed_file(true).await;
+    }
+
+    #[tokio::test]
+    async fn same_filesystem_move_of_renamed_file() {
+        check_completed_move_of_renamed_file(false).await;
+    }
+
+    /// A selective download (only_files, with .part files on) whose unselected
+    /// file never reached disk under its final name: the selected file moves,
+    /// and the unselected one is not created at the destination.
+    async fn check_completed_move_of_only_files_torrent(force_copy: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("out");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        session
+            .force_copy_fallback
+            .store(force_copy, std::sync::atomic::Ordering::Relaxed);
+        for f in ["wanted.bin", "skipped.bin"] {
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::write(data.join(f), vec![0x37; 20 * 1024]).unwrap();
+        }
+        let torrent = create_torrent(
+            &data,
+            CreateTorrentOptions {
+                piece_length: Some(16_384),
+                ..Default::default()
+            },
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap()
+        .as_bytes()
+        .unwrap()
+        .to_vec();
+        // The unselected file was never downloaded.
+        std::fs::remove_file(data.join("skipped.bin")).unwrap();
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(torrent),
+                Some(AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    output_folder: Some(data.to_string_lossy().into_owned()),
+                    only_files_regex: Some("wanted".to_owned()),
+                    part_files: Some(true),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+        handle.wait_until_initialized().await.unwrap();
+        assert_eq!(handle.only_files().map(|o| o.len()), Some(1));
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(handle.output_folder(), completed);
+        assert!(completed.join("wanted.bin").exists());
+        assert!(!data.join("wanted.bin").exists());
+        assert!(
+            !completed.join("skipped.bin").exists(),
+            "unselected file must not be created at the destination"
+        );
+        let skipped_part = completed.join("skipped.bin.part");
+        assert!(
+            std::fs::metadata(&skipped_part).map_or(0, |m| m.len()) == 0,
+            "no unselected data is copied"
+        );
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn cross_device_move_of_only_files_torrent() {
+        check_completed_move_of_only_files_torrent(true).await;
+    }
+
+    #[tokio::test]
+    async fn same_filesystem_move_of_only_files_torrent() {
+        check_completed_move_of_only_files_torrent(false).await;
+    }
+
     #[tokio::test]
     async fn created_torrent_outside_download_folder_is_not_moved() {
         let dir = tempfile::tempdir().unwrap();
