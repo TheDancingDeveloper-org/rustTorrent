@@ -101,6 +101,48 @@ pub fn ensure_provisioned(
     }
 }
 
+/// Replace the admin password with one the user chose (Settings > Web UI), then keep it in the
+/// keychain so the app can still sign in. Run it while the daemon is stopped; the next start
+/// reads the new credentials.
+///
+/// The keychain is written only after `rtbit` accepted the password, so a failed reset leaves
+/// the old, working password in place.
+pub fn reset_password(
+    store: &impl TokenStore,
+    launcher: &Launcher,
+    username: &str,
+    password: &AdminPassword,
+) -> Result<(), String> {
+    let mut child = launcher
+        .reset_password_command(username)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("could not run rtbit auth reset-password: {err}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{}", password.expose());
+    }
+    let status = child
+        .wait()
+        .map_err(|err| format!("rtbit auth reset-password did not finish: {err}"))?;
+    if !status.success() {
+        return Err(format!("rtbit auth reset-password failed ({status})"));
+    }
+    store.store(KEYCHAIN_KEY, password.expose()).ok_or(
+        "the new password is set, but the OS keychain did not keep it: sign in with it yourself",
+    )?;
+    Ok(())
+}
+
+impl AdminPassword {
+    /// A password the user typed. It gets the same redacted `Debug` as a generated one.
+    #[must_use]
+    pub fn from_user(password: String) -> Self {
+        Self(password)
+    }
+}
+
 /// Run `rtbit auth provision -u <username>` with the password on stdin.
 fn provision(
     launcher: &Launcher,
