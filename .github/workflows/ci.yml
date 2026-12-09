@@ -124,9 +124,16 @@ jobs:
       - name: Install gpui system libraries
         shell: bash
         run: |
-          apt-get update
-          apt-get install -y libfontconfig1-dev libxcb1-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev libvulkan-dev libwayland-dev
+          apt_ok=false
+          for attempt in 1 2 3 4 5; do
+            if apt-get update -qq -o Acquire::Retries=5 && apt-get install -y --fix-missing -o Acquire::Retries=5 libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libwayland-dev; then
+              apt_ok=true
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          [[ "$apt_ok" == true ]] || { echo "::error::apt install failed after retries" >&2; exit 1; }
       # `cargo` resolves `--features` against the selected packages, and
       # `default-tls` exists only on `swarmforge` (crates/librtbit) and
       # `rtbit`. Any other crate, and any path that can change how the
@@ -152,7 +159,7 @@ jobs:
         with:
           shared-key: ci
           save-if: ${{ env.RUST_CACHE_SAVE_IF }}
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: cargo-nextest
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -199,7 +206,7 @@ jobs:
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: npm
@@ -219,15 +226,32 @@ jobs:
     if: needs.changes.outputs.webui == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: crates/librtbit/webui/package-lock.json
       - working-directory: crates/librtbit/webui
         run: npm ci --no-audit --no-fund
+      # A stale apt index on the runner makes --with-deps 404 on security
+      # mirrors, so refresh it first, with retries around update + install.
       - working-directory: crates/librtbit/webui
-        run: npx playwright install --with-deps chromium
+        shell: bash
+        run: |
+          sudo=""
+          if [[ "$(id -u)" != 0 ]]; then
+            sudo="sudo -n"
+          fi
+          pw_ok=false
+          for attempt in 1 2 3 4 5; do
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && npx playwright install --with-deps chromium; then
+              pw_ok=true
+              break
+            fi
+            echo "playwright install attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          [[ "$pw_ok" == true ]] || { echo "::error::playwright install failed after retries" >&2; exit 1; }
       - working-directory: crates/librtbit/webui
         run: npm run test:e2e
 
