@@ -86,8 +86,17 @@ impl RunningDaemon {
     }
 }
 
-/// Runs [`is_our_daemon`] on the running daemon; see [`DaemonSupervisor::identity_check`].
-pub type IdentityCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+/// Runs [`is_our_daemon`] on the running daemon and checks that the sign-in URL it is given
+/// points at that daemon; see [`DaemonSupervisor::identity_check`].
+pub type IdentityCheck = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The `host:port` of a sign-in URL such as `http://127.0.0.1:3030/`. `None` for anything that
+/// is not `http://` to a literal socket address: such a URL never matches a daemon.
+fn url_addr(url: &str) -> Option<SocketAddr> {
+    let rest = url.trim().strip_prefix("http://")?;
+    let authority = rest.split('/').next()?;
+    authority.parse().ok()
+}
 
 /// The daemon serving `run_dir`, if one is up and is ours: see [`is_our_daemon`].
 ///
@@ -269,12 +278,16 @@ impl Shared {
         }
     }
 
-    /// See [`DaemonSupervisor::identity_check`].
-    fn check_identity(&self) -> bool {
+    /// See [`DaemonSupervisor::identity_check`]. `url` is where the password is about to go: it
+    /// must be the live daemon's address, so a sign-in aimed at a daemon the supervisor has
+    /// since left (A, while B now runs) fails closed.
+    fn check_identity(&self, url: &str) -> bool {
         let Some(state) = self.lock().live.clone() else {
             return false;
         };
-        if is_our_daemon(&state, &self.rtbit) {
+        if url_addr(url) == Some(connect_addr(state.http_addr))
+            && is_our_daemon(&state, &self.rtbit)
+        {
             return true;
         }
         let mut inner = self.lock();
@@ -373,15 +386,16 @@ impl DaemonSupervisor {
         Some((self.username.clone(), password))
     }
 
-    /// A check to run right before the app signs in with [`credentials`](Self::credentials):
-    /// `true` only while the running daemon still passes [`is_our_daemon`]. The supervisor's
+    /// A check to run right before the app signs in with [`credentials`](Self::credentials),
+    /// given the URL the password will be sent to: `true` only while the running daemon still
+    /// passes [`is_our_daemon`] and that URL's `host:port` is its address. The supervisor's
     /// health poll notices a dead attached daemon only after a few intervals; in that window a
     /// listener that took its port must not get the password. A failed check also ends the run at
     /// once (the supervisor restarts or re-attaches). It blocks on a loopback request: call it off
     /// the UI thread.
     pub fn identity_check(&self) -> IdentityCheck {
         let shared = Arc::clone(&self.shared);
-        Arc::new(move || shared.check_identity())
+        Arc::new(move |url: &str| shared.check_identity(url))
     }
 
     /// Use `password` from now on (sign-in, shutdown): the user signed in with it after the stored
@@ -1046,7 +1060,7 @@ mod tests {
         worker
             .shared
             .set_running(&super::Live::Attached(ours.clone()));
-        assert!(worker.shared.check_identity());
+        assert!(worker.shared.check_identity(&format!("http://{addr}")));
 
         // The listener now answers with another instance id: not ours any more.
         let other = super::DaemonState {
@@ -1056,10 +1070,10 @@ mod tests {
         worker
             .shared
             .set_running(&super::Live::Attached(other.clone()));
-        assert!(!worker.shared.check_identity());
+        assert!(!worker.shared.check_identity(&format!("http://{addr}")));
         assert!(worker.shared.lock().live.is_none());
         assert!(
-            !worker.shared.check_identity(),
+            !worker.shared.check_identity(&format!("http://{addr}")),
             "stays failed until re-attached"
         );
         match worker.monitor(super::Live::Attached(other)) {
@@ -1067,6 +1081,41 @@ mod tests {
             _ => panic!("expected the run to end"),
         }
         assert_eq!(logins.load(Ordering::SeqCst), 0);
+    }
+
+    /// WI-5455 item a: the check compares the sign-in URL with the live daemon's address. A
+    /// sign-in still aimed at another address (the daemon moved within one UI poll) fails
+    /// closed although the live daemon itself is ours.
+    #[test]
+    fn the_identity_check_fails_for_a_sign_in_url_that_is_not_the_live_daemon() {
+        let home = tempfile::tempdir().unwrap();
+        let worker = worker(home.path());
+        let (addr, logins) = healthy_server_with(Some(ID));
+        let ours = super::DaemonState {
+            pid: std::process::id(),
+            http_addr: addr,
+            version: "0.2.0".into(),
+            started_at: "x".into(),
+            instance_id: ID.into(),
+        };
+        worker.shared.set_running(&super::Live::Attached(ours));
+        let elsewhere = std::net::SocketAddr::new(addr.ip(), addr.port().wrapping_add(1));
+        assert!(!worker.shared.check_identity(&format!("http://{elsewhere}")));
+        assert!(!worker.shared.check_identity("http://localhost:1/"));
+        assert_eq!(logins.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn sign_in_urls_are_read_as_socket_addresses() {
+        let addr: std::net::SocketAddr = "127.0.0.1:3030".parse().unwrap();
+        assert_eq!(super::url_addr("http://127.0.0.1:3030"), Some(addr));
+        assert_eq!(super::url_addr("http://127.0.0.1:3030/"), Some(addr));
+        assert_eq!(
+            super::url_addr("http://[::1]:3030"),
+            Some("[::1]:3030".parse().unwrap())
+        );
+        assert_eq!(super::url_addr("https://127.0.0.1:3030"), None);
+        assert_eq!(super::url_addr("http://localhost:3030"), None);
     }
 
     /// WI-5443 review: the monitor consumes a failed identity check when it ends the run, so
@@ -1088,7 +1137,7 @@ mod tests {
         worker
             .shared
             .set_running(&super::Live::Attached(other.clone()));
-        assert!(!worker.shared.check_identity());
+        assert!(!worker.shared.check_identity(&format!("http://{addr}")));
         match worker.monitor(super::Live::Attached(other)) {
             super::Ended::Crashed(reason) => assert!(reason.contains("identity"), "{reason}"),
             _ => panic!("expected the run to end"),

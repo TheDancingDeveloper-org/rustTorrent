@@ -621,7 +621,7 @@ pub(crate) mod fake {
 
         fn identity_check(&self) -> IdentityCheck {
             let state = Arc::clone(&self.0);
-            Arc::new(move || {
+            Arc::new(move |_url: &str| {
                 let mut state = state.lock().unwrap();
                 state.identity_checks += 1;
                 !state.foreign
