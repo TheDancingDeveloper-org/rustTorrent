@@ -81,10 +81,10 @@ Known permission failure modes:
   `prod-mydevenv2` from outside the active session; restarting the current
   container terminates the agent session.
 - Binary releases use the workflow-scoped `GITHUB_TOKEN` with `contents: write`.
-- Container publication uses the repository `GHCR_TOKEN` secret and requires
-  `packages: write`. If GHCR login or publication fails, validate or rotate that
-  repository secret with the destination-organization credential documented in
-  the workspace guidance.
+- Container publication and the weekly GHCR retention job use the
+  workflow-scoped `GITHUB_TOKEN` with `packages: write`. If GHCR login or
+  publication fails, check that the package grants this repository write
+  (retention: admin) access under the package's Actions access settings.
 - Download-host publication uses the repository `DEPLOY_SSH_KEY` secret.
 - Do not restore the retired Woodpecker release path or the revoked
   `GITHUB_PAT` / `GH_RELEASE_TOKEN` credentials.

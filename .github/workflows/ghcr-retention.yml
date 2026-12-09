@@ -1,25 +1,92 @@
 name: GHCR retention policy
 
+# Weekly cleanup of untagged versions of the rusttorrent container package.
+# Uses the workflow GITHUB_TOKEN only (no PAT). The package must grant this
+# repository admin access (package settings -> Manage Actions access).
+#
+# Kept: every tagged version (v*, latest, beta, staging, dev, sha-*), every
+# manifest a tagged image index references (per-platform images, provenance
+# and SBOM attestations), and the 20 newest untagged versions. Only older,
+# unreferenced untagged versions are deleted.
+#
+# actions/delete-package-versions is deliberately not used: it has no dry-run
+# mode and cannot tell that an "untagged" version is a platform or attestation
+# manifest of a tagged multi-arch image, so it would break the published tags.
+
 on:
   schedule:
     - cron: "17 3 * * 0"
   workflow_dispatch:
     inputs:
       apply:
-        description: Apply the reviewed dry-run plan
+        description: Delete the versions (manual runs default to a dry run that only lists them; scheduled runs always delete)
         type: boolean
         default: false
-        required: true
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
+
+concurrency:
+  group: ghcr-retention
+  cancel-in-progress: false
 
 jobs:
   retention:
-    uses: TheDancingDeveloper-org/github-policy/.github/workflows/ghcr-retention-reusable.yml@95b06a3f9a9ac1d8fc0b6e49bc4e027be932d8f2 # main
-    with:
-      packages: "rusttorrent"
-      apply: ${{ inputs.apply || false }}
-    secrets:
-      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ORG: thedancingdeveloper-org
+      PACKAGE: rusttorrent
+      KEEP_UNTAGGED: "20"
+      APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+    steps:
+      - name: Plan and apply untagged-version retention
+        run: |
+          set -euo pipefail
+
+          gh api --paginate "/orgs/$ORG/packages/container/$PACKAGE/versions?per_page=100" \
+            | jq -s 'add' > versions.json
+          echo "versions: $(jq length versions.json)"
+
+          # Anonymous-capable pull token, scoped to this package (public image).
+          reg_token=$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:$ORG/$PACKAGE:pull" | jq -r .token)
+
+          # Digests referenced by the index of every tagged version.
+          : > protected.txt
+          for digest in $(jq -r '.[] | select((.metadata.container.tags | length) > 0) | .name' versions.json); do
+            echo "$digest" >> protected.txt
+            curl -fsS \
+              -H "Authorization: Bearer $reg_token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/$ORG/$PACKAGE/manifests/$digest" \
+              | jq -r '.manifests[]?.digest' >> protected.txt
+          done
+          sort -u protected.txt -o protected.txt
+          echo "protected digests: $(wc -l < protected.txt)"
+
+          # Untagged, newest first; skip the newest N and anything protected.
+          jq -r --argjson keep "$KEEP_UNTAGGED" '
+            [ .[] | select((.metadata.container.tags | length) == 0) ]
+            | sort_by(.created_at) | reverse | .[$keep:][]
+            | [(.id | tostring), .name, .created_at] | @tsv' versions.json > candidates.tsv
+
+          : > delete.tsv
+          while IFS=$'\t' read -r id name created; do
+            if ! grep -qxF "$name" protected.txt; then
+              printf '%s\t%s\t%s\n' "$id" "$name" "$created" >> delete.tsv
+            fi
+          done < candidates.tsv
+          echo "to delete: $(wc -l < delete.tsv)"
+          cat delete.tsv
+
+          if [[ "$APPLY" != "true" ]]; then
+            echo "dry run: nothing deleted (re-run with apply=true to delete)"
+            exit 0
+          fi
+          while IFS=$'\t' read -r id name created; do
+            echo "deleting $id $name"
+            gh api -X DELETE "/orgs/$ORG/packages/container/$PACKAGE/versions/$id"
+          done < delete.tsv
