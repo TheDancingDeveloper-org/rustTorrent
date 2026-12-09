@@ -17,12 +17,9 @@ members = [
     "crates/rtbit-client",
     "crates/rtbit-fluent",
     "crates/rtbit-ui-core",
-    "desktop/src-tauri",
-    "desktop/menu",
 ]
 exclude = ["benchv2", "fuzz"]
 
-# Everything except desktop
 default-members = [
     "crates/rtbit",
 ]
@@ -108,9 +105,6 @@ serde_json = "1"
 serde_with = "3"
 signal-hook = "0.4"
 size_format = "1"
-tauri = "2"
-tauri-build = "2"
-tauri-plugin-shell = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = "1"
