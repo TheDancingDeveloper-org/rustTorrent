@@ -48,10 +48,6 @@ else
     fi
     [[ "$v" == "$rtbit_version" ]] || fail "$manifest version '$v' does not match rtbit '$rtbit_version'"
   done < <(find . -name Cargo.toml -not -path './target/*' -not -path '*/node_modules/*' -not -path './.git/*')
-  desktop_version="$(sed -n 's/^  "version": "\(.*\)",/\1/p' desktop/package.json | head -1)"
-  [[ "$desktop_version" == "$rtbit_version" ]] || fail "desktop/package.json version '$desktop_version' does not match rtbit '$rtbit_version'"
-  lock_version="$(grep -A1 '"name": "rtbit-desktop"' package-lock.json | sed -n 's/.*"version": "\(.*\)".*/\1/p' | head -1)"
-  [[ "$lock_version" == "$rtbit_version" ]] || fail "package-lock.json desktop version '$lock_version' does not match rtbit '$rtbit_version'"
 fi
 
 # No upstream author or personal email in the manifests.
@@ -74,7 +70,7 @@ fi
 
 # Documented paths must point at directories that exist, not the retired
 # ../libs layout. The historical review record is exempt.
-for file in README.md runme.md Makefile desktop/README.md docs/ReleaseProcess.md docs/issues/README.md; do
+for file in README.md runme.md Makefile docs/ReleaseProcess.md docs/issues/README.md; do
   if grep -q 'libs/librtbit' "$file" 2>/dev/null; then
     fail "$file refers to the retired ../libs/librtbit layout"
   fi

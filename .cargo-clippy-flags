@@ -1,1 +1,1 @@
---workspace --exclude rtbit-desktop --no-default-features --features default-tls -- -D warnings
+--workspace --no-default-features --features default-tls -- -D warnings
