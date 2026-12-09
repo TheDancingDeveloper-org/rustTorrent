@@ -3,12 +3,13 @@
 
 use std::io::Write;
 use std::process::Stdio;
+use std::time::Duration;
 
 use rtbit_ui_core::TokenStore;
 
-use super::launch::Launcher;
+use super::launch::{Launcher, StderrTail};
 
-/// Keychain entry that holds the password.
+/// Keychain entry that holds the app's daemon password (the default `SupervisorConfig::keychain_key`).
 pub const KEYCHAIN_KEY: &str = "local-daemon";
 /// The admin account the app creates on its daemon.
 pub const ADMIN_USERNAME: &str = "admin";
@@ -65,9 +66,10 @@ pub fn ensure_provisioned(
     store: &impl TokenStore,
     launcher: &Launcher,
     username: &str,
+    keychain_key: &str,
 ) -> Result<Provisioned, String> {
     let stored = store
-        .load(KEYCHAIN_KEY)
+        .load(keychain_key)
         .ok_or("the OS keychain is not available to keep the daemon password")?;
     if let Some(password) = stored {
         let password = AdminPassword(password);
@@ -80,9 +82,9 @@ pub fn ensure_provisioned(
 
     let password = AdminPassword::generate();
     store
-        .store(KEYCHAIN_KEY, password.expose())
+        .store(keychain_key, password.expose())
         .ok_or("could not save the daemon password in the OS keychain")?;
-    if store.load(KEYCHAIN_KEY).flatten().as_deref() != Some(password.expose()) {
+    if store.load(keychain_key).flatten().as_deref() != Some(password.expose()) {
         return Err("the OS keychain did not keep the daemon password".to_owned());
     }
     match provision(launcher, username, &password)? {
@@ -92,7 +94,7 @@ pub fn ensure_provisioned(
         }),
         ProvisionOutcome::AlreadyProvisioned => {
             // Someone else set the daemon up; our new password is not its password.
-            let _ = store.clear(KEYCHAIN_KEY);
+            let _ = store.clear(keychain_key);
             Ok(Provisioned {
                 password: None,
                 outcome: ProvisionOutcome::AlreadyProvisioned,
@@ -153,9 +155,11 @@ fn provision(
         .provision_command(username)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("could not run rtbit auth provision: {err}"))?;
+    // Read on a thread so a chatty child never blocks; the password goes only to stdin.
+    let stderr = StderrTail::drain(child.stderr.take());
     if let Some(mut stdin) = child.stdin.take() {
         // A write error shows up as the exit status below.
         let _ = writeln!(stdin, "{}", password.expose());
@@ -166,7 +170,10 @@ fn provision(
     match status.code() {
         Some(0) => Ok(ProvisionOutcome::Created),
         Some(EXIT_ALREADY_PROVISIONED) => Ok(ProvisionOutcome::AlreadyProvisioned),
-        _ => Err(format!("rtbit auth provision failed ({status})")),
+        _ => {
+            stderr.settle(Duration::from_millis(500));
+            Err(stderr.explain(format!("rtbit auth provision failed ({status})")))
+        }
     }
 }
 

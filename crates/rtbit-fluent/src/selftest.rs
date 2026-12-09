@@ -1,10 +1,13 @@
-//! `rtbit-fluent --selftest-daemon [--root <dir>]`: the managed daemon without the window.
+//! `rtbit-fluent --selftest-daemon --root <dir>`: the managed daemon without the window.
 //!
-//! The release dry run (Windows runner) and CI use it to prove the supervisor works end to end
-//! against the `rtbit` staged beside the app: it starts the daemon with the real OS keychain,
-//! waits for `Running`, probes `/healthz`, signs in with the provisioned password, then stops it
-//! the way Quit does and checks what is left behind. The keychain entry it creates is deleted at
-//! the end, pass or fail. The password is never printed.
+//! The release dry run (Windows runner) uses it to prove the supervisor works end to end against
+//! the `rtbit` staged beside the app: it starts the daemon with the real OS keychain, waits for
+//! `Running`, probes `/healthz`, signs in with the provisioned password, then stops it the way
+//! Quit does and checks what is left behind. The password is never printed.
+//!
+//! It never touches a real install: `--root` is required and holds every daemon file, rtbit's
+//! credentials included (`RTBIT_CREDENTIALS_DIR`), and the password lives under its own keychain
+//! entry, [`KEYCHAIN_KEY`], which is the only entry it deletes.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -12,27 +15,32 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rtbit_fluent::daemon::{
-    DaemonPaths, DaemonStatus, DaemonSupervisor, KEYCHAIN_KEY, Launcher, StopOutcome,
-    SupervisorConfig, locate_rtbit,
+    DaemonPaths, DaemonStatus, DaemonSupervisor, Launcher, StopOutcome, SupervisorConfig,
+    locate_rtbit,
 };
 use rtbit_ui_core::{OsKeychain, TokenStore};
 
 /// The flag that selects this mode.
 pub const FLAG: &str = "--selftest-daemon";
 
+/// The self-test's own keychain entry, never the app's `local-daemon`.
+const KEYCHAIN_KEY: &str = "selftest-daemon";
+
+/// The file the JSON session persistence writes; its presence after stop is "session persisted".
+const SESSION_FILE: &str = "session.json";
+
 const WAIT: Duration = Duration::from_secs(120);
 
 /// Run the self-test and return the process exit code.
 pub fn run(args: &[String]) -> i32 {
-    let root = args
-        .iter()
-        .position(|arg| arg == "--root")
-        .and_then(|at| args.get(at + 1))
-        .map(PathBuf::from);
-    let outcome = check(root.as_deref());
-    // The keychain is machine state: leave nothing behind whatever happened above.
+    let Some(root) = root_arg(args) else {
+        eprintln!("selftest: {FLAG} needs --root <dir>; it never runs against a real install");
+        return 2;
+    };
+    let outcome = check(&root);
+    // Only the self-test's own entry, whatever happened above.
     if OsKeychain.clear(KEYCHAIN_KEY).is_none() {
-        println!("selftest: warning: could not clear the keychain entry");
+        println!("selftest: warning: could not clear the {KEYCHAIN_KEY} keychain entry");
     }
     match outcome {
         Ok(()) => {
@@ -46,14 +54,30 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-fn check(root: Option<&Path>) -> Result<(), String> {
-    let config = match root {
-        Some(root) => {
-            let rtbit = locate_rtbit().ok_or("rtbit was not found beside rtbit-fluent")?;
-            SupervisorConfig::new(Launcher::new(rtbit, DaemonPaths::under(root)))
-        }
-        None => SupervisorConfig::for_current_user().ok_or("rtbit was not found")?,
-    };
+/// The value after `--root`, when it is there and not empty.
+fn root_arg(args: &[String]) -> Option<PathBuf> {
+    args.iter()
+        .position(|arg| arg == "--root")
+        .and_then(|at| args.get(at + 1))
+        .filter(|root| !root.is_empty() && !root.starts_with("--"))
+        .map(PathBuf::from)
+}
+
+/// The supervisor config for a self-test under `root`: every file there, its own keychain key.
+fn selftest_config(rtbit: PathBuf, root: &Path) -> SupervisorConfig {
+    let mut launcher = Launcher::new(rtbit, DaemonPaths::under(root));
+    launcher.env.push((
+        "RTBIT_CREDENTIALS_DIR".into(),
+        root.join("credentials").into_os_string(),
+    ));
+    let mut config = SupervisorConfig::new(launcher);
+    config.keychain_key = KEYCHAIN_KEY.to_owned();
+    config
+}
+
+fn check(root: &Path) -> Result<(), String> {
+    let rtbit = locate_rtbit().ok_or("rtbit was not found beside rtbit-fluent")?;
+    let config = selftest_config(rtbit, root);
     let run_dir = config.launcher.paths.run_dir();
     println!("selftest: rtbit {}", config.launcher.rtbit.display());
 
@@ -93,13 +117,14 @@ fn check(root: Option<&Path>) -> Result<(), String> {
     if run_dir.join("daemon.json").exists() {
         return Err("daemon.json is still present after stop".into());
     }
-    let persisted = std::fs::read_dir(&run_dir)
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(false);
-    if !persisted {
-        return Err(format!("no session persisted in {}", run_dir.display()));
+    let session_file = run_dir.join(SESSION_FILE);
+    if !session_file.is_file() {
+        return Err(format!(
+            "no session persisted: {} is missing",
+            session_file.display()
+        ));
     }
-    println!("selftest: session persisted in {}", run_dir.display());
+    println!("selftest: session persisted in {}", session_file.display());
     Ok(())
 }
 
@@ -137,4 +162,50 @@ fn sign_in(base_url: &str, user: &str, password: &str) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("sign-in failed: {e}"))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KEYCHAIN_KEY, root_arg, selftest_config};
+    use rtbit_fluent::daemon::KEYCHAIN_KEY as APP_KEY;
+    use std::path::{Path, PathBuf};
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn root_is_required() {
+        assert_eq!(root_arg(&args(&["app", "--selftest-daemon"])), None);
+        assert_eq!(
+            root_arg(&args(&["app", "--selftest-daemon", "--root"])),
+            None
+        );
+        assert_eq!(root_arg(&args(&["app", "--root", ""])), None);
+        assert_eq!(
+            root_arg(&args(&["app", "--root", "--selftest-daemon"])),
+            None
+        );
+        assert_eq!(
+            root_arg(&args(&["app", "--selftest-daemon", "--root", "/t"])),
+            Some(PathBuf::from("/t"))
+        );
+    }
+
+    #[test]
+    fn config_stays_under_root_with_its_own_key() {
+        let config = selftest_config(PathBuf::from("rtbit"), Path::new("/t"));
+        assert_eq!(config.keychain_key, KEYCHAIN_KEY);
+        assert_ne!(config.keychain_key, APP_KEY);
+        assert!(config.launcher.paths.run_dir().starts_with("/t"));
+        assert!(config.launcher.paths.log_dir.starts_with("/t"));
+        assert!(config.launcher.paths.downloads.starts_with("/t"));
+        let creds = config
+            .launcher
+            .env
+            .iter()
+            .find(|(k, _)| k == "RTBIT_CREDENTIALS_DIR")
+            .map(|(_, v)| PathBuf::from(v));
+        assert_eq!(creds, Some(PathBuf::from("/t/credentials")));
+    }
 }
