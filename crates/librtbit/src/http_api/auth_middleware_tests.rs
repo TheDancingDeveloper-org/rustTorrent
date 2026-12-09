@@ -334,3 +334,76 @@ async fn native_tag_mutations_accept_bearer_and_refuse_no_credentials() {
         assert!(status == 401 || status == 403, "{path}: status {status}");
     }
 }
+
+#[tokio::test]
+async fn native_tag_writes_reject_commas_oversized_names_and_too_many_ids() {
+    let config = tempfile::TempDir::with_prefix("auth_mw_tag_limits").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    let keys = ApiKeyStore::load(config.path().to_owned()).unwrap();
+    let (_, key) = keys.create("webui", Role::Admin).unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            api_keys: Some(Arc::new(keys)),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+    let bearer = format!("Bearer {key}");
+    let post = |path: &'static str, body: String| {
+        let addr = server.addr;
+        let bearer = bearer.clone();
+        async move { send_body(addr, "POST", path, Some(&bearer), &body).await }
+    };
+
+    let long = "x".repeat(129);
+    let max = "x".repeat(128);
+    for path in [
+        "/tags/create",
+        "/torrents/bulk/tags/add",
+        "/torrents/bulk/tags/set",
+    ] {
+        let wrap = |tags: &str| {
+            if path == "/tags/create" {
+                format!(r#"{{"tags":{tags}}}"#)
+            } else {
+                format!(r#"{{"ids":[],"tags":{tags}}}"#)
+            }
+        };
+        let (status, text) = post(path, wrap(r#"["a,b"]"#)).await;
+        assert_eq!(status, 400, "{path} comma: {text:?}");
+        assert!(text.contains("comma"), "{path}: {text:?}");
+        let (status, text) = post(path, wrap(&format!(r#"["{long}"]"#))).await;
+        assert_eq!(status, 400, "{path} too long: {text:?}");
+        // The limits are inclusive and ordinary names still work.
+        let (status, text) = post(path, wrap(&format!(r#"["ok", "{max}"]"#))).await;
+        assert_eq!(status, 200, "{path} valid: {text:?}");
+    }
+
+    // Removing never needs the name rules (a stray comma just matches nothing).
+    let (status, _) = post(
+        "/torrents/bulk/tags/remove",
+        r#"{"ids":[],"tags":["a,b"]}"#.to_owned(),
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    // Bulk id cap, for every bulk tag route.
+    let ids = |n: usize| vec!["0"; n].join(",");
+    for path in [
+        "/torrents/bulk/tags/add",
+        "/torrents/bulk/tags/remove",
+        "/torrents/bulk/tags/set",
+    ] {
+        let (status, text) =
+            post(path, format!(r#"{{"ids":[{}],"tags":["ok"]}}"#, ids(1001))).await;
+        assert_eq!(status, 400, "{path} 1001 ids: {text:?}");
+        // At the cap the request is processed (unknown ids are per-torrent
+        // failures, not a request error).
+        let (status, text) =
+            post(path, format!(r#"{{"ids":[{}],"tags":["ok"]}}"#, ids(1000))).await;
+        assert_eq!(status, 200, "{path} 1000 ids: {text:?}");
+    }
+}

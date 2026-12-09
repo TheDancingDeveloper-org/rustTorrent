@@ -917,6 +917,19 @@ async fn bulk_edit_torrent_tags(
     req: BulkTagsRequest,
     edit: BulkTagEdit,
 ) -> axum::response::Response {
+    if req.ids.len() > crate::api::MAX_BULK_IDS {
+        return (
+            StatusCode::BAD_REQUEST,
+            "too many torrent ids (1000 at most per request)",
+        )
+            .into_response();
+    }
+    // Reject bad names once, up front, rather than as a failure per torrent.
+    if !matches!(edit, BulkTagEdit::Remove) {
+        if let Err(error) = crate::api::validate_new_tags(&req.tags) {
+            return error.into_response();
+        }
+    }
     let mut failures = Vec::new();
     for raw_id in req.ids {
         let id = match usize::try_from(raw_id) {
