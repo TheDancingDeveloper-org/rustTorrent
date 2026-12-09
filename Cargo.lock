@@ -6417,6 +6417,7 @@ dependencies = [
  "rtbit-client",
  "secret-service",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
