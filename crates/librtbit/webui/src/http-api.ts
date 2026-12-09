@@ -108,38 +108,6 @@ const makeBinaryRequest = async (path: string): Promise<ArrayBuffer> => {
   return response.arrayBuffer();
 };
 
-/** Form post for the compat tag endpoints: `hashes` is `|` joined ids, `tags` comma separated. */
-const postTagForm = async (
-  path: string,
-  ids: number[],
-  tags: string[],
-  extra?: Record<string, string>,
-): Promise<void> => {
-  const body = new URLSearchParams();
-  if (ids.length > 0) body.set("hashes", ids.join("|"));
-  if (tags.length > 0 || extra === undefined) body.set("tags", tags.join(","));
-  if (extra) for (const [k, v] of Object.entries(extra)) body.set(k, v);
-  const url = apiUrl + path;
-  const response = await session.authedFetch(url, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: body.toString(),
-  });
-  if (!response.ok) {
-    const error: ErrorDetails = {
-      method: "POST",
-      path,
-      status: response.status,
-      statusText: `${response.status} ${response.statusText}`,
-      text: await response.text(),
-    };
-    return Promise.reject(error);
-  }
-};
-
 const makeRequest = async (
   method: string,
   path: string,
@@ -449,27 +417,33 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
     );
   },
 
-  // Tags ride the compat form endpoints (hashes + comma-separated tags).
+  // Tags use the native JSON routes, behind the same bearer auth as the rest
+  // of the API (the qbit compat routes refuse the bearer token).
   getTags: (): Promise<string[]> => {
     return makeRequest("GET", "/tags");
   },
   createTags: (tags: string[]): Promise<void> => {
-    return postTagForm("/api/v2/torrents/createTags", [], tags);
+    return makeRequest("POST", "/tags/create", { tags }, true);
   },
   deleteTags: (tags: string[]): Promise<void> => {
-    return postTagForm("/api/v2/torrents/deleteTags", [], tags);
+    return makeRequest("POST", "/tags/delete", { tags }, true);
   },
   renameTag: (from: string, to: string): Promise<void> => {
-    return postTagForm("/api/v2/torrents/renameTag", [], [], { from, to });
+    return makeRequest("POST", "/tags/rename", { from, to }, true);
   },
   addTorrentTags: (ids: number[], tags: string[]): Promise<void> => {
-    return postTagForm("/api/v2/torrents/addTags", ids, tags);
+    return makeRequest("POST", "/torrents/bulk/tags/add", { ids, tags }, true);
   },
   removeTorrentTags: (ids: number[], tags: string[]): Promise<void> => {
-    return postTagForm("/api/v2/torrents/removeTags", ids, tags);
+    return makeRequest(
+      "POST",
+      "/torrents/bulk/tags/remove",
+      { ids, tags },
+      true,
+    );
   },
   setTorrentTags: (ids: number[], tags: string[]): Promise<void> => {
-    return postTagForm("/api/v2/torrents/setTags", ids, tags);
+    return makeRequest("POST", "/torrents/bulk/tags/set", { ids, tags }, true);
   },
 
   // Alt speed

@@ -187,6 +187,13 @@ pub fn make_api_router(state: ApiState) -> Router {
                 "/torrents/bulk/tags/remove",
                 post(torrents::h_bulk_remove_torrent_tags),
             )
+            .route(
+                "/torrents/bulk/tags/set",
+                post(torrents::h_bulk_set_torrent_tags),
+            )
+            .route("/tags/create", post(torrents::h_create_tags))
+            .route("/tags/delete", post(torrents::h_delete_tags))
+            .route("/tags/rename", post(torrents::h_rename_tag))
             .route("/torrents/seed_limits", post(torrents::h_set_seed_limits))
             .route(
                 "/torrents/limits",

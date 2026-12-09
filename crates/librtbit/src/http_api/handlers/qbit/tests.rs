@@ -1446,6 +1446,64 @@ async fn tag_endpoints_drive_backend_tags() {
 }
 
 #[tokio::test]
+async fn native_tag_endpoints_drive_backend_tags() {
+    use crate::http_api::handlers::torrents::{
+        BulkTagsRequest, RenameTagRequest, TagNamesRequest, h_bulk_set_torrent_tags, h_create_tags,
+        h_delete_tags, h_rename_tag,
+    };
+    let (state, session, output) = qbit_state().await;
+    let a = add_paused_torrent(&session, &output, 0x44).await;
+    let st = || axum::extract::State(state.api_state.clone());
+    let names = |t: &[&str]| {
+        axum::Json(TagNamesRequest {
+            tags: t.iter().map(|s| (*s).to_owned()).collect(),
+        })
+    };
+
+    // create registers tags without touching any torrent.
+    h_create_tags(st(), names(&["tv", "hd"])).await.unwrap();
+    assert_eq!(session.tags().list(), vec!["hd", "tv"]);
+    assert!(torrent_tags(&a).is_empty());
+
+    // set replaces a torrent's tag set, registering new tags.
+    let id = u64::try_from(a.id()).unwrap();
+    let set = |tags: &[&str]| {
+        axum::Json(BulkTagsRequest {
+            ids: vec![id],
+            tags: tags.iter().map(|s| (*s).to_owned()).collect(),
+        })
+    };
+    h_bulk_set_torrent_tags(st(), set(&["tv", "fresh"])).await;
+    assert_eq!(torrent_tags(&a), vec!["fresh", "tv"]);
+    assert!(session.tags().exists("fresh"));
+    h_bulk_set_torrent_tags(st(), set(&["hd"])).await;
+    assert_eq!(torrent_tags(&a), vec!["hd"]);
+
+    // rename moves the registry entry and the torrent's tag.
+    let rename = |from: &str, to: &str| {
+        axum::Json(RenameTagRequest {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        })
+    };
+    h_rename_tag(st(), rename("hd", "uhd")).await.unwrap();
+    assert_eq!(torrent_tags(&a), vec!["uhd"]);
+    assert!(!session.tags().exists("hd"));
+    let err = h_rename_tag(st(), rename("uhd", "tv")).await.err().unwrap();
+    assert_eq!(err.status(), StatusCode::CONFLICT);
+    let err = h_rename_tag(st(), rename("uhd", "a,b"))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+    // delete unregisters a tag and strips it from the torrent.
+    h_delete_tags(st(), names(&["uhd"])).await.unwrap();
+    assert!(torrent_tags(&a).is_empty());
+    assert!(!session.tags().exists("uhd"));
+}
+
+#[tokio::test]
 async fn legacy_tag_store_is_imported_once() {
     let (state, session, output) = qbit_state().await;
     let a = add_paused_torrent(&session, &output, 0x33).await;

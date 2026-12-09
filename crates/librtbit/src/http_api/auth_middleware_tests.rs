@@ -82,12 +82,24 @@ async fn send(
     path: &str,
     authorization: Option<&str>,
 ) -> (u16, String) {
+    send_body(addr, method, path, authorization, "").await
+}
+
+/// Like `send`, with a JSON request body.
+async fn send_body(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    authorization: Option<&str>,
+    body: &str,
+) -> (u16, String) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let auth = authorization
         .map(|v| format!("Authorization: {v}\r\n"))
         .unwrap_or_default();
+    let len = body.len();
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
     );
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut response = Vec::new();
@@ -274,4 +286,51 @@ async fn dht_stats_reports_disabled_and_native_tags_accept_bearer_only_with_cred
     assert_eq!(send(server.addr, "GET", "/dht/stats", None).await.0, 401);
     let (status, _) = send(server.addr, "GET", "/api/v2/torrents/tags", None).await;
     assert!(status == 401 || status == 403, "status: {status}");
+}
+
+#[tokio::test]
+async fn native_tag_mutations_accept_bearer_and_refuse_no_credentials() {
+    let config = tempfile::TempDir::with_prefix("auth_mw_tag_writes").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    let keys = ApiKeyStore::load(config.path().to_owned()).unwrap();
+    let (_, key) = keys.create("webui", Role::Admin).unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            api_keys: Some(Arc::new(keys)),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+    let bearer = format!("Bearer {key}");
+    let post = |path: &'static str, auth: Option<String>, body: &'static str| {
+        let addr = server.addr;
+        async move { send_body(addr, "POST", path, auth.as_deref(), body).await }
+    };
+
+    let routes: [(&str, &str); 4] = [
+        ("/tags/create", r#"{"tags":["tv"]}"#),
+        ("/tags/rename", r#"{"from":"tv","to":"show"}"#),
+        ("/torrents/bulk/tags/set", r#"{"ids":[],"tags":["hd"]}"#),
+        ("/tags/delete", r#"{"tags":["show","hd"]}"#),
+    ];
+    for (path, body) in routes {
+        let (status, text) = post(path, Some(bearer.clone()), body).await;
+        assert_eq!(status, 200, "{path} with bearer: {text:?}");
+        let (status, _) = post(path, None, body).await;
+        assert_eq!(status, 401, "{path} without credentials");
+    }
+
+    // The qbit compat tag mutations still refuse a bearer without a session.
+    for path in [
+        "/api/v2/torrents/createTags",
+        "/api/v2/torrents/deleteTags",
+        "/api/v2/torrents/renameTag",
+        "/api/v2/torrents/setTags",
+    ] {
+        let (status, _) = post(path, Some(bearer.clone()), "").await;
+        assert!(status == 401 || status == 403, "{path}: status {status}");
+    }
 }
