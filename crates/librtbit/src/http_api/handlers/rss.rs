@@ -423,7 +423,7 @@ mod tests {
                         season: 1,
                         episode,
                         title: format!("Show S01E0{episode}"),
-                        matched_at: chrono::Utc::now(),
+                        matched_at: jiff::Timestamp::now(),
                         torrent_id: Some(episode as usize),
                     },
                 )

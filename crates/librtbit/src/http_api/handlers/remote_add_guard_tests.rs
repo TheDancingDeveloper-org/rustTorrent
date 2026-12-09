@@ -174,7 +174,7 @@ async fn rss_item_download_refuses_file_url() {
             title: "Hostile".into(),
             url: Some(f.file_url.clone()),
             published_at: None,
-            first_seen_at: chrono::Utc::now(),
+            first_seen_at: jiff::Timestamp::now(),
             downloaded: false,
             downloaded_at: None,
             category: None,
