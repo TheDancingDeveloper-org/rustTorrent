@@ -37,8 +37,8 @@ pub(super) struct CreatorTask {
     pub(super) error: Option<String>,
     pub(super) torrent_bytes: Option<Bytes>,
     pub(super) info_hash: Option<String>,
-    pub(super) time_added: chrono::DateTime<chrono::Utc>,
-    pub(super) time_finished: Option<chrono::DateTime<chrono::Utc>>,
+    pub(super) time_added: jiff::Timestamp,
+    pub(super) time_finished: Option<jiff::Timestamp>,
 }
 
 /// In-memory registry of torrent-creation tasks. rtbit creates torrents
@@ -62,7 +62,7 @@ impl QbitTorrentCreator {
                 error: None,
                 torrent_bytes: None,
                 info_hash: None,
-                time_added: chrono::Utc::now(),
+                time_added: jiff::Timestamp::now(),
                 time_finished: None,
             },
         );
@@ -74,7 +74,7 @@ impl QbitTorrentCreator {
             task.status = CreatorStatus::Finished;
             task.torrent_bytes = torrent_bytes;
             task.info_hash = Some(info_hash);
-            task.time_finished = Some(chrono::Utc::now());
+            task.time_finished = Some(jiff::Timestamp::now());
         }
     }
 
@@ -82,7 +82,7 @@ impl QbitTorrentCreator {
         if let Some(task) = self.tasks.write().get_mut(id) {
             task.status = CreatorStatus::Failed;
             task.error = Some(error);
-            task.time_finished = Some(chrono::Utc::now());
+            task.time_finished = Some(jiff::Timestamp::now());
         }
     }
 
@@ -334,7 +334,7 @@ pub(super) struct CreatorTaskStatus {
 }
 
 pub(super) fn creator_task_status(id: String, task: CreatorTask) -> CreatorTaskStatus {
-    let time_added = task.time_added.to_rfc2822();
+    let time_added = crate::timestamp::to_rfc2822(task.time_added);
     let params = task.params;
     CreatorTaskStatus {
         progress: match task.status {
@@ -358,7 +358,7 @@ pub(super) fn creator_task_status(id: String, task: CreatorTask) -> CreatorTaskS
         // Tasks start as soon as they are added.
         time_started: Some(time_added.clone()),
         time_added,
-        time_finished: task.time_finished.map(|t| t.to_rfc2822()),
+        time_finished: task.time_finished.map(crate::timestamp::to_rfc2822),
     }
 }
 

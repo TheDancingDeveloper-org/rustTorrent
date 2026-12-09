@@ -1,8 +1,10 @@
 use std::path::Path;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use rusqlite::{Connection, params};
 use tracing::info;
+
+use crate::timestamp::{parse_rfc3339, to_rfc3339_offset};
 
 use super::models::{RssItem, RssRule, RssRuleEpisode};
 
@@ -242,10 +244,10 @@ impl RssDatabase {
                 item.feed_name,
                 item.title,
                 item.url,
-                item.published_at.map(|d| d.to_rfc3339()),
-                item.first_seen_at.to_rfc3339(),
+                item.published_at.map(to_rfc3339_offset),
+                to_rfc3339_offset(item.first_seen_at),
                 item.downloaded as i32,
-                item.downloaded_at.map(|d| d.to_rfc3339()),
+                item.downloaded_at.map(to_rfc3339_offset),
                 item.category,
                 item.size_bytes as i64,
             ],
@@ -312,7 +314,7 @@ impl RssDatabase {
     pub fn rss_item_mark_downloaded(&self, id: &str, category: Option<&str>) -> anyhow::Result<()> {
         self.conn.execute(
             "UPDATE rss_items SET downloaded = 1, downloaded_at = ?2, category = ?3 WHERE id = ?1",
-            params![id, Utc::now().to_rfc3339(), category],
+            params![id, to_rfc3339_offset(Timestamp::now()), category],
         )?;
         Ok(())
     }
@@ -497,7 +499,7 @@ impl RssDatabase {
                 entry.season as i64,
                 entry.episode as i64,
                 entry.title,
-                entry.matched_at.to_rfc3339(),
+                to_rfc3339_offset(entry.matched_at),
                 entry.torrent_id.and_then(|id| i64::try_from(id).ok()),
             ],
         )?;
@@ -550,16 +552,12 @@ impl RssDatabase {
     }
 }
 
-fn parse_datetime(s: &str) -> chrono::DateTime<Utc> {
-    chrono::DateTime::parse_from_rfc3339(s)
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now())
+fn parse_datetime(s: &str) -> Timestamp {
+    parse_rfc3339(s).unwrap_or_else(Timestamp::now)
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
-
     use super::*;
     use crate::rss::config::RssFeedConfig;
 
@@ -598,7 +596,7 @@ mod tests {
             title: "Item A".into(),
             url: None,
             published_at: None,
-            first_seen_at: Utc::now(),
+            first_seen_at: Timestamp::now(),
             downloaded: false,
             downloaded_at: None,
             category: None,
@@ -611,7 +609,7 @@ mod tests {
             title: "Item B".into(),
             url: None,
             published_at: None,
-            first_seen_at: Utc::now(),
+            first_seen_at: Timestamp::now(),
             downloaded: false,
             downloaded_at: None,
             category: None,
@@ -726,7 +724,7 @@ mod tests {
                     season: 1,
                     episode,
                     title: format!("Show S01E0{episode}"),
-                    matched_at: Utc::now(),
+                    matched_at: Timestamp::now(),
                     torrent_id: (episode != 2).then_some(episode as usize),
                 },
             )
@@ -775,7 +773,7 @@ mod tests {
             season: 1,
             episode,
             title: format!("E{episode}"),
-            matched_at: Utc::now(),
+            matched_at: Timestamp::now(),
             torrent_id: None,
         };
         for episode in 1..=5 {

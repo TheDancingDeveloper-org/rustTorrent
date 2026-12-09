@@ -82,6 +82,8 @@ pub use session_persistence::missing_report::{
 pub mod session_stats;
 pub mod spawn_utils;
 pub mod tag;
+#[cfg(feature = "rss")]
+mod timestamp;
 
 pub mod storage;
 mod stream_connect;

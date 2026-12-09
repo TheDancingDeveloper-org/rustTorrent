@@ -136,13 +136,12 @@ impl Session {
     }
 
     fn alt_speed_schedule_wants_active(schedule: &AltSpeedSchedule) -> bool {
-        use chrono::{Datelike, Local, Timelike};
-        let now = Local::now();
-        let day_bit = 1u8 << now.weekday().num_days_from_monday();
+        let now = jiff::ZonedDateTime::now();
+        let day_bit = 1u8 << now.weekday().to_monday_zero_offset();
         if schedule.days & day_bit == 0 {
             return false;
         }
-        let minutes = now.hour() * 60 + now.minute();
+        let minutes = now.hour() as u32 * 60 + now.minute() as u32;
         let (start, end) = (schedule.start_minutes, schedule.end_minutes);
         if start <= end {
             minutes >= start && minutes < end

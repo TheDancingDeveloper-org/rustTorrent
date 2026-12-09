@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use parking_lot::Mutex;
 use tracing::{info, warn};
 
@@ -155,19 +155,12 @@ impl RssMonitor {
                 .next()
                 .unwrap_or(0);
 
-            // Extract published date
-            // feed-rs 3.1 reports jiff timestamps; the stored model uses chrono.
-            let published_at = entry
+            // Extract published date (feed-rs reports jiff zoned timestamps)
+            let published_at: Option<Timestamp> = entry
                 .published
                 .as_ref()
                 .or(entry.updated.as_ref())
-                .and_then(|d| {
-                    let ts = d.timestamp();
-                    DateTime::<Utc>::from_timestamp(
-                        ts.as_second(),
-                        ts.subsec_nanosecond().max(0) as u32,
-                    )
-                });
+                .map(|d| d.timestamp());
 
             // Persist ALL items to DB (regardless of filter)
             let item = RssItem {
@@ -176,7 +169,7 @@ impl RssMonitor {
                 title: title.clone(),
                 url: torrent_url.clone(),
                 published_at,
-                first_seen_at: Utc::now(),
+                first_seen_at: Timestamp::now(),
                 downloaded: false,
                 downloaded_at: None,
                 category: feed.category.clone(),
@@ -261,7 +254,7 @@ impl RssMonitor {
                                     season: episode.season,
                                     episode: episode.episode,
                                     title: title.clone(),
-                                    matched_at: Utc::now(),
+                                    matched_at: Timestamp::now(),
                                     torrent_id,
                                 },
                             );

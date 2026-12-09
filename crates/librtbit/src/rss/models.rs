@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// A discovered item from an RSS feed, persisted in the database.
@@ -13,13 +13,16 @@ pub struct RssItem {
     /// Torrent download URL (torrent file or magnet link)
     pub url: Option<String>,
     /// When the entry was published (from feed)
-    pub published_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "crate::timestamp::serde_z_opt")]
+    pub published_at: Option<Timestamp>,
     /// When we first saw this item
-    pub first_seen_at: DateTime<Utc>,
+    #[serde(with = "crate::timestamp::serde_z")]
+    pub first_seen_at: Timestamp,
     /// Whether this item has been downloaded
     pub downloaded: bool,
     /// When it was downloaded (if applicable)
-    pub downloaded_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "crate::timestamp::serde_z_opt")]
+    pub downloaded_at: Option<Timestamp>,
     /// Category used when downloaded
     pub category: Option<String>,
     /// Size in bytes (if available from feed)
@@ -62,7 +65,8 @@ pub struct RssRuleEpisode {
     pub episode: u32,
     /// Feed item title that matched.
     pub title: String,
-    pub matched_at: DateTime<Utc>,
+    #[serde(with = "crate::timestamp::serde_z")]
+    pub matched_at: Timestamp,
     /// Torrent the item was added as, when the session reported one.
     pub torrent_id: Option<usize>,
 }
