@@ -257,14 +257,6 @@ jobs:
           install -Dm644 packaging/linux/rtbit.sysusers.conf "$stage/usr/lib/sysusers.d/rtbit.conf"
           install -Dm644 systemd/rtbit.conf "$stage/etc/rtbit/rtbit.conf"
           tar --owner=0 --group=0 --numeric-owner -C "$stage" -czf "release-artifacts/rtbit-$tag-service-files.tar.gz" .
-          # Vendored crates for the offline Flatpak build. cargo vendor prints
-          # the source-replacement config, which goes beside vendor/ so that
-          # extracting at the repository root gives a working tree.
-          vendor_stage=$(mktemp -d)
-          mkdir -p "$vendor_stage/.cargo"
-          cargo vendor --locked vendor > "$vendor_stage/.cargo/config.toml"
-          mv vendor "$vendor_stage/vendor"
-          tar --owner=0 --group=0 --numeric-owner -C "$vendor_stage" -cJf "release-artifacts/rtbit-$tag-vendor.tar.xz" .
           # CycloneDX SBOM of the rtbit crate graph, built with the release
           # features. Its rtbit-* name puts it under SHA256SUMS, the
           # provenance attestation and the cosign signature in release.yml.
@@ -291,7 +283,6 @@ jobs:
             "rtbit-$tag-amd64.deb" \
             "rtbit-$tag-x86_64.rpm" \
             "rtbit-$tag-service-files.tar.gz" \
-            "rtbit-$tag-vendor.tar.xz" \
             "rtbit-$tag-sbom.cdx.json" \
             "rtbit-fluent-$tag-linux-x86_64" \
             "rtbit-fluent-$tag-amd64.deb" \
