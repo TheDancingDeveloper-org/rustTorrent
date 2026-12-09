@@ -108,11 +108,13 @@ pub fn ensure_provisioned(
 /// reads the new credentials.
 ///
 /// The keychain is written only after `rtbit` accepted the password, so a failed reset leaves
-/// the old, working password in place.
+/// the old, working password in place. `keychain_key` is the supervisor's
+/// (`SupervisorConfig::keychain_key`), the entry it signs in from.
 pub fn reset_password(
     store: &impl TokenStore,
     launcher: &Launcher,
     username: &str,
+    keychain_key: &str,
     password: &AdminPassword,
 ) -> Result<(), String> {
     let mut child = launcher
@@ -131,7 +133,7 @@ pub fn reset_password(
     if !status.success() {
         return Err(format!("rtbit auth reset-password failed ({status})"));
     }
-    store.store(KEYCHAIN_KEY, password.expose()).ok_or(
+    store.store(keychain_key, password.expose()).ok_or(
         "the new password is set, but the OS keychain did not keep it: sign in with it yourself",
     )?;
     Ok(())
@@ -179,7 +181,26 @@ fn provision(
 
 #[cfg(test)]
 mod tests {
-    use super::AdminPassword;
+    use super::{AdminPassword, KEYCHAIN_KEY, reset_password};
+    use crate::daemon::{DaemonPaths, Launcher};
+    use rtbit_ui_core::{MemoryStore, TokenStore};
+
+    /// WI-5424: the new password goes to the supervisor's keychain entry, not the app default.
+    #[cfg(unix)]
+    #[test]
+    fn reset_password_stores_under_the_given_keychain_key() {
+        let dir = tempfile::tempdir().unwrap();
+        // Stands in for `rtbit auth reset-password`: reads nothing, exits 0.
+        let launcher = Launcher::new("true".into(), DaemonPaths::under(dir.path()));
+        let store = MemoryStore::default();
+        let password = AdminPassword::from_user("chosen".into());
+        reset_password(&store, &launcher, "admin", "selftest-daemon", &password).unwrap();
+        assert_eq!(
+            store.load("selftest-daemon").unwrap().as_deref(),
+            Some("chosen")
+        );
+        assert_eq!(store.load(KEYCHAIN_KEY).unwrap(), None);
+    }
 
     #[test]
     fn generated_passwords_are_long_random_and_hidden_from_debug() {
