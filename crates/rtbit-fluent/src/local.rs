@@ -196,12 +196,24 @@ pub struct WebUiState {
 }
 
 /// The Web UI section as the user left it. The passwords are empty unless being changed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct WebUiDraft {
     pub remote_access: bool,
     pub port: String,
     pub password: String,
     pub confirm: String,
+}
+
+impl std::fmt::Debug for WebUiDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |s: &str| if s.is_empty() { "" } else { "<redacted>" };
+        f.debug_struct("WebUiDraft")
+            .field("remote_access", &self.remote_access)
+            .field("port", &self.port)
+            .field("password", &redact(&self.password))
+            .field("confirm", &redact(&self.confirm))
+            .finish()
+    }
 }
 
 /// How to restart the daemon for a Web UI change.
@@ -301,6 +313,9 @@ pub struct LocalDaemon {
     phase: LocalPhase,
     poll_interval: Duration,
     poll: Option<Task<()>>,
+    /// Quit (or a switch to remote) arrived while a Web UI apply was running: when the apply
+    /// finishes, go to this phase instead of starting the engine again.
+    stop_after_apply: Option<LocalPhase>,
 }
 
 impl EventEmitter<LocalEvent> for LocalDaemon {}
@@ -316,6 +331,7 @@ impl LocalDaemon {
             phase: LocalPhase::Off,
             poll_interval: POLL_INTERVAL,
             poll: None,
+            stop_after_apply: None,
         }
     }
 
@@ -425,6 +441,24 @@ impl LocalDaemon {
     /// Stop the daemon (Quit, or switching to a remote daemon). The task finishes when it is
     /// down; `next` is the phase afterwards.
     pub fn shutdown(&mut self, next: LocalPhase, cx: &mut Context<Self>) -> Task<StopOutcome> {
+        if self.phase == LocalPhase::Applying {
+            // The apply holds the supervisor; it stops the engine itself. Wait for it, and keep
+            // it from starting the engine again.
+            self.stop_after_apply = Some(next);
+            return cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                loop {
+                    let applying = this
+                        .read_with(cx, |this, _| this.phase == LocalPhase::Applying)
+                        .unwrap_or(false);
+                    if !applying {
+                        return StopOutcome::Graceful;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                }
+            });
+        }
         let Some(supervisor) = self.supervisor.take() else {
             self.set_phase(next, cx);
             return Task::ready(StopOutcome::NotRunning);
@@ -477,6 +511,10 @@ impl LocalDaemon {
             let _ = this.update(cx, |this, cx| {
                 if result.is_ok() {
                     this.set_remote_access(plan.remote_access);
+                }
+                if let Some(next) = this.stop_after_apply.take() {
+                    this.set_phase(next, cx);
+                    return;
                 }
                 this.start(cx);
                 cx.emit(match &result {
@@ -602,6 +640,13 @@ mod tests {
             port: 3030,
             password_set,
         }
+    }
+
+    #[test]
+    fn draft_debug_hides_the_passwords() {
+        let text = format!("{:?}", draft(true, "3030", "hunter22secret"));
+        assert!(!text.contains("hunter22secret"), "{text}");
+        assert!(text.contains("<redacted>"), "{text}");
     }
 
     fn draft(remote_access: bool, port: &str, password: &str) -> WebUiDraft {
@@ -780,6 +825,45 @@ mod tests {
             }
         );
         assert!(events.borrow().contains(&LocalEvent::Applied));
+    }
+
+    #[gpui::test]
+    fn quit_during_apply_waits_for_it_and_does_not_restart(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let daemon = cx.new(|_| fake.daemon(dir.path()));
+        daemon.update(cx, |d, cx| d.start(cx));
+        fake.running(3030);
+        daemon.update(cx, |d, cx| d.poll(cx));
+        let Ok(WebUiPlan::Restart(plan)) = plan_web_ui(
+            &daemon.read_with(cx, |d, _| d.web_ui(false)),
+            &draft(false, "8080", ""),
+        ) else {
+            panic!("expected a restart");
+        };
+        let apply = daemon.update(cx, |d, cx| d.apply(plan, cx));
+        let stop = daemon.update(cx, |d, cx| d.shutdown(LocalPhase::Stopped, cx));
+        for _ in 0..10 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.foreground_executor().block_test(apply), Ok(()));
+        assert_eq!(
+            cx.foreground_executor().block_test(stop),
+            StopOutcome::Graceful
+        );
+        let state = fake.state();
+        assert_eq!(state.stops, 1);
+        assert_eq!(
+            state.started.len(),
+            1,
+            "the apply must not start the engine again"
+        );
+        drop(state);
+        assert_eq!(
+            daemon.read_with(cx, |d, _| d.phase().clone()),
+            LocalPhase::Stopped
+        );
     }
 
     #[gpui::test]

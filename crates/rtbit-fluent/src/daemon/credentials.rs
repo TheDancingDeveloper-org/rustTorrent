@@ -133,9 +133,15 @@ pub fn reset_password(
     if !status.success() {
         return Err(format!("rtbit auth reset-password failed ({status})"));
     }
-    store.store(keychain_key, password.expose()).ok_or(
-        "the new password is set, but the OS keychain did not keep it: sign in with it yourself",
-    )?;
+    if store.store(keychain_key, password.expose()).is_none() {
+        // The old password is now wrong: drop it so the next start asks the user to sign in
+        // instead of signing in with a stale password.
+        let _ = store.clear(keychain_key);
+        return Err(
+            "the new password is set, but the OS keychain did not keep it: sign in with it yourself"
+                .to_owned(),
+        );
+    }
     Ok(())
 }
 
@@ -199,6 +205,35 @@ mod tests {
             store.load("selftest-daemon").unwrap().as_deref(),
             Some("chosen")
         );
+        assert_eq!(store.load(KEYCHAIN_KEY).unwrap(), None);
+    }
+
+    /// A keychain that has an entry but refuses new writes.
+    #[derive(Clone, Default)]
+    struct RefusesStore(MemoryStore);
+
+    impl TokenStore for RefusesStore {
+        fn store(&self, _: &str, _: &str) -> Option<()> {
+            None
+        }
+        fn load(&self, key: &str) -> Option<Option<String>> {
+            self.0.load(key)
+        }
+        fn clear(&self, key: &str) -> Option<()> {
+            self.0.clear(key)
+        }
+    }
+
+    /// WI-5412: rtbit took the new password but the keychain did not, so the stale entry goes.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_keychain_store_clears_the_stale_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = Launcher::new("true".into(), DaemonPaths::under(dir.path()));
+        let store = RefusesStore::default();
+        store.0.store(KEYCHAIN_KEY, "old").unwrap();
+        let password = AdminPassword::from_user("chosen".into());
+        assert!(reset_password(&store, &launcher, "admin", KEYCHAIN_KEY, &password).is_err());
         assert_eq!(store.load(KEYCHAIN_KEY).unwrap(), None);
     }
 

@@ -67,6 +67,10 @@ pub enum Route {
 pub const EXISTING_ACCOUNT: &str = "This computer already runs a rustTorrent engine with its own \
      account. Sign in with that account.";
 
+/// Shown when the local engine refused the password the app stored for it.
+pub const STALE_PASSWORD: &str = "The rustTorrent engine on this computer refused the saved \
+     password (it may have been reset). Sign in with the engine's current password.";
+
 /// Routes the active screen and owns the sidebar state.
 pub struct Shell {
     route: Route,
@@ -279,6 +283,18 @@ impl Shell {
         }
     }
 
+    fn local_sign_in_refused(&mut self, cx: &mut Context<Self>) {
+        self.route = Route::LocalSignIn;
+        self.screen = Screen::Connect;
+        if let Some(local) = &self.local
+            && let LocalPhase::Running { url } = local.read(cx).phase().clone()
+        {
+            self.connect
+                .update(cx, |connect, cx| connect.set_url(&url, cx));
+        }
+        self.show_notice(STALE_PASSWORD.to_owned(), MessageIntent::Warning, cx);
+    }
+
     fn on_local_event(&mut self, event: &LocalEvent, cx: &mut Context<Self>) {
         if self.route == Route::Remote {
             return;
@@ -442,7 +458,14 @@ impl Shell {
                 self.screen = Screen::Setup;
                 self.set_connection(Connection::Disconnected, cx);
             }
-            ConnectEvent::Failed => self.set_connection(Connection::Error, cx),
+            ConnectEvent::Failed => {
+                self.set_connection(Connection::Error, cx);
+                // The stored local password is stale (reset outside the app, or the keychain
+                // write failed): stop signing in on our own and let the user sign in.
+                if self.route == Route::Local && self.connect.read(cx).was_refused() {
+                    self.local_sign_in_refused(cx);
+                }
+            }
             ConnectEvent::SignedOut => {
                 self.screen = Screen::Connect;
                 self.set_connection(Connection::Disconnected, cx);
@@ -505,7 +528,12 @@ impl Shell {
             }
             let mut area = div().flex_1().p_4().flex().flex_col().gap_3();
             if self.route == Route::LocalSignIn {
-                area = area.child(fluent_primitives::Label::new(EXISTING_ACCOUNT));
+                let hint = if self.notice.as_deref() == Some(STALE_PASSWORD) {
+                    STALE_PASSWORD
+                } else {
+                    EXISTING_ACCOUNT
+                };
+                area = area.child(fluent_primitives::Label::new(hint));
             }
             area = area.child(self.connect.clone());
             if self.route == Route::Remote && self.local.is_some() {
@@ -1031,6 +1059,45 @@ mod tests {
             .filter(|r| r.url.path() == "/auth/login")
             .count();
         assert_eq!(logins, 1);
+    }
+
+    #[gpui::test]
+    fn a_refused_local_password_shows_the_connect_form_without_retrying(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = daemon(&runtime, 401);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        fake.state().password = Some(crate::daemon::AdminPassword::from_user("stale".into()));
+        let shell = local_shell(cx, &fake, dir.path(), false);
+        fake.running(port_of(&server));
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        local.update(cx, |l, cx| l.poll(cx));
+        drive(cx, |cx| {
+            shell.read_with(cx, |s, _| s.route() == Route::LocalSignIn)
+        });
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Connect);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.notice().map(str::to_owned)),
+            Some(STALE_PASSWORD.to_owned())
+        );
+        let connect = shell.read_with(cx, |s, _| s.connect.clone());
+        let url = connect.read_with(cx, |c, cx| c.url_for_test(cx));
+        assert!(url.contains(&port_of(&server).to_string()), "{url}");
+        // A later session expiry does not sign in again with the stale password.
+        shell.update(cx, |s, cx| s.on_main_event(MainEvent::Unauthorised, cx));
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let logins = runtime
+            .block_on(server.received_requests())
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.url.path() == "/auth/login")
+            .count();
+        assert_eq!(logins, 1);
+        assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::LocalSignIn);
     }
 
     #[gpui::test]
