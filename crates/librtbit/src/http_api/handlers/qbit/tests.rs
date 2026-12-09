@@ -2609,6 +2609,39 @@ mod completed_move {
         session.stop().await;
     }
 
+    /// Same-filesystem move: a stale `<name>.part` next to the finished
+    /// `<name>` is removed from the old folder, and nothing else is touched.
+    #[tokio::test]
+    async fn same_fs_move_drops_stale_part_next_to_finished_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("out");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        let files = ["a.bin", "sub/b.bin"];
+        let handle = add_finished(&session, &data, &files).await;
+        std::fs::write(data.join("a.bin.part"), b"stale").unwrap();
+        std::fs::write(data.join("unrelated.txt"), b"keep").unwrap();
+
+        session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(handle.output_folder(), completed);
+        for f in files {
+            assert!(completed.join(f).exists(), "{f} is moved");
+        }
+        assert!(!data.join("a.bin.part").exists(), "stale .part is removed");
+        assert!(!completed.join("a.bin.part").exists());
+        assert_eq!(
+            std::fs::read(data.join("unrelated.txt")).unwrap(),
+            b"keep",
+            "unrelated files are untouched"
+        );
+        session.stop().await;
+    }
+
     #[tokio::test]
     async fn created_torrent_outside_download_folder_is_not_moved() {
         let dir = tempfile::tempdir().unwrap();

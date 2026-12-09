@@ -2311,6 +2311,22 @@ impl Session {
         // folder (so the WebUI API reports the new save_path/content_path) and
         // persists it, so a restart keeps seeding from the moved files. A failed
         // relocation is rolled back and leaves the old location in place.
+        // A `<name>.part` left next to the finished `<name>` is stale. Note
+        // them before the move, and drop them in the old folder only once the
+        // relocation has fully succeeded (never on failure or rollback).
+        let mut same_fs_stale_parts: Vec<PathBuf> = Vec::new();
+        for fi in metadata.file_infos.iter() {
+            if fi.attrs.padding {
+                continue;
+            }
+            let full = current_output.join(&fi.relative_filename);
+            let part = crate::storage::filesystem::part_path(&full);
+            if tokio::fs::try_exists(&full).await.unwrap_or(false)
+                && tokio::fs::try_exists(&part).await.unwrap_or(false)
+            {
+                same_fs_stale_parts.push(part);
+            }
+        }
         #[cfg(test)]
         let skip_relocation = self
             .force_copy_fallback
@@ -2324,6 +2340,17 @@ impl Session {
         };
         match relocated {
             Ok(()) => {
+                for part in same_fs_stale_parts.iter() {
+                    match tokio::fs::remove_file(part).await {
+                        Ok(()) => info!(
+                            id,
+                            ?part,
+                            "removed stale .part left next to the finished file after the move"
+                        ),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => warn!(id, ?part, "error removing stale .part file: {e}"),
+                    }
+                }
                 if current_output != session_output
                     && let Err(e) = tokio::fs::remove_dir(&current_output).await
                 {
