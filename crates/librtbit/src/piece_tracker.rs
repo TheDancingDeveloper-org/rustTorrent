@@ -241,10 +241,6 @@ impl PieceTracker {
         self.chunks.mark_piece_broken_if_not_have(piece);
     }
 
-    /// Release all pieces owned by a peer (on peer death).
-    ///
-    /// Moves all pieces owned by the peer from IN_FLIGHT back to QUEUED.
-    /// Returns the number of pieces released.
     /// Release one in-flight piece back to the queue if `peer` holds it.
     /// Returns true if the piece was released.
     pub fn release_piece_if_owned_by(&mut self, piece: ValidPieceIndex, peer: PeerHandle) -> bool {
@@ -257,6 +253,10 @@ impl PieceTracker {
         true
     }
 
+    /// Release all pieces owned by a peer (on peer death).
+    ///
+    /// Moves all pieces owned by the peer from IN_FLIGHT back to QUEUED.
+    /// Returns the number of pieces released.
     pub fn release_pieces_owned_by(&mut self, peer: PeerHandle) -> usize {
         // Collect pieces to release (can't modify while iterating)
         let pieces_to_release: Vec<_> = self
