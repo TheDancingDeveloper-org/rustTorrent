@@ -9,13 +9,19 @@ use fluent_layout::Workspace;
 use gpui::{App, AppContext, Bounds, px, size};
 use rtbit_ui_core::Connection;
 
+use app_settings::{AppSettings, SettingsStore};
 use window_state::{Rect, WindowState, clamp_to_displays};
 
+pub mod app_settings;
+pub mod autostart;
 pub mod bridge;
 pub mod daemon;
+pub mod lifecycle;
+pub mod local;
 pub mod screens;
 pub mod shell;
 pub mod table_prefs;
+pub mod tray;
 pub mod widgets;
 pub mod window_state;
 
@@ -31,6 +37,7 @@ pub fn run() {
         return;
     }
 
+    let minimized = std::env::args().any(|arg| arg == autostart::MINIMIZED_ARG);
     let state_path = WindowState::default_path();
     let saved = state_path
         .as_deref()
@@ -39,11 +46,7 @@ pub fn run() {
     let restore_screen = saved.screen;
     let ((w, h), position) = launch_geometry(&saved);
     let close_path = state_path.clone();
-    let mut app = FluentApp::new(WINDOW_TITLE).window_size(w, h);
-    if let Some((x, y)) = position {
-        app = app.window_position(x, y);
-    }
-    app.on_window_should_close(move |window, _cx| {
+    let save_window: lifecycle::SaveWindow = std::rc::Rc::new(move |window, _cx| {
         if let Some(path) = &close_path {
             let mut state = WindowState::load(path);
             state.maximized = window.is_maximized();
@@ -53,25 +56,62 @@ pub fn run() {
             state.bounds = Some(Rect::new(x, y, w, h));
             let _ = state.save(path);
         }
-        true
-    })
-    .run(move |cx| {
-        fit_window_to_displays(&saved, cx);
-        screens::main_screen::bind_keys(cx);
-        let status = cx.new(|_| widgets::status_bar::StatusBar::new());
-        let main = cx.new(|cx| screens::MainScreen::new(status.clone(), cx));
-        let shell = cx.new(|cx| shell::Shell::new(status.clone(), main, cx));
-        WindowTitle::set_status(cx, Connection::Disconnected.label());
-        shell.update(cx, |shell, cx| {
-            shell.remember_screen(state_path, restore_screen);
-            shell.try_resume(cx);
-        });
-        cx.new(|cx| {
-            Workspace::new(cx)
-                .content(shell.into())
-                .status_bar(status.into())
-        })
     });
+    let mut app = FluentApp::new(WINDOW_TITLE).window_size(w, h);
+    if let Some((x, y)) = position {
+        app = app.window_position(x, y);
+    }
+    app.on_window_should_close(lifecycle::on_close)
+        .run(move |cx| {
+            fit_window_to_displays(&saved, cx);
+            screens::main_screen::bind_keys(cx);
+            let store = SettingsStore::open(AppSettings::default_path());
+            let settings = store.settings.clone();
+            cx.set_global(store);
+            let status = cx.new(|_| widgets::status_bar::StatusBar::new());
+            let main = cx.new(|cx| screens::MainScreen::new(status.clone(), cx));
+            let shell = cx.new(|cx| shell::Shell::new(status.clone(), main, cx));
+            WindowTitle::set_status(cx, Connection::Disconnected.label());
+            shell.update(cx, |shell, cx| {
+                shell.remember_screen(state_path, restore_screen);
+                match local_daemon(&settings) {
+                    Some(local) => {
+                        let local = cx.new(|_| local);
+                        shell.attach_local(local, settings.remote_mode, cx);
+                    }
+                    // No rtbit beside the app: only a remote daemon can be managed.
+                    None => shell.try_resume(cx),
+                }
+            });
+            let root = cx.new(|cx| {
+                Workspace::new(cx)
+                    .content(shell.clone().into())
+                    .status_bar(status.into())
+            });
+            let tray = tray::Tray::spawn();
+            if minimized && tray.is_some() {
+                // Started at login: straight to the tray.
+                cx.defer(|cx| {
+                    for handle in cx.windows() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                });
+            }
+            lifecycle::Lifecycle::install(shell, root.clone(), tray, save_window, cx);
+            root
+        });
+}
+
+/// The managed local daemon, bound per the saved Web UI setting. `None` when `rtbit` is not
+/// installed beside the app.
+fn local_daemon(settings: &AppSettings) -> Option<local::LocalDaemon> {
+    let mut config = daemon::SupervisorConfig::for_current_user()?;
+    config.launcher.bind_ip = local::bind_ip(settings.remote_access);
+    Some(local::LocalDaemon::new(
+        config,
+        local::os_starter(),
+        local::os_password_reset(),
+    ))
 }
 
 /// The size and, when known, the origin to open the window at. `FluentApp` clamps the origin

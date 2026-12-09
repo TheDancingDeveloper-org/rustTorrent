@@ -123,6 +123,9 @@ pub enum DaemonStatus {
         reason: String,
         log_dir: PathBuf,
     },
+    /// An owned daemon exited cleanly (exit 0) without the app asking, e.g. shut down from the
+    /// Web UI. Not restarted: the shell offers a Start button.
+    StoppedOutside,
     /// Quit is in progress.
     Stopping,
     Stopped(StopOutcome),
@@ -349,6 +352,8 @@ impl Live {
 enum Ended {
     Request(Request, Live),
     Crashed(String),
+    /// An owned daemon exited 0 on its own: someone shut it down on purpose.
+    ExitedCleanly,
 }
 
 struct Worker {
@@ -383,6 +388,7 @@ impl Worker {
                     match self.monitor(live) {
                         Ended::Request(request, live) => return self.finish(request, Some(live)),
                         Ended::Crashed(reason) => reason,
+                        Ended::ExitedCleanly => return self.stopped_outside_and_wait(),
                     }
                 }
                 Err(reason) => reason,
@@ -406,6 +412,17 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// The daemon was shut down outside the app: report it and wait for stop or detach.
+    fn stopped_outside_and_wait(&self) {
+        self.shared.set_status(DaemonStatus::StoppedOutside);
+        let request = loop {
+            if let Some(request) = self.shared.wait_request(Duration::from_secs(3600)) {
+                break request;
+            }
+        };
+        self.finish(request, None);
     }
 
     fn fail_and_wait(&self, reason: String) {
@@ -512,6 +529,9 @@ impl Worker {
             match &mut live {
                 Live::Owned(spawned, _) => {
                     if let Ok(Some(status)) = spawned.child.try_wait() {
+                        if status.success() {
+                            return Ended::ExitedCleanly;
+                        }
                         return Ended::Crashed(format!("rtbit exited ({status})"));
                     }
                 }
@@ -528,6 +548,21 @@ impl Worker {
             unhealthy += 1;
             if unhealthy >= self.config.unhealthy_limit {
                 if let Live::Owned(spawned, _) = &mut live {
+                    // A daemon shutting down on purpose (Web UI, a signal) stops answering
+                    // while it saves its state. Give it the shutdown timeout to finish: a
+                    // clean exit then is not a crash.
+                    let grace = Instant::now()
+                        + self.config.launcher.shutdown_timeout
+                        + Duration::from_secs(2);
+                    while Instant::now() < grace {
+                        match spawned.child.try_wait() {
+                            Ok(Some(status)) if status.success() => return Ended::ExitedCleanly,
+                            Ok(Some(status)) => {
+                                return Ended::Crashed(format!("rtbit exited ({status})"));
+                            }
+                            _ => std::thread::sleep(STEP),
+                        }
+                    }
                     let _ = spawned.child.kill();
                     let _ = spawned.child.wait();
                 }
