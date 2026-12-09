@@ -10,10 +10,6 @@ WORKDIR /src/
 
 ENV OPENSSL_STATIC=1
 
-# Desktop members are excluded by .dockerignore (they need glib and a GUI
-# toolchain). Drop them so the workspace manifest still loads.
-RUN sed -i '/"desktop\/src-tauri"/d; /"desktop\/menu"/d' Cargo.toml
-
 RUN --mount=type=cache,target=/usr/local/cargo/git/db \
     --mount=type=cache,target=/usr/local/cargo/registry/cache \
     --mount=type=cache,target=/usr/local/cargo/registry/index \
