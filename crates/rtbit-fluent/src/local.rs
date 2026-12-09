@@ -60,9 +60,10 @@ impl Supervise for DaemonSupervisor {
 
 /// Starts a supervisor for a config.
 pub type Starter = Arc<dyn Fn(SupervisorConfig) -> Box<dyn Supervise> + Send + Sync>;
-/// Replaces the admin password while the daemon is stopped, and keeps it in the keychain.
+/// Replaces the admin password while the daemon is stopped, and keeps it in the keychain:
+/// `(launcher, username, keychain_key, password)`.
 pub type PasswordReset =
-    Arc<dyn Fn(&Launcher, &str, &AdminPassword) -> Result<(), String> + Send + Sync>;
+    Arc<dyn Fn(&Launcher, &str, &str, &AdminPassword) -> Result<(), String> + Send + Sync>;
 
 /// The real supervisor, with the OS keychain.
 #[must_use]
@@ -73,8 +74,8 @@ pub fn os_starter() -> Starter {
 /// `rtbit auth reset-password` with the OS keychain.
 #[must_use]
 pub fn os_password_reset() -> PasswordReset {
-    Arc::new(|launcher, username, password| {
-        reset_password(&OsKeychain, launcher, username, password)
+    Arc::new(|launcher, username, keychain_key, password| {
+        reset_password(&OsKeychain, launcher, username, keychain_key, password)
     })
 }
 
@@ -447,6 +448,7 @@ impl LocalDaemon {
         self.set_phase(LocalPhase::Applying, cx);
         let launcher = self.config.launcher.clone();
         let username = self.config.username.clone();
+        let keychain_key = self.config.keychain_key.clone();
         let reset = Arc::clone(&self.reset);
         let password = plan.new_password.clone();
         let port = plan.port;
@@ -461,7 +463,7 @@ impl LocalDaemon {
                 );
             }
             if let Some(password) = &password {
-                reset(&launcher, &username, password)?;
+                reset(&launcher, &username, &keychain_key, password)?;
             }
             let settings_file = launcher.paths.settings_file();
             let mut settings = LocalDaemonSettings::load(&settings_file);
@@ -496,6 +498,9 @@ pub(crate) mod fake {
     use super::*;
     use crate::daemon::{DaemonPaths, RunningDaemon};
 
+    /// The fake daemon's keychain entry.
+    pub const FAKE_KEYCHAIN_KEY: &str = "fake-daemon";
+
     #[derive(Default)]
     pub struct FakeState {
         pub status: Option<DaemonStatus>,
@@ -505,6 +510,8 @@ pub(crate) mod fake {
         pub stops: usize,
         pub resets: Vec<AdminPassword>,
         pub reset_error: Option<String>,
+        /// The keychain entry each reset was asked to write.
+        pub reset_keys: Vec<String>,
     }
 
     #[derive(Clone, Default)]
@@ -554,8 +561,10 @@ pub(crate) mod fake {
         }
 
         pub fn daemon(&self, root: &std::path::Path) -> LocalDaemon {
-            let config =
+            let mut config =
                 SupervisorConfig::new(Launcher::new(root.join("rtbit"), DaemonPaths::under(root)));
+            // Not the app default, so a reset that ignores the config shows (WI-5424).
+            config.keychain_key = FAKE_KEYCHAIN_KEY.to_owned();
             let starter_state = Arc::clone(&self.0);
             let starter: Starter = Arc::new(move |config| {
                 let mut state = starter_state.lock().unwrap();
@@ -565,8 +574,9 @@ pub(crate) mod fake {
                 Box::new(FakeSupervisor(Arc::clone(&starter_state)))
             });
             let reset_state = Arc::clone(&self.0);
-            let reset: PasswordReset = Arc::new(move |_, _, password| {
+            let reset: PasswordReset = Arc::new(move |_, _, keychain_key, password| {
                 let mut state = reset_state.lock().unwrap();
+                state.reset_keys.push(keychain_key.to_owned());
                 if let Some(err) = state.reset_error.clone() {
                     return Err(err);
                 }
@@ -583,7 +593,7 @@ pub(crate) mod fake {
 mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
-    use super::fake::Fake;
+    use super::fake::{FAKE_KEYCHAIN_KEY, Fake};
     use super::*;
 
     fn current(remote_access: bool, password_set: bool) -> WebUiState {
@@ -752,6 +762,11 @@ mod tests {
         let state = fake.state();
         assert_eq!(state.stops, 1);
         assert_eq!(state.resets.len(), 1);
+        assert_eq!(
+            state.reset_keys,
+            [FAKE_KEYCHAIN_KEY],
+            "the config's keychain entry"
+        );
         assert_eq!(state.started.len(), 2);
         assert!(state.started[1].launcher.bind_ip.is_unspecified());
         drop(state);
