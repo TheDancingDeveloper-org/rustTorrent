@@ -108,10 +108,6 @@ impl SubscribeRequest {
 }
 
 impl SubscribeRequest {
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error type is the HTTP response sent back to the client; boxing it would only add an allocation on the error path"
-    )]
     pub fn parse(
         request: axum::extract::Request,
     ) -> Result<SubscribeRequest, axum::response::Response> {
