@@ -5,7 +5,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, bail};
@@ -50,15 +50,85 @@ pub(crate) struct PeerHandlerLocked {
     /// this peer, so chunks already received and other in-flight requests for
     /// it are kept.
     pub rejected_chunks: Vec<ChunkInfo>,
-    /// How many times the peer rejected each chunk of a piece it still owns.
-    /// At `MAX_CHUNK_REJECTS` the piece is released so another peer (or a
-    /// fresh reservation) can fetch it, instead of re-asking forever.
-    pub reject_counts: std::collections::HashMap<ChunkInfo, u32>,
+    /// Per-chunk reject counts and recently released pieces.
+    pub rejects: RejectTracker,
 }
 
 /// Rejects of the same chunk by the same peer after which its piece is
 /// released back to the queue.
 pub(crate) const MAX_CHUNK_REJECTS: u32 = 3;
+
+/// How long a peer that released a piece after `MAX_CHUNK_REJECTS` rejects
+/// leaves it for other peers before reserving it again.
+pub(crate) const REJECT_RELEASE_COOLDOWN: Duration = Duration::from_secs(2);
+
+/// Tracks a peer's BEP 6 rejects. Counts are kept only for pieces the peer
+/// owns: a reject for a piece it no longer owns (released, stolen or done)
+/// clears that piece's counts, and a new reservation starts from zero.
+#[derive(Default)]
+pub(crate) struct RejectTracker {
+    counts: std::collections::HashMap<ChunkInfo, u32>,
+    released: std::collections::HashMap<librtbit_core::lengths::ValidPieceIndex, Instant>,
+}
+
+impl RejectTracker {
+    /// Count a reject of `chunk`. Returns the chunk's count, or `None` if the
+    /// piece is not ours, in which case its counts are dropped.
+    pub fn record(&mut self, chunk: ChunkInfo, owned: bool) -> Option<u32> {
+        if !owned {
+            self.forget_piece(chunk.piece_index);
+            return None;
+        }
+        let n = self.counts.entry(chunk).or_default();
+        *n += 1;
+        Some(*n)
+    }
+
+    /// The chunk arrived: its count no longer matters.
+    pub fn on_received(&mut self, chunk: &ChunkInfo) {
+        if !self.counts.is_empty() {
+            self.counts.remove(chunk);
+        }
+    }
+
+    pub fn forget_piece(&mut self, piece: librtbit_core::lengths::ValidPieceIndex) {
+        self.counts.retain(|c, _| c.piece_index != piece);
+    }
+
+    /// The peer gave the piece back after too many rejects.
+    pub fn on_released(&mut self, piece: librtbit_core::lengths::ValidPieceIndex, now: Instant) {
+        self.forget_piece(piece);
+        self.released.insert(piece, now);
+    }
+
+    /// The peer reserved or stole the piece: start counting afresh.
+    pub fn on_acquired(&mut self, piece: librtbit_core::lengths::ValidPieceIndex) {
+        self.forget_piece(piece);
+        self.released.remove(&piece);
+    }
+
+    /// Drop expired cooldowns and say whether any remain.
+    pub fn prune_released(&mut self, now: Instant) -> bool {
+        self.released
+            .retain(|_, at| now.duration_since(*at) < REJECT_RELEASE_COOLDOWN);
+        !self.released.is_empty()
+    }
+
+    pub fn has_released(&self) -> bool {
+        !self.released.is_empty()
+    }
+
+    pub fn released_pieces(
+        &self,
+    ) -> impl Iterator<Item = librtbit_core::lengths::ValidPieceIndex> + '_ {
+        self.released.keys().copied()
+    }
+
+    #[cfg(test)]
+    pub fn count(&self, chunk: &ChunkInfo) -> u32 {
+        self.counts.get(chunk).copied().unwrap_or(0)
+    }
+}
 
 // All peer state that would never be used by other actors should pe put here.
 // This state tracks a live peer.
@@ -513,6 +583,16 @@ impl PeerHandler {
     fn acquire_next_piece(&self) -> crate::Result<Option<librtbit_core::lengths::ValidPieceIndex>> {
         // Steal info to process after releasing the peer lock
         let mut steal_info: Option<(SocketAddr, librtbit_core::lengths::ValidPieceIndex)> = None;
+        // Pieces this peer released after repeated rejects, left to other
+        // peers for a while so we don't take them straight back.
+        let cooling: Vec<_> = {
+            let mut g = self.lock_write("prune released pieces");
+            if g.rejects.prune_released(Instant::now()) {
+                g.rejects.released_pieces().collect()
+            } else {
+                Vec::new()
+            }
+        };
 
         let result = self
             .state
@@ -550,7 +630,9 @@ impl PeerHandler {
                             .first_last_piece_priority
                             .load(Ordering::Relaxed),
                     },
-                    peer_has_piece: |p| bf.get(p.get() as usize).map(|v| *v) == Some(true),
+                    peer_has_piece: |p| {
+                        bf.get(p.get() as usize).map(|v| *v) == Some(true) && !cooling.contains(&p)
+                    },
                     can_steal: |p| {
                         self.state.per_piece_locks[p.get_usize()]
                             .try_write()
@@ -578,6 +660,11 @@ impl PeerHandler {
         // Process steal notification outside the peer lock to avoid deadlock
         if let Some((from_peer, piece)) = steal_info {
             self.state.peers.on_steal(from_peer, self.addr, piece);
+        }
+        if let Ok(Some(piece)) = &result {
+            self.lock_write("reset piece rejects")
+                .rejects
+                .on_acquired(*piece);
         }
 
         result
@@ -773,13 +860,16 @@ impl PeerHandler {
                 Some(next) => next,
                 None => {
                     debug!("no pieces to request");
-                    match aframe!(tokio::time::timeout(
+                    // A piece we released after repeated rejects becomes ours
+                    // to take again when its cooldown ends; nothing notifies
+                    // that, so don't sleep past it.
+                    let wait = if self.lock_read("released pieces").rejects.has_released() {
+                        REJECT_RELEASE_COOLDOWN / 2
+                    } else {
                         // Half of default rw timeout not to race with it.
-                        Duration::from_secs(5),
-                        new_piece_notify
-                    ))
-                    .await
-                    {
+                        Duration::from_secs(5)
+                    };
+                    match aframe!(tokio::time::timeout(wait, new_piece_notify)).await {
                         Ok(()) => debug!("woken up, new pieces might be available"),
                         Err(_) => debug!("woken up by sleep timer"),
                     }
@@ -787,7 +877,18 @@ impl PeerHandler {
                 }
             };
 
-            for chunk in self.state.lengths.iter_chunk_infos(next) {
+            // A piece released after repeated rejects keeps the chunks it
+            // already received; fetch only the rest.
+            let needed: Vec<ChunkInfo> = {
+                let g = self.state.lock_read("needed chunks");
+                let pieces = g.get_pieces()?;
+                self.state
+                    .lengths
+                    .iter_chunk_infos(next)
+                    .filter(|c| !pieces.chunks().is_chunk_downloaded(c))
+                    .collect()
+            };
+            for chunk in needed {
                 if !self.request_chunk(chunk, false).await? {
                     return Ok(());
                 }
@@ -893,6 +994,9 @@ impl PeerHandler {
                     ?chunk,
                     "rejected chunk's piece is no longer ours, dropping requeue"
                 );
+                self.lock_write("forget unowned piece rejects")
+                    .rejects
+                    .forget_piece(chunk.piece_index);
                 continue;
             }
             if !self.request_chunk(chunk, true).await? {
@@ -938,11 +1042,18 @@ impl PeerHandler {
             return Ok(());
         }
         self.requests_sem.add_permits(1);
-        let rejects = {
-            let mut g = self.lock_write("count chunk reject");
-            let n = g.reject_counts.entry(chunk_info).or_default();
-            *n += 1;
-            *n
+        let owned = self
+            .state
+            .lock_read("rejected chunk owner")
+            .get_pieces()?
+            .is_owned_by(chunk_info.piece_index, self.addr);
+        let Some(rejects) = self
+            .lock_write("count chunk reject")
+            .rejects
+            .record(chunk_info, owned)
+        else {
+            debug!(?request, "reject for a piece that is no longer ours");
+            return Ok(());
         };
         if rejects >= MAX_CHUNK_REJECTS {
             self.release_rejected_piece(chunk_info.piece_index, rejects)?;
@@ -971,7 +1082,7 @@ impl PeerHandler {
     ) -> anyhow::Result<()> {
         {
             let mut g = self.lock_write("forget piece rejects");
-            g.reject_counts.retain(|c, _| c.piece_index != piece);
+            g.rejects.on_released(piece, Instant::now());
             g.rejected_chunks.retain(|c| c.piece_index != piece);
         }
         let released = self
@@ -1042,10 +1153,9 @@ impl PeerHandler {
             })
             .context("peer not found")??;
         {
-            let mut g = self.lock_write("clear chunk rejects");
-            if !g.reject_counts.is_empty() {
-                g.reject_counts.remove(&chunk_info);
-            }
+            self.lock_write("clear chunk rejects")
+                .rejects
+                .on_received(&chunk_info);
         }
 
         // This one is used to calculate download speed.
@@ -1370,7 +1480,10 @@ impl PeerHandler {
 
 #[cfg(test)]
 mod tests {
-    use super::apply_extended_handshake_privacy;
+    use super::{
+        ChunkInfo, Instant, REJECT_RELEASE_COOLDOWN, RejectTracker,
+        apply_extended_handshake_privacy,
+    };
     use crate::torrent_state::live::{make_full_piece_bitfield, make_piece_bitfield};
     use librtbit_core::lengths::Lengths;
 
@@ -1415,5 +1528,57 @@ mod tests {
         assert!(hs.m.ut_metadata.is_some());
         assert!(hs.m.ut_pex.is_some());
         assert!(hs.m.ut_holepunch.is_some());
+    }
+
+    fn two_piece_chunks() -> Vec<ChunkInfo> {
+        let lengths = librtbit_core::lengths::Lengths::new(4 * 16384, 2 * 16384).unwrap();
+        (0..2)
+            .flat_map(|p| lengths.iter_chunk_infos(lengths.validate_piece_index(p).unwrap()))
+            .collect()
+    }
+
+    /// A late reject for a piece the peer no longer owns is not counted and
+    /// clears that piece's counts (WI-5352 review note b).
+    #[test]
+    fn reject_tracker_drops_counts_for_unowned_pieces() {
+        let c = two_piece_chunks();
+        let mut t = RejectTracker::default();
+        assert_eq!(t.record(c[0], true), Some(1));
+        assert_eq!(t.record(c[1], true), Some(1));
+        assert_eq!(t.record(c[2], true), Some(1));
+        // Piece 0 was stolen: a late reject of it does not count.
+        assert_eq!(t.record(c[0], false), None);
+        assert_eq!(t.count(&c[0]), 0);
+        assert_eq!(t.count(&c[1]), 0);
+        assert_eq!(t.count(&c[2]), 1, "other pieces keep their counts");
+    }
+
+    /// Reserving a piece again starts its counts from zero, so stale counts
+    /// from an earlier reservation can't bring the cap closer.
+    #[test]
+    fn reject_tracker_resets_on_acquire() {
+        let c = two_piece_chunks();
+        let mut t = RejectTracker::default();
+        t.record(c[0], true);
+        t.record(c[0], true);
+        t.on_acquired(c[0].piece_index);
+        assert_eq!(t.record(c[0], true), Some(1));
+    }
+
+    #[test]
+    fn reject_tracker_release_cooldown_expires() {
+        let c = two_piece_chunks();
+        let p = c[0].piece_index;
+        let mut t = RejectTracker::default();
+        t.record(c[0], true);
+        let at = Instant::now();
+        t.on_released(p, at);
+        assert_eq!(t.count(&c[0]), 0);
+        assert!(t.prune_released(at));
+        assert_eq!(t.released_pieces().collect::<Vec<_>>(), vec![p]);
+        assert!(!t.prune_released(at + REJECT_RELEASE_COOLDOWN));
+        t.on_released(p, at);
+        t.on_acquired(p);
+        assert!(!t.prune_released(at));
     }
 }

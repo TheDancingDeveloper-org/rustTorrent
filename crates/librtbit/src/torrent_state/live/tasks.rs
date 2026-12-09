@@ -78,7 +78,7 @@ impl TorrentStateLive {
             _locked: RwLock::new(PeerHandlerLocked {
                 i_am_choked: true,
                 rejected_chunks: Vec::new(),
-                reject_counts: Default::default(),
+                rejects: Default::default(),
             }),
             requests_sem: Semaphore::new(0),
             state: self.clone(),
@@ -150,7 +150,7 @@ impl TorrentStateLive {
             _locked: RwLock::new(PeerHandlerLocked {
                 i_am_choked: true,
                 rejected_chunks: Vec::new(),
-                reject_counts: Default::default(),
+                rejects: Default::default(),
             }),
             requests_sem: Semaphore::new(0),
             state: state.clone(),

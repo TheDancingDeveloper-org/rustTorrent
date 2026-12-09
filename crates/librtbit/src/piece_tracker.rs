@@ -249,14 +249,15 @@ impl PieceTracker {
     }
 
     /// Release one piece if `peer` owns it: move it from IN_FLIGHT back to
-    /// QUEUED so any peer can reserve it again. Returns false if `peer` did
-    /// not own it.
+    /// QUEUED so any peer can reserve it again. The chunks already received
+    /// stay marked, so the next owner fetches only the rest. Returns false if
+    /// `peer` did not own it.
     pub fn release_piece_owned_by(&mut self, piece: ValidPieceIndex, peer: PeerHandle) -> bool {
         if !self.is_owned_by(piece, peer) {
             return false;
         }
         self.inflight.remove(&piece);
-        self.chunks.mark_piece_broken_if_not_have(piece);
+        self.chunks.requeue_piece_keep_chunks(piece);
         true
     }
 
