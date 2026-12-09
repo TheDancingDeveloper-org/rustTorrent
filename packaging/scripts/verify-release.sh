@@ -7,7 +7,7 @@
 # Checks the keyless cosign signature on SHA256SUMS-<tag>.txt against the
 # release.yml workflow identity, then checks every artefact the file lists,
 # then checks the Authenticode signature and RFC 3161 timestamp on each Windows
-# executable against the public signing certificate, which is read base64 PEM
+# executable and on the desktop MSI against the public signing certificate, which is read base64 PEM
 # from RUSTTORRENT_AUTHENTICODE_CERT_PEM_B64.
 # Fails closed on any missing file, bad signature or digest mismatch.
 set -euo pipefail
@@ -40,3 +40,8 @@ for exe in "$dir"/rtbit*-"$tag"-windows-x86_64.exe; do
   # osslsigncode passes an untimestamped file; the release must carry one.
   grep -q '^Timestamp Server Signature verification: ok' "$work/verify.log"
 done
+# The desktop installer carries its own Authenticode signature (sign-msi.sh).
+msi="$dir/rtbit-desktop-$tag-windows-x86_64.msi"
+test -f "$msi"
+osslsigncode verify -CAfile "$work/cert.pem" -TSA-CAfile "$tsa_ca" -in "$msi" | tee "$work/verify.log"
+grep -q '^Timestamp Server Signature verification: ok' "$work/verify.log"
