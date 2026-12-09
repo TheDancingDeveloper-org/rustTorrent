@@ -1,0 +1,144 @@
+//! The managed daemon's admin password: generated once, kept in the OS keychain, handed to
+//! `rtbit auth provision` on stdin.
+
+use std::io::Write;
+use std::process::Stdio;
+
+use rtbit_ui_core::TokenStore;
+
+use super::launch::Launcher;
+
+/// Keychain entry that holds the password.
+pub const KEYCHAIN_KEY: &str = "local-daemon";
+/// The admin account the app creates on its daemon.
+pub const ADMIN_USERNAME: &str = "admin";
+
+/// `rtbit auth provision` exit code: credentials already exist (WI-5410).
+const EXIT_ALREADY_PROVISIONED: i32 = 4;
+
+/// The admin password. Its `Debug` output hides the value so it can't reach a log by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AdminPassword(String);
+
+impl AdminPassword {
+    /// 32 random bytes from the OS generator, as 64 hex characters.
+    pub fn generate() -> Self {
+        let bytes: [u8; 32] = rand::random();
+        Self(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for AdminPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AdminPassword(..)")
+    }
+}
+
+/// What `rtbit auth provision` reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProvisionOutcome {
+    /// The admin account was created with our password.
+    Created,
+    /// Credentials already existed and were left alone.
+    AlreadyProvisioned,
+}
+
+/// The password to sign in with, and how provisioning went.
+#[derive(Debug)]
+pub struct Provisioned {
+    /// `None` when the daemon's credentials were made outside the app (a standalone install),
+    /// so the generated password would not work and the user must sign in themselves.
+    pub password: Option<AdminPassword>,
+    pub outcome: ProvisionOutcome,
+}
+
+/// Make sure the daemon has an admin account whose password the keychain holds.
+///
+/// A stored password is reused, so provisioning happens once per machine. A new password is
+/// stored and read back *before* `rtbit` sees it, so the app never provisions a password it
+/// failed to keep.
+pub fn ensure_provisioned(
+    store: &impl TokenStore,
+    launcher: &Launcher,
+    username: &str,
+) -> Result<Provisioned, String> {
+    let stored = store
+        .load(KEYCHAIN_KEY)
+        .ok_or("the OS keychain is not available to keep the daemon password")?;
+    if let Some(password) = stored {
+        let password = AdminPassword(password);
+        let outcome = provision(launcher, username, &password)?;
+        return Ok(Provisioned {
+            password: Some(password),
+            outcome,
+        });
+    }
+
+    let password = AdminPassword::generate();
+    store
+        .store(KEYCHAIN_KEY, password.expose())
+        .ok_or("could not save the daemon password in the OS keychain")?;
+    if store.load(KEYCHAIN_KEY).flatten().as_deref() != Some(password.expose()) {
+        return Err("the OS keychain did not keep the daemon password".to_owned());
+    }
+    match provision(launcher, username, &password)? {
+        ProvisionOutcome::Created => Ok(Provisioned {
+            password: Some(password),
+            outcome: ProvisionOutcome::Created,
+        }),
+        ProvisionOutcome::AlreadyProvisioned => {
+            // Someone else set the daemon up; our new password is not its password.
+            let _ = store.clear(KEYCHAIN_KEY);
+            Ok(Provisioned {
+                password: None,
+                outcome: ProvisionOutcome::AlreadyProvisioned,
+            })
+        }
+    }
+}
+
+/// Run `rtbit auth provision -u <username>` with the password on stdin.
+fn provision(
+    launcher: &Launcher,
+    username: &str,
+    password: &AdminPassword,
+) -> Result<ProvisionOutcome, String> {
+    let mut child = launcher
+        .provision_command(username)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| format!("could not run rtbit auth provision: {err}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A write error shows up as the exit status below.
+        let _ = writeln!(stdin, "{}", password.expose());
+    }
+    let status = child
+        .wait()
+        .map_err(|err| format!("rtbit auth provision did not finish: {err}"))?;
+    match status.code() {
+        Some(0) => Ok(ProvisionOutcome::Created),
+        Some(EXIT_ALREADY_PROVISIONED) => Ok(ProvisionOutcome::AlreadyProvisioned),
+        _ => Err(format!("rtbit auth provision failed ({status})")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AdminPassword;
+
+    #[test]
+    fn generated_passwords_are_long_random_and_hidden_from_debug() {
+        let a = AdminPassword::generate();
+        let b = AdminPassword::generate();
+        assert_eq!(a.expose().len(), 64);
+        assert!(a.expose().bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
+        assert!(!format!("{a:?}").contains(a.expose()));
+    }
+}

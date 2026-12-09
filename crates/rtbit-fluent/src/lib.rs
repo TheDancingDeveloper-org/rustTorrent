@@ -12,6 +12,7 @@ use rtbit_ui_core::Connection;
 use window_state::{Rect, WindowState, clamp_to_displays};
 
 pub mod bridge;
+pub mod daemon;
 pub mod screens;
 pub mod shell;
 pub mod table_prefs;
