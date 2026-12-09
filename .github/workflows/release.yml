@@ -52,7 +52,7 @@ jobs:
         run: |
           apt_ok=false
           for attempt in 1 2 3 4 5; do
-            if apt-get update -qq -o Acquire::Retries=5 && apt-get install -y --fix-missing -o Acquire::Retries=5 gcc-mingw-w64-x86-64 nasm golang-go; then
+            if apt-get update -qq -o Acquire::Retries=5 && apt-get install -y -o Acquire::Retries=5 gcc-mingw-w64-x86-64 nasm golang-go; then
               apt_ok=true
               break
             fi
@@ -300,7 +300,7 @@ jobs:
           fi
           apt_ok=false
           for attempt in 1 2 3 4 5; do
-            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 osslsigncode; then
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 osslsigncode; then
               apt_ok=true
               break
             fi
@@ -439,7 +439,7 @@ jobs:
           fi
           apt_ok=false
           for attempt in 1 2 3 4 5; do
-            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 osslsigncode; then
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 osslsigncode; then
               apt_ok=true
               break
             fi
@@ -478,7 +478,7 @@ jobs:
           fi
           apt_ok=false
           for attempt in 1 2 3 4 5; do
-            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 gettext-base; then
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 gettext-base; then
               apt_ok=true
               break
             fi
@@ -549,7 +549,7 @@ jobs:
           fi
           apt_ok=false
           for attempt in 1 2 3 4 5; do
-            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 gettext-base; then
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 gettext-base; then
               apt_ok=true
               break
             fi
@@ -578,7 +578,7 @@ jobs:
           fi
           apt_ok=false
           for attempt in 1 2 3 4 5; do
-            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 osslsigncode; then
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 osslsigncode; then
               apt_ok=true
               break
             fi
