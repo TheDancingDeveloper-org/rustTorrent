@@ -262,6 +262,16 @@ async fn download_from_seeders(
     piece_length: u32,
     seeders: Vec<Seeder>,
 ) -> anyhow::Result<Vec<SeederLog>> {
+    run_seeders(piece_length, seeders, None).await
+}
+
+/// Like `download_from_seeders`, but with `run_for` set it only lets the
+/// leecher run that long and does not require the download to complete.
+async fn run_seeders(
+    piece_length: u32,
+    seeders: Vec<Seeder>,
+    run_for: Option<Duration>,
+) -> anyhow::Result<Vec<SeederLog>> {
     setup_test_logging();
     let file_size = PIECES * piece_length as usize - 1000;
     let tmp = TempDir::with_prefix("fast_ext_seeder")?;
@@ -344,16 +354,28 @@ async fn download_from_seeders(
         .into_handle()
         .context("leecher handle")?;
 
-    tokio::time::timeout(GUARD, leech.wait_until_completed())
-        .await
-        .context("download did not complete")??;
-    leecher.stop().await;
-    for t in tasks {
-        t.abort();
-    }
+    if let Some(d) = run_for {
+        let done = tokio::time::timeout(d, leech.wait_until_completed()).await;
+        anyhow::ensure!(
+            done.is_err(),
+            "the download completed despite the rejecting seeder"
+        );
+        leecher.stop().await;
+        for t in tasks {
+            t.abort();
+        }
+    } else {
+        tokio::time::timeout(GUARD, leech.wait_until_completed())
+            .await
+            .context("download did not complete")??;
+        leecher.stop().await;
+        for t in tasks {
+            t.abort();
+        }
 
-    let got = std::fs::read(out_dir.join("payload.bin"))?;
-    anyhow::ensure!(got == *payload, "downloaded bytes differ");
+        let got = std::fs::read(out_dir.join("payload.bin"))?;
+        anyhow::ensure!(got == *payload, "downloaded bytes differ");
+    }
     Ok(logs
         .into_iter()
         .map(|l| std::mem::take(&mut *l.lock().expect("seeder log lock")))
@@ -403,8 +425,9 @@ async fn mid_piece_reject_requeues_only_the_rejected_chunk() {
 }
 
 /// A peer that stays unchoked but keeps rejecting one chunk: after
-/// `MAX_CHUNK_REJECTS` rejects the piece goes back to the queue, so it is
-/// reserved afresh and every chunk of it is requested again (WI-5352).
+/// `MAX_CHUNK_REJECTS` rejects the piece goes back to the queue. The chunks
+/// already received are kept, so the next reservation asks only for the
+/// rejected one (WI-5352).
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_rejects_release_the_piece() {
     use crate::torrent_state::live::peer_handler::MAX_CHUNK_REJECTS;
@@ -423,8 +446,8 @@ async fn repeated_rejects_release_the_piece() {
         }
         assert_eq!(
             counts.get(&(MID_REJECT.0, begin)),
-            Some(&2),
-            "the released piece is fetched again in full: {counts:?}"
+            Some(&1),
+            "received chunks of the released piece were fetched again: {counts:?}"
         );
     }
     let other: Vec<_> = counts
@@ -482,5 +505,39 @@ async fn reject_then_steal_completes_from_another_peer() {
         thief.counts.get(&MID_REJECT),
         Some(&1),
         "the other peer fetched the stolen piece: {thief:?}"
+    );
+}
+
+/// A single seeder that rejects one chunk forever: the piece is released
+/// after every `MAX_CHUNK_REJECTS` rejects, but the chunks already received
+/// are never fetched again, and the releasing peer waits out a cooldown
+/// before it takes the piece back, so the rejected chunk is not re-asked
+/// every round trip (WI-5352 review note a).
+#[tokio::test(flavor = "multi_thread")]
+async fn always_rejecting_seeder_does_not_refetch_received_chunks() {
+    use crate::torrent_state::live::peer_handler::{MAX_CHUNK_REJECTS, REJECT_RELEASE_COOLDOWN};
+    let run_for = Duration::from_secs(5);
+    let logs = run_seeders(
+        MID_PIECE_LENGTH,
+        vec![Seeder::new(Announce::HaveAll, Reject::Mid(u32::MAX))],
+        Some(run_for),
+    )
+    .await
+    .unwrap();
+    let counts = &logs[0].counts;
+    let refetched: Vec<_> = counts
+        .iter()
+        .filter(|(k, n)| **k != MID_REJECT && **n > 1)
+        .collect();
+    assert!(
+        refetched.is_empty(),
+        "received chunks were fetched again: {counts:?}"
+    );
+    let mid = counts.get(&MID_REJECT).copied().unwrap_or(0);
+    let rounds =
+        1 + u32::try_from(run_for.as_millis() / REJECT_RELEASE_COOLDOWN.as_millis()).unwrap();
+    assert!(
+        mid >= MAX_CHUNK_REJECTS && mid <= MAX_CHUNK_REJECTS * rounds,
+        "the rejected chunk was asked {mid} times in {run_for:?}"
     );
 }

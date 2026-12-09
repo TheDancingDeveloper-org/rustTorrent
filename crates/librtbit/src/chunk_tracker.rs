@@ -287,6 +287,31 @@ impl ChunkTracker {
         }
     }
 
+    /// Put a piece that is not had back in the queue but keep the status of
+    /// its chunks: the chunks already marked were written to disk by the
+    /// piece's owner, so a new reservation only needs the rest. The piece
+    /// hash still decides whether the piece is good.
+    pub fn requeue_piece_keep_chunks(&mut self, index: ValidPieceIndex) {
+        if self
+            .have
+            .as_slice()
+            .get(index.get() as usize)
+            .map(|r| *r)
+            .unwrap_or_default()
+        {
+            return;
+        }
+        self.queue_pieces.set(index.get() as usize, true);
+    }
+
+    /// True if this chunk was received and written for a piece not yet had.
+    pub fn is_chunk_downloaded(&self, chunk: &ChunkInfo) -> bool {
+        self.chunk_status
+            .get(chunk.absolute_index as usize)
+            .map(|b| *b)
+            .unwrap_or(false)
+    }
+
     pub fn mark_piece_downloaded(&mut self, idx: ValidPieceIndex) {
         let id = idx.get() as usize;
         if !self.have.as_slice()[id] {
