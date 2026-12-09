@@ -240,6 +240,10 @@ impl SettingsScreen {
                         "Allow access from other devices (restarts the engine)",
                     )),
             )
+            .children(
+                firewall_note(self.desktop.remote_access, cfg!(windows))
+                    .map(|note| MessageBar::new(note).intent(MessageIntent::Warning)),
+            )
             .child(Field::new(self.desktop.port.clone()).label("Port (restarts the engine)"))
             .child(Label::new(
                 "Admin password: set one to sign in from a browser, Sonarr or Radarr. Changing \
@@ -373,8 +377,28 @@ impl SettingsScreen {
     }
 }
 
+/// Shown on Windows while remote access is on. The installer's firewall rule lets the engine
+/// in on Domain and Private networks only, so on a Public network other devices cannot reach
+/// the Web UI. The app does not add a rule itself: that needs elevation (WI-5443).
+const FIREWALL_NOTE: &str = "Windows Firewall lets other devices reach the engine on Domain and \
+     Private networks only. On a network marked Public, set it to Private in Windows Settings, \
+     or allow rtbit.exe in Windows Firewall.";
+
+fn firewall_note(remote_access: bool, windows: bool) -> Option<&'static str> {
+    (remote_access && windows).then_some(FIREWALL_NOTE)
+}
+
 #[cfg(test)]
 mod tests {
+    /// WI-5443 item 6: turning remote access on in Windows says where the firewall lets
+    /// other devices in.
+    #[test]
+    fn remote_access_on_windows_shows_the_firewall_note() {
+        assert_eq!(super::firewall_note(true, true), Some(super::FIREWALL_NOTE));
+        assert_eq!(super::firewall_note(false, true), None);
+        assert_eq!(super::firewall_note(true, false), None);
+    }
+
     use gpui::TestAppContext;
 
     use super::*;
