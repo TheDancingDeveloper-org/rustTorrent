@@ -185,6 +185,8 @@ pub struct ConnectScreen {
     mode: Mode,
     keychain: Keychain,
     error: Option<String>,
+    /// The last attempt failed because the daemon refused the credentials.
+    refused: bool,
     pending: bool,
     /// A silent start-up resume is in flight. It does not count as `pending`,
     /// so Sign in stays usable while the daemon answers.
@@ -245,6 +247,7 @@ impl ConnectScreen {
             mode: Mode::Connect,
             keychain,
             error: None,
+            refused: false,
             pending: false,
             resuming: false,
             epoch: Epoch::default(),
@@ -255,6 +258,12 @@ impl ConnectScreen {
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// `true` when the last attempt failed because the daemon refused the credentials.
+    #[must_use]
+    pub fn was_refused(&self) -> bool {
+        self.refused
     }
 
     /// `true` while a sign-in or setup request is in flight.
@@ -424,6 +433,7 @@ impl ConnectScreen {
     fn finish_setup(&mut self, reply: Result<Reply, Error>, cx: &mut Context<Self>) {
         if matches!(reply, Err(Error::NotSetUp)) {
             self.pending = false;
+            self.refused = false;
             self.error = Some(SETUP_CLOSED.to_owned());
             cx.emit(ConnectEvent::Failed);
             cx.notify();
@@ -500,7 +510,10 @@ impl ConnectScreen {
                 cx.emit(ConnectEvent::SetupRequired);
                 cx.notify();
             }
-            Err(err) => self.fail(&map_error(&err), cx),
+            Err(err) => {
+                self.fail(&map_error(&err), cx);
+                self.refused = matches!(err, Error::Unauthorised);
+            }
         }
     }
 
@@ -559,6 +572,7 @@ impl ConnectScreen {
 
     fn fail(&mut self, message: &str, cx: &mut Context<Self>) {
         self.pending = false;
+        self.refused = false;
         self.error = Some(message.to_owned());
         cx.emit(ConnectEvent::Failed);
         cx.notify();

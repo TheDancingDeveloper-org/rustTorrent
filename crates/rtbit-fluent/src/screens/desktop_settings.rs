@@ -243,7 +243,8 @@ impl SettingsScreen {
             .child(Field::new(self.desktop.port.clone()).label("Port (restarts the engine)"))
             .child(Label::new(
                 "Admin password: set one to sign in from a browser, Sonarr or Radarr. Changing \
-                 it restarts the engine.",
+                 it restarts the engine, and the admin account is then named \"admin\" (an \
+                 account with another name is renamed).",
             ))
             .child(Field::new(self.desktop.password.clone()).label("New password"))
             .child(Field::new(self.desktop.confirm.clone()).label("Confirm password"))
