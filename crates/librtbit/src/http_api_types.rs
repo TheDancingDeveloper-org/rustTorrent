@@ -16,6 +16,11 @@ pub struct TorrentAddQueryParams {
     pub overwrite: Option<bool>,
     pub output_folder: Option<String>,
     pub sub_folder: Option<String>,
+    /// With `output_folder`: record the parent as the save-path root when the
+    /// folder ends with the torrent's own folder name. Only the Web UI add
+    /// dialog (which sends `<downloads>/<name>`) opts in; a native-API add
+    /// reports its `output_folder` as given.
+    pub output_folder_root_from_name: Option<bool>,
     pub only_files_regex: Option<String>,
     #[cfg_attr(feature = "swagger", param(value_type = Option<String>))]
     pub only_files: Option<OnlyFiles>,
@@ -103,7 +108,7 @@ impl TorrentAddQueryParams {
             only_files_regex: self.only_files_regex,
             only_files: self.only_files.map(|o| o.0),
             output_folder: self.output_folder,
-            output_folder_root_from_name: true,
+            output_folder_root_from_name: self.output_folder_root_from_name.unwrap_or(false),
             sub_folder: self.sub_folder,
             list_only: self.list_only.unwrap_or(false),
             initial_peers: self.initial_peers.map(|i| i.0),
@@ -114,5 +119,32 @@ impl TorrentAddQueryParams {
             }),
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod root_from_name_tests {
+    use super::*;
+
+    #[test]
+    fn native_api_add_does_not_derive_root_from_name_by_default() {
+        let opts = TorrentAddQueryParams {
+            output_folder: Some("/downloads/name".into()),
+            ..Default::default()
+        }
+        .into_add_torrent_options();
+        assert!(!opts.output_folder_root_from_name);
+    }
+
+    #[test]
+    fn web_ui_add_opts_in_to_root_from_name() {
+        let params: TorrentAddQueryParams =
+            serde_urlencoded::from_str("output_folder=/d/n&output_folder_root_from_name=true")
+                .unwrap();
+        assert!(
+            params
+                .into_add_torrent_options()
+                .output_folder_root_from_name
+        );
     }
 }
