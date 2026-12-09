@@ -42,7 +42,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: "1.100"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
           cache: npm
@@ -50,8 +50,16 @@ jobs:
       - name: Install release toolchain
         shell: bash
         run: |
-          apt-get update
-          apt-get install -y gcc-mingw-w64-x86-64 nasm golang-go
+          apt_ok=false
+          for attempt in 1 2 3 4 5; do
+            if apt-get update -qq -o Acquire::Retries=5 && apt-get install -y --fix-missing -o Acquire::Retries=5 gcc-mingw-w64-x86-64 nasm golang-go; then
+              apt_ok=true
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          [[ "$apt_ok" == true ]] || { echo "::error::apt install failed after retries" >&2; exit 1; }
           # nfpm is pinned; it builds both the .deb and the .rpm.
           GOBIN="$RUNNER_TEMP/bin" go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
@@ -206,7 +214,7 @@ jobs:
       # rtbit's `webui` feature runs `npm ci` and `npm run build` from
       # crates/librtbit/build.rs, so the runner needs Node (the Linux build job
       # sets it up the same way).
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
       - name: Build rtbit-fluent and rtbit (native Windows)
@@ -290,7 +298,16 @@ jobs:
           if [[ "$(id -u)" != 0 ]]; then
             sudo="sudo -n"
           fi
-          if ! { $sudo apt-get update -qq && $sudo apt-get install -y --no-install-recommends osslsigncode; }; then
+          apt_ok=false
+          for attempt in 1 2 3 4 5; do
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 osslsigncode; then
+              apt_ok=true
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          if [[ "$apt_ok" != true ]]; then
             echo "::error::osslsigncode is missing and could not be installed; add it to the runner image"
             exit 1
           fi
@@ -420,7 +437,16 @@ jobs:
           if [[ "$(id -u)" != 0 ]]; then
             sudo="sudo -n"
           fi
-          if ! { $sudo apt-get update -qq && $sudo apt-get install -y --no-install-recommends osslsigncode; }; then
+          apt_ok=false
+          for attempt in 1 2 3 4 5; do
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 osslsigncode; then
+              apt_ok=true
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          if [[ "$apt_ok" != true ]]; then
             echo "::error::osslsigncode is missing and could not be installed; add it to the runner image"
             exit 1
           fi
@@ -450,7 +476,16 @@ jobs:
           if [[ "$(id -u)" != 0 ]]; then
             sudo="sudo -n"
           fi
-          if ! { $sudo apt-get update -qq && $sudo apt-get install -y --no-install-recommends gettext-base; }; then
+          apt_ok=false
+          for attempt in 1 2 3 4 5; do
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 gettext-base; then
+              apt_ok=true
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          if [[ "$apt_ok" != true ]]; then
             echo "::error::envsubst is missing and gettext-base could not be installed; add it to the runner image"
             exit 1
           fi
@@ -512,7 +547,16 @@ jobs:
           if [[ "$(id -u)" != 0 ]]; then
             sudo="sudo -n"
           fi
-          if ! { $sudo apt-get update -qq && $sudo apt-get install -y --no-install-recommends gettext-base; }; then
+          apt_ok=false
+          for attempt in 1 2 3 4 5; do
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 gettext-base; then
+              apt_ok=true
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          if [[ "$apt_ok" != true ]]; then
             echo "::error::envsubst is missing and gettext-base could not be installed; add it to the runner image"
             exit 1
           fi
@@ -532,7 +576,16 @@ jobs:
           if [[ "$(id -u)" != 0 ]]; then
             sudo="sudo -n"
           fi
-          if ! { $sudo apt-get update -qq && $sudo apt-get install -y --no-install-recommends osslsigncode; }; then
+          apt_ok=false
+          for attempt in 1 2 3 4 5; do
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends --fix-missing -o Acquire::Retries=5 osslsigncode; then
+              apt_ok=true
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          if [[ "$apt_ok" != true ]]; then
             echo "::error::osslsigncode is missing and could not be installed; add it to the runner image"
             exit 1
           fi
