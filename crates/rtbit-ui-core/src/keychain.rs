@@ -1,5 +1,5 @@
 //! Refresh-token store. The real backend is the OS keychain (Secret Service
-//! on Linux). When that is not available the shell asks for a password again.
+//! on Linux, Credential Manager on Windows). When that is not available the shell asks for a password again.
 //! The token is never written to a file and is never logged.
 
 use std::sync::Mutex;
@@ -19,8 +19,8 @@ pub trait TokenStore: Clone + Send + Sync + 'static {
     fn clear(&self, base_url: &str) -> Option<()>;
 }
 
-/// The platform keychain. Linux uses the Secret Service over D-Bus. Other
-/// platforms, and a machine with no keychain, return `None` so the caller
+/// The platform keychain. Linux uses the Secret Service over D-Bus; Windows
+/// uses Credential Manager generic credentials. Other platforms, and a machine with no keychain, return `None` so the caller
 /// falls back to asking for the password. There is no plaintext fallback.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsKeychain;
@@ -87,8 +87,178 @@ fn linux_call<T>(
     call(&collection, attributes)
 }
 
+#[cfg(windows)]
+impl TokenStore for OsKeychain {
+    fn store(&self, base_url: &str, refresh_token: &str) -> Option<()> {
+        windows::store(&windows::target(base_url), refresh_token)
+    }
+
+    fn load(&self, base_url: &str) -> Option<Option<String>> {
+        windows::load(&windows::target(base_url))
+    }
+
+    fn clear(&self, base_url: &str) -> Option<()> {
+        windows::clear(&windows::target(base_url))
+    }
+}
+
+/// Windows Credential Manager, through the `Cred*W` calls. Each daemon origin
+/// is one generic credential named `rustTorrent/<origin>`, persisted for the
+/// local machine and user (not roamed). The secret is never logged.
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
+    use windows_sys::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree,
+        CredReadW, CredWriteW,
+    };
+
+    /// Prefix of every target name this app writes.
+    const PREFIX: &str = "rustTorrent/";
+    /// Credential Manager's limit on a generic credential's blob.
+    const MAX_BLOB: usize = 5 * 512;
+
+    /// The credential target for one daemon origin.
+    pub(super) fn target(base_url: &str) -> String {
+        format!("{PREFIX}{}", super::account(base_url))
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub(super) fn store(target: &str, secret: &str) -> Option<()> {
+        let mut blob = secret.as_bytes().to_vec();
+        if blob.len() > MAX_BLOB {
+            zero(&mut blob);
+            return None;
+        }
+        let mut target = wide(target);
+        let mut user = wide("rustTorrent");
+        // SAFETY: every field is plain data; an all-zero CREDENTIALW is the
+        // documented empty value, and the fields we need are set below.
+        let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
+        credential.Type = CRED_TYPE_GENERIC;
+        credential.TargetName = target.as_mut_ptr();
+        credential.UserName = user.as_mut_ptr();
+        credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        credential.CredentialBlobSize = u32::try_from(blob.len()).ok()?;
+        credential.CredentialBlob = blob.as_mut_ptr();
+        // SAFETY: `credential` and the buffers it points to outlive the call;
+        // CredWriteW copies them and keeps no pointer.
+        let ok = unsafe { CredWriteW(&credential, 0) } != 0;
+        zero(&mut blob);
+        ok.then_some(())
+    }
+
+    pub(super) fn load(target: &str) -> Option<Option<String>> {
+        let target = wide(target);
+        let mut found: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: `target` is NUL-terminated; on success `found` points to a
+        // buffer we own and free with CredFree below.
+        if unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) } == 0 {
+            // SAFETY: no precondition.
+            return (unsafe { GetLastError() } == ERROR_NOT_FOUND).then_some(None);
+        }
+        // SAFETY: CredReadW succeeded, so `found` is a valid CREDENTIALW whose
+        // blob is `CredentialBlobSize` bytes (or null when empty).
+        let secret = unsafe {
+            let credential = &*found;
+            let len = credential.CredentialBlobSize as usize;
+            let blob = if credential.CredentialBlob.is_null() || len == 0 {
+                &mut [][..]
+            } else {
+                std::slice::from_raw_parts_mut(credential.CredentialBlob, len)
+            };
+            let secret = std::str::from_utf8(blob).ok().map(str::to_owned);
+            zero(blob);
+            secret
+        };
+        // SAFETY: `found` came from CredReadW and is freed once.
+        unsafe { CredFree(found.cast()) };
+        secret.map(Some)
+    }
+
+    pub(super) fn clear(target: &str) -> Option<()> {
+        let target = wide(target);
+        // SAFETY: `target` is NUL-terminated and outlives the call.
+        if unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } != 0 {
+            return Some(());
+        }
+        // A missing entry is success, as on Linux.
+        // SAFETY: no precondition.
+        (unsafe { GetLastError() } == ERROR_NOT_FOUND).then_some(())
+    }
+
+    /// Overwrite a buffer that held a secret, in a way the optimiser keeps.
+    fn zero(buf: &mut [u8]) {
+        for byte in buf.iter_mut() {
+            // SAFETY: `byte` is a valid, aligned &mut u8.
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::{OsKeychain, TokenStore};
+
+        /// A per-test origin so parallel tests and old runs don't collide.
+        fn origin(name: &str) -> String {
+            format!("http://wi5418-test.invalid/{name}/{}", std::process::id())
+        }
+
+        #[test]
+        fn round_trips() {
+            let url = origin("round-trip");
+            OsKeychain.store(&url, "refresh-1").unwrap();
+            assert_eq!(OsKeychain.load(&url).unwrap().as_deref(), Some("refresh-1"));
+            // The trailing slash is the same origin, as on Linux.
+            assert_eq!(
+                OsKeychain.load(&format!("{url}/")).unwrap().as_deref(),
+                Some("refresh-1")
+            );
+            OsKeychain.clear(&url).unwrap();
+        }
+
+        #[test]
+        fn overwrites() {
+            let url = origin("overwrite");
+            OsKeychain.store(&url, "refresh-1").unwrap();
+            OsKeychain.store(&url, "refresh-2").unwrap();
+            assert_eq!(OsKeychain.load(&url).unwrap().as_deref(), Some("refresh-2"));
+            OsKeychain.clear(&url).unwrap();
+        }
+
+        #[test]
+        fn deletes() {
+            let url = origin("delete");
+            OsKeychain.store(&url, "refresh-1").unwrap();
+            OsKeychain.clear(&url).unwrap();
+            assert_eq!(OsKeychain.load(&url).unwrap(), None);
+            // Clearing again is still success.
+            OsKeychain.clear(&url).unwrap();
+        }
+
+        #[test]
+        fn a_missing_key_is_none_not_an_error() {
+            let url = origin("missing");
+            assert_eq!(OsKeychain.load(&url).unwrap(), None);
+            assert!(OsKeychain.load(&origin("other")).unwrap().is_none());
+        }
+
+        #[test]
+        fn target_names_are_namespaced() {
+            assert_eq!(
+                super::target("http://127.0.0.1:3030/"),
+                "rustTorrent/http://127.0.0.1:3030"
+            );
+        }
+    }
+}
+
 /// No OS keychain on this platform. The shell asks for the password.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl TokenStore for OsKeychain {
     fn store(&self, _: &str, _: &str) -> Option<()> {
         None
