@@ -12,7 +12,9 @@
 use jiff::Timestamp;
 
 fn fraction(ts: Timestamp) -> String {
-    let nanos = ts.subsec_nanosecond();
+    // jiff's subsec is negative before 1970 while strftime floors the seconds;
+    // chrono keeps nanos in 0..1e9 with floored seconds, so normalise to that.
+    let nanos = ts.subsec_nanosecond().rem_euclid(1_000_000_000);
     if nanos == 0 {
         String::new()
     } else if nanos % 1_000_000 == 0 {
@@ -42,9 +44,10 @@ pub(crate) fn to_rfc3339_offset(ts: Timestamp) -> String {
     rfc3339(ts, "+00:00")
 }
 
-/// RFC 2822 in UTC, e.g. `Wed, 09 Dec 2026 20:51:33 +0000`.
+/// RFC 2822 in UTC, e.g. `Wed, 9 Dec 2026 20:51:33 +0000`.
+#[cfg(feature = "http-api")]
 pub(crate) fn to_rfc2822(ts: Timestamp) -> String {
-    ts.strftime("%a, %d %b %Y %H:%M:%S +0000").to_string()
+    ts.strftime("%a, %-d %b %Y %H:%M:%S +0000").to_string()
 }
 
 /// Parse an RFC 3339 timestamp with any offset.
@@ -180,12 +183,38 @@ mod tests {
         assert_eq!(parse_rfc3339("not a date"), None);
     }
 
+    #[cfg(feature = "http-api")]
     #[test]
     fn rfc2822_matches_chrono() {
+        // chrono 0.4.45 does not zero-pad the day of month.
         assert_eq!(
             to_rfc2822(ts(1_765_313_493, 208_008_123)),
-            "Tue, 09 Dec 2025 20:51:33 +0000"
+            "Tue, 9 Dec 2025 20:51:33 +0000"
         );
-        assert_eq!(to_rfc2822(ts(0, 0)), "Thu, 01 Jan 1970 00:00:00 +0000");
+        assert_eq!(to_rfc2822(ts(0, 0)), "Thu, 1 Jan 1970 00:00:00 +0000");
+        // Day 10 and later are two digits.
+        assert_eq!(
+            to_rfc2822(ts(1_765_399_893, 0)),
+            "Wed, 10 Dec 2025 20:51:33 +0000"
+        );
+        assert_eq!(
+            to_rfc2822(ts(1_767_225_599, 0)),
+            "Wed, 31 Dec 2025 23:59:59 +0000"
+        );
+    }
+
+    #[test]
+    fn pre_epoch_fraction_matches_chrono() {
+        // chrono keeps nanos in 0..1e9 and floors the seconds, so
+        // (-1s, +5ns) is 23:59:59.000000005.
+        let t = ts(-1, 5);
+        assert_eq!(to_rfc3339_z(t), "1969-12-31T23:59:59.000000005Z");
+        assert_eq!(to_rfc3339_offset(t), "1969-12-31T23:59:59.000000005+00:00");
+        assert_eq!(parse_rfc3339(&to_rfc3339_offset(t)), Some(t));
+        let t = ts(-1, 500_000_000);
+        assert_eq!(to_rfc3339_z(t), "1969-12-31T23:59:59.500Z");
+        let t = ts(-2, 208_008_000);
+        assert_eq!(to_rfc3339_offset(t), "1969-12-31T23:59:58.208008+00:00");
+        assert_eq!(to_rfc3339_z(ts(-1, 0)), "1969-12-31T23:59:59Z");
     }
 }
