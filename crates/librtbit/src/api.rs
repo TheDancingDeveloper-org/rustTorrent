@@ -927,6 +927,7 @@ impl Api {
 
     /// Register tags without assigning them to any torrent.
     pub async fn api_create_tags(&self, tags: &[String]) -> Result<EmptyJsonResponse> {
+        validate_new_tags(tags)?;
         if self.session.tags().create(&normalize_tags(tags)) {
             self.persist_tags().await?;
         }
@@ -960,6 +961,7 @@ impl Api {
         idx: TorrentIdOrHash,
         tags: &[String],
     ) -> Result<EmptyJsonResponse> {
+        validate_new_tags(tags)?;
         let tags = normalize_tags(tags);
         self.update_torrent_tags(idx, |own| own.extend(tags)).await
     }
@@ -1029,6 +1031,7 @@ impl Api {
         idx: TorrentIdOrHash,
         tags: &[String],
     ) -> Result<EmptyJsonResponse> {
+        validate_new_tags(tags)?;
         let tags = normalize_tags(tags);
         self.update_torrent_tags(idx, |own| *own = tags).await
     }
@@ -1060,6 +1063,34 @@ impl Api {
             .context("error persisting tags")?;
         Ok(())
     }
+}
+
+/// Longest tag name (in characters) the native API accepts.
+pub const MAX_TAG_NAME_CHARS: usize = 128;
+/// Most torrent ids a single bulk request may name.
+pub const MAX_BULK_IDS: usize = 1000;
+
+/// Reject tag names that cannot be stored faithfully: a comma would be read
+/// back as two tags by WebUI API v2 clients, and an oversized name bloats the
+/// registry and every torrent that carries it. Names are checked as they will
+/// be stored (trimmed).
+pub fn validate_new_tags(tags: &[String]) -> Result<()> {
+    for tag in tags {
+        let tag = tag.trim();
+        if tag.contains(',') {
+            return Err(ApiError::from((
+                StatusCode::BAD_REQUEST,
+                "tag name must not contain a comma",
+            )));
+        }
+        if tag.chars().count() > MAX_TAG_NAME_CHARS {
+            return Err(ApiError::from((
+                StatusCode::BAD_REQUEST,
+                "tag name is too long (128 characters at most)",
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
