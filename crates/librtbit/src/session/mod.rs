@@ -2224,10 +2224,14 @@ impl Session {
         // elsewhere, seeds in place: moving it would take the user's files away
         // (and, with no subfolder to keep, flatten them into the target root).
         if !current_output.starts_with(&session_output) {
-            debug!(
+            info!(
                 id,
                 ?current_output,
-                "torrent data is outside the download folder, not moving it"
+                ?session_output,
+                category = ?category,
+                "not moving completed torrent: its data is outside the download folder \
+                 computed now (it was added elsewhere, or the default folder or category \
+                 template changed since)"
             );
             return Ok(());
         }
