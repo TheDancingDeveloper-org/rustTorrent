@@ -538,7 +538,25 @@ impl Session {
                 }
                 None
             } else {
-                let dht = if opts.disable_dht_persistence {
+                let mut pdht_config = opts.dht_config.take().unwrap_or_default();
+                let persist_dht = !opts.disable_dht_persistence && {
+                    let session_folder = match &opts.persistence {
+                        Some(SessionPersistenceConfig::Json { folder }) => folder.as_deref(),
+                        _ => None,
+                    };
+                    match resolve_dht_persistence_filename(
+                        pdht_config.config_filename.take(),
+                        dht::PersistentDht::default_persistence_filename,
+                        session_folder,
+                    ) {
+                        Some(f) => {
+                            pdht_config.config_filename = Some(f);
+                            true
+                        }
+                        None => false,
+                    }
+                };
+                let dht = if !persist_dht {
                     DhtBuilder::with_config(DhtConfig {
                         bootstrap_addrs: opts.dht_bootstrap_addrs.clone(),
                         cancellation_token: Some(token.child_token()),
@@ -548,7 +566,6 @@ impl Session {
                     .await
                     .context("error initializing DHT")?
                 } else {
-                    let pdht_config = opts.dht_config.take().unwrap_or_default();
                     PersistentDht::create(
                         Some(pdht_config),
                         Some(token.clone()),
@@ -2956,5 +2973,71 @@ mod tests {
         assert_eq!(run_five(&session).await, 1);
         session.set_concurrent_init_limit(4);
         assert_eq!(run_five(&session).await, 4);
+    }
+}
+
+/// Where the persistent DHT state goes. An explicit filename wins; then the platform
+/// directory; then `dht.json` beside the session's JSON persistence. `None` (run the DHT
+/// without persistence) when none can be determined, e.g. a service account with no
+/// profile, so start-up never fails on the lookup.
+fn resolve_dht_persistence_filename(
+    explicit: Option<PathBuf>,
+    platform_default: impl FnOnce() -> anyhow::Result<PathBuf>,
+    session_folder: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    if let Some(f) = explicit {
+        return Some(f);
+    }
+    let error = match platform_default() {
+        Ok(f) => return Some(f),
+        Err(e) => e,
+    };
+    if let Some(folder) = session_folder {
+        let f = folder.join("dht.json");
+        warn!(error = %format!("{error:#}"), filename = ?f, "no platform cache directory; storing DHT state beside the session");
+        return Some(f);
+    }
+    warn!(error = %format!("{error:#}"), "no platform cache directory; running DHT without persistence (pass --dht-persistence-filename to keep it)");
+    None
+}
+
+#[cfg(test)]
+mod dht_persistence_path_tests {
+    use super::resolve_dht_persistence_filename;
+    use std::path::{Path, PathBuf};
+
+    fn no_dirs() -> anyhow::Result<PathBuf> {
+        anyhow::bail!("cannot determine project directory for com.rtbit.dht")
+    }
+
+    #[test]
+    fn explicit_filename_wins_without_a_lookup() {
+        let got = resolve_dht_persistence_filename(
+            Some(PathBuf::from("/x/dht.json")),
+            || panic!("platform lookup must not run"),
+            Some(Path::new("/s")),
+        );
+        assert_eq!(got, Some(PathBuf::from("/x/dht.json")));
+    }
+
+    #[test]
+    fn platform_default_is_used_when_available() {
+        let got = resolve_dht_persistence_filename(
+            None,
+            || Ok(PathBuf::from("/cache/dht.json")),
+            Some(Path::new("/s")),
+        );
+        assert_eq!(got, Some(PathBuf::from("/cache/dht.json")));
+    }
+
+    #[test]
+    fn falls_back_beside_the_session_when_lookup_fails() {
+        let got = resolve_dht_persistence_filename(None, no_dirs, Some(Path::new("/s")));
+        assert_eq!(got, Some(PathBuf::from("/s/dht.json")));
+    }
+
+    #[test]
+    fn runs_without_persistence_when_nothing_is_known() {
+        assert_eq!(resolve_dht_persistence_filename(None, no_dirs, None), None);
     }
 }
