@@ -1,5 +1,5 @@
-//! The two plain-HTTP calls the supervisor makes to its loopback daemon: `GET /healthz` and the
-//! graceful `POST /api/v2/app/shutdown`. Blocking and dependency-free; the supervisor runs on its
+//! The plain-HTTP calls the supervisor makes to its loopback daemon: `GET /healthz` (with the
+//! instance id), sign-in, and the graceful `POST /api/v2/app/shutdown`. Blocking and dependency-free; the supervisor runs on its
 //! own thread.
 
 use std::io::{Read, Write};
@@ -52,9 +52,22 @@ fn parse_response(raw: &[u8]) -> Option<Response> {
     Some(Response { status, headers })
 }
 
-/// `GET /healthz` answered 200.
-pub fn healthz(addr: SocketAddr) -> bool {
-    request(addr, "GET", "/healthz", &[], b"").is_ok_and(|r| r.status == 200)
+/// The header rtbit's `/healthz` carries its instance id in (librtbit `INSTANCE_ID_HEADER`).
+const INSTANCE_ID_HEADER: &str = "x-rtbit-instance";
+
+/// `GET /healthz`: the instance id it returned, when it answered 200 with one. Anything else
+/// that answers on the address (no header, another id, another status) gives `None`.
+pub fn healthz_instance(addr: SocketAddr) -> Option<String> {
+    let reply = request(addr, "GET", "/healthz", &[], b"").ok()?;
+    if reply.status != 200 {
+        return None;
+    }
+    reply
+        .headers
+        .into_iter()
+        .find(|(name, _)| name == INSTANCE_ID_HEADER)
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty())
 }
 
 /// The result of a sign-in attempt.

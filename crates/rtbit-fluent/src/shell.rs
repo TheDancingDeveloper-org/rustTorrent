@@ -449,6 +449,19 @@ impl Shell {
         match event {
             ConnectEvent::Connecting => self.set_connection(Connection::Connecting, cx),
             ConnectEvent::Connected => {
+                let typed = self
+                    .connect
+                    .update(cx, |connect, _| connect.take_signed_in());
+                // Signed in to the local engine through the form after its stored password was
+                // refused: keep the password the user typed, so the next launch (and the next
+                // session expiry) signs in on its own instead of hitting the same 401.
+                if self.route == Route::LocalSignIn
+                    && let Some((username, password)) = typed
+                    && let Some(local) = &self.local
+                    && local.read(cx).remember_sign_in(&username, password)
+                {
+                    self.route = Route::Local;
+                }
                 let screen = self.restore_screen.take().unwrap_or(Screen::Main);
                 self.show(screen, cx);
                 self.set_connection(Connection::Connected, cx);
@@ -1098,6 +1111,70 @@ mod tests {
             .count();
         assert_eq!(logins, 1);
         assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::LocalSignIn);
+    }
+
+    /// WI-5424 review note 3: after the stored password is refused and the user signs in through
+    /// the form, the typed password is kept under the config's keychain entry and used from then
+    /// on, so the next launch does not hit the same 401.
+    #[gpui::test]
+    fn a_form_sign_in_after_a_stale_password_keeps_the_new_password(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = daemon(&runtime, 200);
+        // The first login (the stale stored password) is refused; the form's sign-in works.
+        runtime.block_on(
+            Mock::given(method("POST"))
+                .and(path("/auth/login"))
+                .respond_with(ResponseTemplate::new(401))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        fake.state().password = Some(crate::daemon::AdminPassword::from_user("stale".into()));
+        let shell = local_shell(cx, &fake, dir.path(), false);
+        fake.running(port_of(&server));
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        local.update(cx, |l, cx| l.poll(cx));
+        drive(cx, |cx| {
+            shell.read_with(cx, |s, _| s.route() == Route::LocalSignIn)
+        });
+        assert!(fake.state().remembered.is_empty());
+
+        sign_in(&shell, cx, &server.uri(), "typed-new");
+        drive(cx, |cx| {
+            shell.read_with(cx, |s, _| s.screen() == Screen::Main)
+        });
+        {
+            let state = fake.state();
+            assert_eq!(state.remembered.len(), 1);
+            let (key, password) = &state.remembered[0];
+            assert_eq!(key, crate::local::fake::FAKE_KEYCHAIN_KEY);
+            assert_eq!(password.expose(), "typed-new");
+            assert_eq!(
+                state.password.as_ref().map(|p| p.expose().to_owned()),
+                Some("typed-new".to_owned())
+            );
+        }
+        // Back on the managed route: a later expiry signs in with the kept password.
+        assert_eq!(shell.read_with(cx, |s, _| s.route()), Route::Local);
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        let creds = local.read_with(cx, |l, _| l.credentials()).unwrap();
+        assert_eq!(creds.1.expose(), "typed-new");
+    }
+
+    /// A form sign-in as some other account (not the app's) is not stored as the app's password.
+    #[test]
+    fn a_form_sign_in_as_another_user_is_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        let daemon = fake.daemon(dir.path());
+        let password = crate::daemon::AdminPassword::from_user("theirs".into());
+        assert!(!daemon.remember_sign_in("someone-else", password.clone()));
+        // No supervisor running yet: nothing to keep it in either.
+        assert!(!daemon.remember_sign_in("admin", password));
+        assert!(fake.state().remembered.is_empty());
     }
 
     #[gpui::test]

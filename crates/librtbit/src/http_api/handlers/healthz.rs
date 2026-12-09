@@ -1,12 +1,33 @@
+use std::sync::OnceLock;
+
 use axum::response::IntoResponse;
-use http::{HeaderValue, StatusCode, header};
+use http::{HeaderName, HeaderValue, StatusCode, header};
+
+/// Response header on `GET /healthz` that carries [`instance_id`].
+pub const INSTANCE_ID_HEADER: &str = "x-rtbit-instance";
+
+/// A random id for this process, 16 random bytes as lowercase hex, made on first use.
+///
+/// `rtbit server start` writes it into `daemon.json` and `/healthz` returns it, so a managing app
+/// can tell that the process answering on the address in `daemon.json` is the one that wrote
+/// the file, and not some other listener that took the port after a crash left the file behind.
+/// It is an identity check, not a credential: anyone who can reach `/healthz` can read it.
+pub fn instance_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        let mut bytes = [0u8; 16];
+        rand::fill(&mut bytes[..]);
+        hex::encode(bytes)
+    })
+}
 
 /// Unauthenticated liveness probe for `GET /healthz`.
 ///
 /// Answers 200 whenever the HTTP server is serving requests. It deliberately
 /// does not touch the session or the torrent state, so a probe can never fail
-/// because of a slow torrent operation. Route registration and the auth
-/// allowlist live in the HTTP API router.
+/// because of a slow torrent operation. It also returns this process's
+/// [`instance_id`] in the [`INSTANCE_ID_HEADER`] header. Route registration and
+/// the auth allowlist live in the HTTP API router.
 pub(crate) async fn h_healthz() -> impl IntoResponse {
     (
         StatusCode::OK,
@@ -15,6 +36,10 @@ pub(crate) async fn h_healthz() -> impl IntoResponse {
             (
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
+            (
+                HeaderName::from_static(INSTANCE_ID_HEADER),
+                HeaderValue::from_static(instance_id()),
             ),
         ],
         "ok",
@@ -33,7 +58,7 @@ mod tests {
         net::TcpStream,
     };
 
-    use super::h_healthz;
+    use super::{INSTANCE_ID_HEADER, h_healthz, instance_id};
     use crate::{
         Api, ListenerMode, Session, SessionOptions,
         http_api::{HttpApi, HttpApiOptions, auth::CredentialStore},
@@ -52,6 +77,19 @@ mod tests {
 
         let body = axum::body::to_bytes(resp.into_body(), 16).await.unwrap();
         assert_eq!(&body[..], b"ok");
+    }
+
+    #[tokio::test]
+    async fn healthz_returns_a_stable_random_instance_id() {
+        let id = instance_id();
+        assert_eq!(id.len(), 32);
+        assert!(
+            id.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert_eq!(instance_id(), id, "the id is fixed for the process");
+        let resp = h_healthz().await.into_response();
+        assert_eq!(resp.headers()[INSTANCE_ID_HEADER], id);
     }
 
     /// Sends a raw HTTP/1.1 GET and returns the status code. Raw TCP keeps the test free

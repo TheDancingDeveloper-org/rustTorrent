@@ -145,6 +145,24 @@ pub fn reset_password(
     Ok(())
 }
 
+/// Keep a password the user signed in with (the local sign-in form after the stored one went
+/// stale) under `keychain_key`, so the next launch signs in on its own. Read back like a
+/// generated one; an entry the keychain did not keep is cleared rather than left wrong.
+pub fn remember_password(
+    store: &impl TokenStore,
+    keychain_key: &str,
+    password: &AdminPassword,
+) -> Result<(), String> {
+    store
+        .store(keychain_key, password.expose())
+        .ok_or("could not save the daemon password in the OS keychain")?;
+    if store.load(keychain_key).flatten().as_deref() != Some(password.expose()) {
+        let _ = store.clear(keychain_key);
+        return Err("the OS keychain did not keep the daemon password".to_owned());
+    }
+    Ok(())
+}
+
 impl AdminPassword {
     /// A password the user typed. It gets the same redacted `Debug` as a generated one.
     #[must_use]
@@ -187,9 +205,21 @@ fn provision(
 
 #[cfg(test)]
 mod tests {
-    use super::{AdminPassword, KEYCHAIN_KEY, reset_password};
+    use super::{AdminPassword, KEYCHAIN_KEY, remember_password, reset_password};
     use crate::daemon::{DaemonPaths, Launcher};
     use rtbit_ui_core::{MemoryStore, TokenStore};
+
+    #[test]
+    fn remember_password_stores_under_the_given_key() {
+        let store = MemoryStore::default();
+        let password = AdminPassword::from_user("typed-in-form".into());
+        remember_password(&store, "some-key", &password).unwrap();
+        assert_eq!(
+            store.load("some-key").flatten().as_deref(),
+            Some("typed-in-form")
+        );
+        assert_eq!(store.load(KEYCHAIN_KEY).flatten(), None);
+    }
 
     /// WI-5424: the new password goes to the supervisor's keychain entry, not the app default.
     #[cfg(unix)]

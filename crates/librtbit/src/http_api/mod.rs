@@ -24,6 +24,7 @@ pub mod auth;
 #[cfg(test)]
 mod auth_middleware_tests;
 pub(crate) mod handlers;
+pub use handlers::healthz::{INSTANCE_ID_HEADER, instance_id};
 mod timeout;
 #[cfg(feature = "webui")]
 mod webui;
