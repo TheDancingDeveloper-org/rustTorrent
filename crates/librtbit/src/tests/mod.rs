@@ -5,6 +5,7 @@ mod e2e_stream;
 mod fast_ext_seeder;
 mod mock_tracker;
 mod mse_matrix;
+mod persistence_delete;
 mod policy_pass;
 mod read_only_storage;
 mod saved_network;
