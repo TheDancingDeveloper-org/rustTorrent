@@ -17,3 +17,8 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "5", default-features = false, features = ["rt-async-io-crypto-rust"] }
+
+# Windows Credential Manager. windows-sys 0.61.2 is already in the lock through
+# rtbit-fluent, so this adds a feature, not a crate.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
