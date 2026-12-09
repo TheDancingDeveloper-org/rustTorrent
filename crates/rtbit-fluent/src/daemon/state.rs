@@ -74,6 +74,66 @@ fn windows_pid_alive(pid: u32) -> bool {
     }
 }
 
+/// `pid` runs the executable `exe`. Unreadable (gone, or another user's process) is `false`.
+/// An executable replaced on disk while it runs (an upgrade) still counts as `exe`. Platforms
+/// with no lookup here (macOS) answer `true`; the other checks still apply.
+pub fn pid_runs(pid: u32, exe: &Path) -> bool {
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        pid_exe(pid).is_some_and(|running| same_file_path(&running, exe))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = (pid, exe);
+        true
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pid_exe(pid: u32) -> Option<std::path::PathBuf> {
+    let link = std::fs::read_link(Path::new("/proc").join(pid.to_string()).join("exe")).ok()?;
+    // An executable replaced or removed while running reads back as "<path> (deleted)".
+    let text = link.to_str()?;
+    Some(text.strip_suffix(" (deleted)").unwrap_or(text).into())
+}
+
+#[cfg(windows)]
+fn pid_exe(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let mut buf = vec![0u16; 32_768];
+    let mut len = buf.len() as u32;
+    // SAFETY: the handle is checked for null, used only for QueryFullProcessImageNameW with a
+    // buffer of `len` u16s and a valid length pointer, and closed exactly once.
+    let ok = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        ok != 0
+    };
+    ok.then(|| std::ffi::OsString::from_wide(&buf[..len as usize]).into())
+}
+
+/// Both name the same file: compared canonicalised where they resolve, as given otherwise
+/// (case-insensitive on Windows).
+#[cfg(any(target_os = "linux", windows))]
+fn same_file_path(a: &Path, b: &Path) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let (a, b) = (canon(a), canon(b));
+    if cfg!(windows) {
+        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+    } else {
+        a == b
+    }
+}
+
 /// The app's settings for the managed daemon, in `local-daemon.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalDaemonSettings {
@@ -154,5 +214,24 @@ mod tests {
         assert_eq!(LocalDaemonSettings::load(&path).port, 3030);
         LocalDaemonSettings { port: 3031 }.save(&path).unwrap();
         assert_eq!(LocalDaemonSettings::load(&path).port, 3031);
+    }
+
+    /// WI-5443 item 2: the pid's executable is compared with the launcher's rtbit, and an
+    /// executable replaced on disk while it runs (an upgrade) still matches its path.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pid_runs_compares_the_executable_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("rtbit");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+        let pid = child.id();
+        assert!(super::pid_runs(pid, &exe));
+        assert!(!super::pid_runs(pid, std::path::Path::new("/bin/sleep")));
+        std::fs::remove_file(&exe).unwrap();
+        assert!(super::pid_runs(pid, &exe), "deleted while running");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!super::pid_runs(pid, &exe), "gone");
     }
 }
