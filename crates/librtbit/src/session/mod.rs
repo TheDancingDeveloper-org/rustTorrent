@@ -2265,6 +2265,30 @@ impl Session {
             target_folder.join(relative_path)
         };
 
+        // Never move onto a file that is already at the destination (e.g. a
+        // file of another torrent with the same name): a same-filesystem
+        // rename would silently replace it. Refuse the whole move up front so
+        // the torrent keeps its old location and nothing is touched.
+        for fi in metadata.file_infos.iter() {
+            if fi.attrs.padding {
+                continue;
+            }
+            let dest = dest_base.join(&fi.relative_filename);
+            let dest_part = crate::storage::filesystem::part_path(&dest);
+            for candidate in [&dest, &dest_part] {
+                if tokio::fs::symlink_metadata(candidate).await.is_ok() {
+                    warn!(
+                        id,
+                        ?candidate,
+                        "completed-folder move refused: destination file already exists"
+                    );
+                    anyhow::bail!(
+                        "cannot move torrent to {dest_base:?}: {candidate:?} already exists"
+                    );
+                }
+            }
+        }
+
         // Preferred path: relocate through the torrent's own location (same
         // filesystem). This re-anchors the storage root and the effective output
         // folder (so the WebUI API reports the new save_path/content_path) and
@@ -2308,7 +2332,10 @@ impl Session {
         // only then delete the sources. The torrent keeps seeding from the new
         // files with no restart, and any failure before the re-open leaves the
         // old location (and its files) untouched.
-        tokio::fs::create_dir_all(&dest_base)
+        // Directories this move creates, outermost first, so a rollback can
+        // remove them (only if empty) without touching pre-existing ones.
+        let mut created_dirs: Vec<PathBuf> = Vec::new();
+        create_dir_all_tracked(&dest_base, &mut created_dirs)
             .await
             .with_context(|| format!("error creating completed directory {dest_base:?}"))?;
 
@@ -2320,12 +2347,24 @@ impl Session {
         // that a selected file shares and that counts as have. Only files that
         // are missing under both names are skipped.
         let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
+        // `.part` files left next to a finished file of the same name. The
+        // final file wins; the stale `.part` is removed with the sources.
+        let mut stale_parts: Vec<PathBuf> = Vec::new();
         for fi in metadata.file_infos.iter() {
             if fi.attrs.padding {
                 continue;
             }
             let full = current_output.join(&fi.relative_filename);
             let src = if tokio::fs::try_exists(&full).await.unwrap_or(false) {
+                let part = crate::storage::filesystem::part_path(&full);
+                if tokio::fs::try_exists(&part).await.unwrap_or(false) {
+                    warn!(
+                        id,
+                        ?part,
+                        "both a file and a stale .part exist; moving the file, dropping the .part"
+                    );
+                    stale_parts.push(part);
+                }
                 full
             } else {
                 let part = crate::storage::filesystem::part_path(&full);
@@ -2350,7 +2389,7 @@ impl Session {
         let copy_result: anyhow::Result<()> = async {
             for (src, dst) in moves.iter() {
                 if let Some(parent) = dst.parent() {
-                    tokio::fs::create_dir_all(parent)
+                    create_dir_all_tracked(parent, &mut created_dirs)
                         .await
                         .with_context(|| format!("error creating directory {parent:?}"))?;
                 }
@@ -2389,6 +2428,10 @@ impl Session {
             for dst in &copied {
                 let _ = tokio::fs::remove_file(dst).await;
             }
+            // Deepest first; remove_dir only removes empty directories.
+            for dir in created_dirs.iter().rev() {
+                let _ = tokio::fs::remove_dir(dir).await;
+            }
             return Err(e);
         }
 
@@ -2397,6 +2440,11 @@ impl Session {
         for (src, _) in moves.iter() {
             if let Err(e) = tokio::fs::remove_file(src).await {
                 warn!(id, ?src, "error removing source file after copy: {e}");
+            }
+        }
+        for part in stale_parts.iter() {
+            if let Err(e) = tokio::fs::remove_file(part).await {
+                warn!(id, ?part, "error removing stale .part file: {e}");
             }
         }
         // Best-effort prune of emptied source subdirectories, deepest first.
@@ -2495,6 +2543,23 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// `create_dir_all` that records, outermost first, each directory it had to
+/// create, so a rollback can remove exactly those.
+async fn create_dir_all_tracked(dir: &Path, created: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let mut missing = Vec::new();
+    let mut cur = Some(dir);
+    while let Some(d) = cur.filter(|d| !d.as_os_str().is_empty()) {
+        if tokio::fs::symlink_metadata(d).await.is_ok() {
+            break;
+        }
+        missing.push(d.to_owned());
+        cur = d.parent();
+    }
+    tokio::fs::create_dir_all(dir).await?;
+    created.extend(missing.into_iter().rev());
+    Ok(())
 }
 
 /// Apply restored file renames to freshly parsed metadata. Renames that no
