@@ -34,9 +34,14 @@ if ((BASH_REMATCH[1] > 255 || BASH_REMATCH[2] > 255 || BASH_REMATCH[3] > 65535))
   exit 1
 fi
 
+# The build copies from the bundle and writes the MSI from a temp directory
+# (cd "$work" below), so resolve both arguments to absolute paths first.
+test -d "$bundle" || { echo "::error::bundle dir not found: $bundle" >&2; exit 1; }
+bundle="$(cd "$bundle" && pwd)"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
 test -f "$bundle/rtbit-fluent.exe"
 test -f "$bundle/rtbit.exe"
-mkdir -p "$out"
 
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/msi.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
