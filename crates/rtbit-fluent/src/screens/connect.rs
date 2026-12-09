@@ -187,12 +187,12 @@ pub struct ConnectScreen {
     error: Option<String>,
     /// The last attempt failed because the daemon refused the credentials.
     refused: bool,
-    /// The username and password of the form sign-in that just succeeded, until the shell takes
-    /// them ([`take_signed_in`](Self::take_signed_in)). Only kept for a sign-in through the
-    /// form, so the shell can store a re-typed local password.
-    signed_in: Option<(String, AdminPassword)>,
-    /// The form's credentials while its sign-in is in flight.
-    submitted: Option<(String, AdminPassword)>,
+    /// The URL, username and password of the form sign-in that just succeeded, until the shell
+    /// takes them ([`take_signed_in`](Self::take_signed_in)). Only kept for a sign-in through
+    /// the form, so the shell can store a re-typed local password.
+    signed_in: Option<(String, String, AdminPassword)>,
+    /// The form's URL and credentials while its sign-in is in flight.
+    submitted: Option<(String, String, AdminPassword)>,
     pending: bool,
     /// A silent start-up resume is in flight. It does not count as `pending`,
     /// so Sign in stays usable while the daemon answers.
@@ -324,7 +324,11 @@ impl ConnectScreen {
         self.pending = true;
         self.error = None;
         self.signed_in = None;
-        self.submitted = Some((username.clone(), AdminPassword::from_user(password.clone())));
+        self.submitted = Some((
+            url.clone(),
+            username.clone(),
+            AdminPassword::from_user(password.clone()),
+        ));
         cx.emit(ConnectEvent::Connecting);
         cx.notify();
 
@@ -562,7 +566,7 @@ impl ConnectScreen {
 
     /// The username and password of the form sign-in that just succeeded, once. `None` for a
     /// sign-in the app made itself, a resume, or a setup.
-    pub fn take_signed_in(&mut self) -> Option<(String, AdminPassword)> {
+    pub fn take_signed_in(&mut self) -> Option<(String, String, AdminPassword)> {
         self.signed_in.take()
     }
 
