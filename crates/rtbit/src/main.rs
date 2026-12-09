@@ -1628,10 +1628,12 @@ fn credentials_dir_from(overridden: Option<std::ffi::OsString>) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// Where `rss.db` lives: the `server start --persistence-location` folder when one is given,
-/// else the platform data directory, else the current directory.
+/// Where `rss.db` lives. An `rss.db` already in the legacy location (the platform data
+/// directory) is kept so upgrades don't lose feeds and rules; otherwise a fresh install uses
+/// the `server start --persistence-location` folder when one is given, then the legacy
+/// location, then the current directory. Never fails.
 fn rss_dir(opts: &Opts) -> PathBuf {
-    if let SubCommand::Server(ServerOpts {
+    let new = if let SubCommand::Server(ServerOpts {
         subcommand: ServerSubcommand::Start(start),
         ..
     }) = &opts.subcommand
@@ -1639,10 +1641,25 @@ fn rss_dir(opts: &Opts) -> PathBuf {
         && !start.disable_persistence
         && !p.starts_with("postgres://")
     {
-        return PathBuf::from(p);
+        Some(PathBuf::from(p))
+    } else {
+        None
+    };
+    let legacy = SessionPersistenceConfig::default_json_persistence_folder().ok();
+    let dir = choose_rss_dir(legacy, new);
+    info!("RSS database directory: {}", dir.display());
+    dir
+}
+
+fn choose_rss_dir(legacy: Option<PathBuf>, persistence_location: Option<PathBuf>) -> PathBuf {
+    if let Some(l) = &legacy
+        && l.join("rss.db").exists()
+    {
+        return l.clone();
     }
-    SessionPersistenceConfig::default_json_persistence_folder()
-        .unwrap_or_else(|_| PathBuf::from("."))
+    persistence_location
+        .or(legacy)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Runs `rtbit auth ...`. The new password is read from stdin so it never appears in argv.
@@ -1905,6 +1922,30 @@ fn spawn_stats_printer(session: Arc<Session>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rss_dir_keeps_existing_legacy_db() {
+        let legacy = tempfile::tempdir().unwrap();
+        std::fs::write(legacy.path().join("rss.db"), b"").unwrap();
+        let got = super::choose_rss_dir(Some(legacy.path().to_owned()), Some("/new".into()));
+        assert_eq!(got, legacy.path());
+    }
+
+    #[test]
+    fn rss_dir_fresh_install_uses_persistence_location() {
+        let legacy = tempfile::tempdir().unwrap();
+        let got = super::choose_rss_dir(Some(legacy.path().to_owned()), Some("/new".into()));
+        assert_eq!(got, PathBuf::from("/new"));
+    }
+
+    #[test]
+    fn rss_dir_lookup_failure_falls_back() {
+        assert_eq!(
+            super::choose_rss_dir(None, Some("/new".into())),
+            PathBuf::from("/new")
+        );
+        assert_eq!(super::choose_rss_dir(None, None), PathBuf::from("."));
+    }
+
     use crate::{LogFormatArg, LogRotationArg, Opts, credentials_dir_from};
     use clap::Parser;
     use std::path::PathBuf;
