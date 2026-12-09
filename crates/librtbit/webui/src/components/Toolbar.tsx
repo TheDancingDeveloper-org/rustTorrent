@@ -107,7 +107,6 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   const [configOpen, setConfigOpen] = useState(false);
   const [magnetRequest, setMagnetRequest] = useState(0);
   const authState = useAuthStore((s) => s.state);
-  const refreshToken = useAuthStore((s) => s.refreshToken);
   const clearTokens = useAuthStore((s) => s.clearTokens);
 
   // Overflow menu for the utility icons below sm
@@ -169,12 +168,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   };
 
   const handleLogout = async () => {
-    if (refreshToken) {
-      try {
-        await AuthAPI.logout(refreshToken);
-      } catch {
-        // Ignore logout API errors — clear local state regardless
-      }
+    try {
+      await AuthAPI.logout();
+    } catch {
+      // Ignore logout API errors; the session clears local state regardless
     }
     clearTokens();
   };
