@@ -141,6 +141,10 @@ fn provisions_once_spawns_signs_in_and_stops_gracefully() {
     assert_eq!(sup.stop(), StopOutcome::Graceful);
     assert!(!alive(daemon.pid), "no process left");
     assert!(!run_dir.join("daemon.json").exists(), "daemon.json removed");
+    assert!(
+        std::fs::read_dir(&run_dir).unwrap().next().is_some(),
+        "the session persisted"
+    );
     let log = std::fs::read_to_string(config.launcher.paths.log_file()).unwrap_or_default();
     assert!(!log.contains(password.expose()));
 
