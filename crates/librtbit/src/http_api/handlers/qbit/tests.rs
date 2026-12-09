@@ -2293,9 +2293,11 @@ mod completed_move {
         check_completed_move_of_renamed_file(false).await;
     }
 
-    /// A selective download (only_files, with .part files on) whose unselected
-    /// file never reached disk under its final name: the selected file moves,
-    /// and the unselected one is not created at the destination.
+    /// A selective download (only_files) whose selected file shares a piece
+    /// with an unselected file that has data on disk. Storage writes a chunk
+    /// into every file it spans, so the unselected file holds part of a piece
+    /// that counts as have: the move must carry it, or the torrent would seed
+    /// zeros for that range from an empty placeholder.
     async fn check_completed_move_of_only_files_torrent(force_copy: bool) {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("out");
@@ -2305,10 +2307,11 @@ mod completed_move {
         session
             .force_copy_fallback
             .store(force_copy, std::sync::atomic::Ordering::Relaxed);
-        for f in ["wanted.bin", "skipped.bin"] {
-            std::fs::create_dir_all(&data).unwrap();
-            std::fs::write(data.join(f), vec![0x37; 20 * 1024]).unwrap();
-        }
+        // 20 KiB + 20 KiB with 16 KiB pieces: piece 1 (16..32 KiB) spans both
+        // files whichever order the directory walk gives them.
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("wanted.bin"), vec![0x11; 20 * 1024]).unwrap();
+        std::fs::write(data.join("skipped.bin"), vec![0x22; 20 * 1024]).unwrap();
         let torrent = create_torrent(
             &data,
             CreateTorrentOptions {
@@ -2322,8 +2325,6 @@ mod completed_move {
         .as_bytes()
         .unwrap()
         .to_vec();
-        // The unselected file was never downloaded.
-        std::fs::remove_file(data.join("skipped.bin")).unwrap();
         let handle = session
             .add_torrent(
                 AddTorrent::from_bytes(torrent),
@@ -2332,7 +2333,6 @@ mod completed_move {
                     overwrite: true,
                     output_folder: Some(data.to_string_lossy().into_owned()),
                     only_files_regex: Some("wanted".to_owned()),
-                    part_files: Some(true),
                     ..Default::default()
                 }),
             )
@@ -2349,17 +2349,37 @@ mod completed_move {
             .unwrap();
 
         assert_eq!(handle.output_folder(), completed);
-        assert!(completed.join("wanted.bin").exists());
-        assert!(!data.join("wanted.bin").exists());
-        assert!(
-            !completed.join("skipped.bin").exists(),
-            "unselected file must not be created at the destination"
-        );
-        let skipped_part = completed.join("skipped.bin.part");
-        assert!(
-            std::fs::metadata(&skipped_part).map_or(0, |m| m.len()) == 0,
-            "no unselected data is copied"
-        );
+        for (f, byte) in [("wanted.bin", 0x11u8), ("skipped.bin", 0x22u8)] {
+            assert_eq!(
+                std::fs::read(completed.join(f)).unwrap(),
+                vec![byte; 20 * 1024],
+                "{f} must arrive at the destination with its data"
+            );
+            assert!(!data.join(f).exists(), "{f} should be gone from source");
+        }
+
+        // The boundary piece reads back correctly through the torrent's storage.
+        let torrent_files: Vec<std::path::PathBuf> = handle
+            .with_metadata(|m| {
+                m.file_infos
+                    .iter()
+                    .map(|fi| fi.relative_filename.clone())
+                    .collect()
+            })
+            .unwrap();
+        for (file_id, relative) in torrent_files.iter().enumerate() {
+            let byte = if relative == std::path::Path::new("skipped.bin") {
+                0x22u8
+            } else {
+                0x11u8
+            };
+            let mut buf = vec![0u8; 20 * 1024];
+            read_through_storage(&handle, file_id, 0, &mut buf).unwrap();
+            assert!(
+                buf.iter().all(|b| *b == byte),
+                "{relative:?} does not read back after the move"
+            );
+        }
         session.stop().await;
     }
 
@@ -2371,6 +2391,40 @@ mod completed_move {
     #[tokio::test]
     async fn same_filesystem_move_of_only_files_torrent() {
         check_completed_move_of_only_files_torrent(false).await;
+    }
+
+    /// The copy fallback never overwrites a file already in the completed
+    /// folder: the move fails and rolls back, and the user's file survives.
+    #[tokio::test]
+    async fn cross_device_move_does_not_overwrite_existing_destination_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("out");
+        let completed = dir.path().join("completed");
+        let session =
+            session_with_persistence(&dir.path().join("out"), &dir.path().join("db"), None).await;
+        session
+            .force_copy_fallback
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let files = ["a.bin", "sub/b.bin"];
+        let handle = add_finished(&session, &data, &files).await;
+        std::fs::create_dir_all(completed.join("sub")).unwrap();
+        std::fs::write(completed.join("sub/b.bin"), b"user data").unwrap();
+
+        let res = session
+            .move_completed_torrent(handle.id(), &handle, completed.clone())
+            .await;
+
+        assert!(res.is_err(), "move onto an existing file must fail");
+        assert_eq!(
+            std::fs::read(completed.join("sub/b.bin")).unwrap(),
+            b"user data",
+            "the existing destination file is kept"
+        );
+        assert_eq!(handle.output_folder(), data);
+        for f in files {
+            assert!(data.join(f).exists(), "{f} stays at the source");
+        }
+        session.stop().await;
     }
 
     #[tokio::test]

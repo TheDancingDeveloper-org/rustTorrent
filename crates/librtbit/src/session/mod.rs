@@ -2314,18 +2314,14 @@ impl Session {
 
         // Resolve what is actually on disk for each file. The metadata already
         // carries renamed paths (rename_files rewrites `relative_filename`), but
-        // an incomplete file lives under `<name>.part`, and a file that is not
-        // selected (only_files) may be a placeholder or missing altogether.
-        // Unselected files are left where they are; selected files that are
-        // not on disk under either name are skipped rather than failing the
-        // whole move.
-        let only_files = handle.only_files();
+        // an incomplete file lives under `<name>.part`. Every non-padding file
+        // is moved, selected or not: storage writes each chunk into every file
+        // it spans, so an unselected (only_files) file can hold data of a piece
+        // that a selected file shares and that counts as have. Only files that
+        // are missing under both names are skipped.
         let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
-        for (idx, fi) in metadata.file_infos.iter().enumerate() {
+        for fi in metadata.file_infos.iter() {
             if fi.attrs.padding {
-                continue;
-            }
-            if only_files.as_ref().is_some_and(|o| !o.contains(&idx)) {
                 continue;
             }
             let full = current_output.join(&fi.relative_filename);
@@ -2336,7 +2332,7 @@ impl Session {
                 if tokio::fs::try_exists(&part).await.unwrap_or(false) {
                     part
                 } else {
-                    debug!(id, ?full, "file is not on disk, not moving it");
+                    warn!(id, ?full, "file is not on disk, not moving it");
                     continue;
                 }
             };
@@ -2347,6 +2343,9 @@ impl Session {
             moves.push((src, dst));
         }
 
+        // Never overwrite a file already at the destination: the copy is
+        // created exclusively, so a clash fails the move and the rollback only
+        // removes files this move created.
         let mut copied: Vec<PathBuf> = Vec::new();
         let copy_result: anyhow::Result<()> = async {
             for (src, dst) in moves.iter() {
@@ -2355,10 +2354,26 @@ impl Session {
                         .await
                         .with_context(|| format!("error creating directory {parent:?}"))?;
                 }
-                tokio::fs::copy(src, dst)
+                let mut reader = tokio::fs::File::open(src)
+                    .await
+                    .with_context(|| format!("error opening {src:?}"))?;
+                let mut writer = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dst)
+                    .await
+                    .with_context(|| format!("error creating {dst:?} (does it already exist?)"))?;
+                copied.push(dst.clone());
+                tokio::io::copy(&mut reader, &mut writer)
                     .await
                     .with_context(|| format!("error copying {src:?} to {dst:?}"))?;
-                copied.push(dst.clone());
+                tokio::io::AsyncWriteExt::flush(&mut writer)
+                    .await
+                    .with_context(|| format!("error flushing {dst:?}"))?;
+                writer
+                    .sync_all()
+                    .await
+                    .with_context(|| format!("error syncing {dst:?}"))?;
             }
             Ok(())
         }
