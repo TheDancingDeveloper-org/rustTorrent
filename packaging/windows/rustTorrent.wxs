@@ -96,10 +96,10 @@
 
     <!-- Machine-wide Run entry (every user), not HKCU: a per-machine install
          runs elevated, so HKCU would be the installing admin's hive only.
-         rtbit-fluent has no minimized-start flag yet, so none is passed. -->
+         The minimized-start flag starts the app in the tray, as the per-user autostart does. -->
     <Component Id="AutostartComponent" Directory="INSTALLFOLDER">
       <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
-                     Name="rustTorrent" Type="string" Value="&quot;[#RtbitFluentExe]&quot;"
+                     Name="rustTorrent" Type="string" Value="&quot;[#RtbitFluentExe]&quot; --minimized"
                      KeyPath="yes" />
     </Component>
   </Package>
