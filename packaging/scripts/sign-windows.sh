@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Authenticode-sign every Windows executable in a release directory and
-# regenerate SHA256SUMS-<tag>.txt so it lists the signed bytes.
+# build the desktop bundle zip from the signed executables, and regenerate
+# SHA256SUMS-<tag>.txt so it lists the signed bytes.
 #
 #   sign-windows.sh <tag> <dir>
 #
@@ -18,9 +19,12 @@ dir="${2:?usage: sign-windows.sh <tag> <dir>}"
 : "${RUSTTORRENT_AUTHENTICODE_PFX_PASSWORD:?RUSTTORRENT_AUTHENTICODE_PFX_PASSWORD is not set}"
 tsa="${AUTHENTICODE_TSA_URL:-http://timestamp.digicert.com}"
 
-# Every Windows executable the release ships: the daemon and, when built, the
-# native client. The daemon must be present.
+# Every Windows executable the release ships: the standalone daemon (gnu), and
+# the desktop bundle's native client and native daemon (msvc). All three must
+# be present; the glob below picks them up.
 test -f "$dir/rtbit-$tag-windows-x86_64.exe"
+test -f "$dir/rtbit-fluent-$tag-windows-x86_64.exe"
+test -f "$dir/rtbit-msvc-$tag-windows-x86_64.exe"
 exes=("$dir"/rtbit*-"$tag"-windows-x86_64.exe)
 
 umask 077
@@ -43,5 +47,18 @@ for exe in "${exes[@]}"; do
   # a fresh one.
   rm -f "$work/signed.exe"
 done
+
+# The desktop bundle (WI-5409 installer input): the signed client and daemon
+# under their install names. Zipped here, after signing, so it carries the
+# signed bytes.
+bundle="$work/bundle"
+mkdir "$bundle"
+install -m 755 "$dir/rtbit-fluent-$tag-windows-x86_64.exe" "$bundle/rtbit-fluent.exe"
+install -m 755 "$dir/rtbit-msvc-$tag-windows-x86_64.exe" "$bundle/rtbit.exe"
+zip_out="$dir/rtbit-desktop-$tag-windows-x86_64.zip"
+rm -f "$zip_out"
+zip_abs="$(cd "$dir" && pwd)/rtbit-desktop-$tag-windows-x86_64.zip"
+(cd "$bundle" && python3 -m zipfile -c "$zip_abs" rtbit-fluent.exe rtbit.exe)
+test -s "$zip_out"
 
 (cd "$dir" && sha256sum rtbit-*) > "$dir/SHA256SUMS-$tag.txt"
