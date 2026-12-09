@@ -379,9 +379,11 @@ impl ConnectScreen {
         self.signed_in = None;
         cx.emit(ConnectEvent::Connecting);
         cx.notify();
+        let target = url.to_owned();
         let rx = cx.global::<Bridge>().call(move |client| async move {
-            // Loopback `/healthz` plus a pid check: blocking, so not on a runtime worker.
-            let ours = tokio::task::spawn_blocking(move || identity())
+            // Loopback `/healthz` plus a pid check: blocking, so not on a runtime worker. The
+            // check is given the URL the bridge signs in to, so it is the one compared.
+            let ours = tokio::task::spawn_blocking(move || identity(&target))
                 .await
                 .unwrap_or(false);
             if !ours {
