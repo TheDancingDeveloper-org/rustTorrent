@@ -118,6 +118,22 @@ fn is_our_daemon(state: &DaemonState, rtbit: &std::path::Path) -> bool {
             == Some(state.instance_id.as_str())
 }
 
+/// Why the daemon holding the run-dir lock could not be attached to. An rtbit from before
+/// instance ids (WI-5424) writes no id, and one from before WI-5410 writes no `daemon.json`:
+/// either is an older rtbit the app cannot manage, and the user has to stop it.
+fn not_attached_reason(state: Option<DaemonState>) -> String {
+    match state {
+        Some(state) if state.instance_id.is_empty() && pid_alive(state.pid) => format!(
+            "an older rtbit ({}, pid {}) is running; stop it, then start the engine again",
+            state.version, state.pid
+        ),
+        None => "another rtbit is running (probably an older version); stop it, then start the \
+                 engine again"
+            .into(),
+        Some(_) => "the running daemon did not answer /healthz".into(),
+    }
+}
+
 fn connect_addr(addr: SocketAddr) -> SocketAddr {
     match addr.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => {
@@ -643,7 +659,7 @@ impl Worker {
             }
             std::thread::sleep(STEP);
         }
-        Err("the running daemon did not answer /healthz".into())
+        Err(not_attached_reason(read_state(&run_dir)))
     }
 
     fn monitor(&self, mut live: Live) -> Ended {
@@ -838,6 +854,24 @@ mod tests {
             ),
         )
         .unwrap();
+    }
+
+    /// WI-5443 item 4: an older rtbit holding the lock is named as such, not as a daemon that
+    /// "did not answer /healthz".
+    #[test]
+    fn an_older_rtbit_holding_the_lock_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let addr = healthy_server();
+        write_state_with(dir.path(), addr, std::process::id(), "");
+        let state = crate::daemon::state::read_state(dir.path());
+        let reason = super::not_attached_reason(state);
+        assert!(reason.contains("older rtbit (0.2.0"), "{reason}");
+        assert!(reason.contains("stop it"), "{reason}");
+        let reason = super::not_attached_reason(None);
+        assert!(reason.contains("older version"), "{reason}");
+        write_state_with(dir.path(), addr, std::process::id(), ID);
+        let state = crate::daemon::state::read_state(dir.path());
+        assert!(super::not_attached_reason(state).contains("/healthz"));
     }
 
     /// The executable of this process, which plays the daemon in these tests.
