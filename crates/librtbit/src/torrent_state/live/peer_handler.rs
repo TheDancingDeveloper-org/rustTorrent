@@ -50,7 +50,15 @@ pub(crate) struct PeerHandlerLocked {
     /// this peer, so chunks already received and other in-flight requests for
     /// it are kept.
     pub rejected_chunks: Vec<ChunkInfo>,
+    /// How many times the peer rejected each chunk of a piece it still owns.
+    /// At `MAX_CHUNK_REJECTS` the piece is released so another peer (or a
+    /// fresh reservation) can fetch it, instead of re-asking forever.
+    pub reject_counts: std::collections::HashMap<ChunkInfo, u32>,
 }
+
+/// Rejects of the same chunk by the same peer after which its piece is
+/// released back to the queue.
+pub(crate) const MAX_CHUNK_REJECTS: u32 = 3;
 
 // All peer state that would never be used by other actors should pe put here.
 // This state tracks a live peer.
@@ -929,12 +937,49 @@ impl PeerHandler {
             debug!(?request, "ignoring reject for a chunk we did not request");
             return Ok(());
         }
-        trace!(?request, "peer rejected our request, requeueing the chunk");
         self.requests_sem.add_permits(1);
-        self.lock_write("requeue rejected chunk")
-            .rejected_chunks
-            .push(chunk_info);
+        let rejects = {
+            let mut g = self.lock_write("count chunk reject");
+            let n = g.reject_counts.entry(chunk_info).or_default();
+            *n += 1;
+            *n
+        };
+        if rejects >= MAX_CHUNK_REJECTS {
+            self.release_rejected_piece(chunk_info.piece_index, rejects)?;
+        } else {
+            trace!(
+                ?request,
+                rejects, "peer rejected our request, requeueing the chunk"
+            );
+            self.lock_write("requeue rejected chunk")
+                .rejected_chunks
+                .push(chunk_info);
+        }
         // Wake the requester if it is idle waiting for new pieces.
+        self.state.new_pieces_notify.notify_waiters();
+        Ok(())
+    }
+
+    /// The peer rejected a chunk of `piece` `MAX_CHUNK_REJECTS` times: give up
+    /// our reservation so the piece goes back to the queue. Our other
+    /// in-flight requests for it stay recorded, so a late answer is accepted
+    /// and then ignored as no longer ours, the same as after a steal.
+    fn release_rejected_piece(
+        &self,
+        piece: librtbit_core::lengths::ValidPieceIndex,
+        rejects: u32,
+    ) -> anyhow::Result<()> {
+        {
+            let mut g = self.lock_write("forget piece rejects");
+            g.reject_counts.retain(|c, _| c.piece_index != piece);
+            g.rejected_chunks.retain(|c| c.piece_index != piece);
+        }
+        let released = self
+            .state
+            .lock_write("release rejected piece")
+            .get_pieces_mut()?
+            .release_piece_owned_by(piece, self.addr);
+        debug!(%piece, rejects, released, "peer keeps rejecting a chunk, releasing the piece");
         self.state.new_pieces_notify.notify_waiters();
         Ok(())
     }
@@ -996,6 +1041,12 @@ impl PeerHandler {
                 Ok(())
             })
             .context("peer not found")??;
+        {
+            let mut g = self.lock_write("clear chunk rejects");
+            if !g.reject_counts.is_empty() {
+                g.reject_counts.remove(&chunk_info);
+            }
+        }
 
         // This one is used to calculate download speed.
         self.state
