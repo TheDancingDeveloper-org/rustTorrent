@@ -139,6 +139,24 @@ async fn admit(role: auth::Role, mut request: axum::extract::Request, next: Next
     next.run(request).await
 }
 
+/// Origins always allowed to call the API cross-origin (the webui dev server). Anything else
+/// needs RTBIT_CORS_ALLOW_REGEXP.
+const ALLOWED_ORIGINS: [&[u8]; 2] = [b"http://localhost:3031", b"http://127.0.0.1:3031"];
+
+fn build_cors_layer(allow_regex: Option<regex::bytes::Regex>) -> tower_http::cors::CorsLayer {
+    use tower_http::cors::{AllowHeaders, AllowOrigin};
+
+    tower_http::cors::CorsLayer::default()
+        .allow_origin(AllowOrigin::predicate(move |v, _| {
+            ALLOWED_ORIGINS.contains(&v.as_bytes())
+                || allow_regex
+                    .as_ref()
+                    .map(move |r| r.is_match(v.as_bytes()))
+                    .unwrap_or(false)
+        }))
+        .allow_headers(AllowHeaders::any())
+}
+
 /// The extra CORS origin pattern. RTBIT_CORS_ALLOW_REGEXP is the canonical name; the bare
 /// CORS_ALLOW_REGEXP is still read so existing deployments keep working. An invalid pattern is
 /// ignored with a warning rather than failing startup.
@@ -235,34 +253,10 @@ impl HttpApi {
             );
         }
 
-        let cors_layer = {
-            use tower_http::cors::{AllowHeaders, AllowOrigin};
-
-            const ALLOWED_ORIGINS: [&[u8]; 4] = [
-                // Webui-dev
-                b"http://localhost:3031",
-                b"http://127.0.0.1:3031",
-                // Tauri dev
-                b"http://localhost:1420",
-                // Tauri prod
-                b"tauri://localhost",
-            ];
-
-            let allow_regex = cors_allow_regex(
-                std::env::var("RTBIT_CORS_ALLOW_REGEXP").ok(),
-                std::env::var("CORS_ALLOW_REGEXP").ok(),
-            );
-
-            tower_http::cors::CorsLayer::default()
-                .allow_origin(AllowOrigin::predicate(move |v, _| {
-                    ALLOWED_ORIGINS.contains(&v.as_bytes())
-                        || allow_regex
-                            .as_ref()
-                            .map(move |r| r.is_match(v.as_bytes()))
-                            .unwrap_or(false)
-                }))
-                .allow_headers(AllowHeaders::any())
-        };
+        let cors_layer = build_cors_layer(cors_allow_regex(
+            std::env::var("RTBIT_CORS_ALLOW_REGEXP").ok(),
+            std::env::var("CORS_ALLOW_REGEXP").ok(),
+        ));
 
         // Unified auth: supports Bearer token, Basic auth, and credential store.
         // The middleware checks credentials dynamically so runtime changes are picked up.
@@ -491,7 +485,58 @@ impl HttpApi {
 
 #[cfg(test)]
 mod tests {
-    use super::{cors_allow_regex, is_pre_setup_path, is_public_auth_path};
+    use super::{build_cors_layer, cors_allow_regex, is_pre_setup_path, is_public_auth_path};
+
+    async fn cors_allow_origin(layer: tower_http::cors::CorsLayer, origin: &str) -> Option<String> {
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "ok" }))
+            .layer(layer);
+        let req = axum::http::Request::builder()
+            .uri("/")
+            .header("origin", origin)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        resp.headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap().to_owned())
+    }
+
+    #[tokio::test]
+    async fn cors_no_longer_allows_the_retired_tauri_origins() {
+        for origin in ["http://localhost:1420", "tauri://localhost"] {
+            assert_eq!(
+                cors_allow_origin(build_cors_layer(None), origin).await,
+                None,
+                "{origin}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cors_still_allows_webui_dev_origins_and_the_configured_pattern() {
+        for origin in ["http://localhost:3031", "http://127.0.0.1:3031"] {
+            assert_eq!(
+                cors_allow_origin(build_cors_layer(None), origin)
+                    .await
+                    .as_deref(),
+                Some(origin),
+                "{origin}"
+            );
+        }
+        let re = regex::bytes::Regex::new("^https://extra\\.test$").unwrap();
+        assert_eq!(
+            cors_allow_origin(build_cors_layer(Some(re.clone())), "https://extra.test")
+                .await
+                .as_deref(),
+            Some("https://extra.test")
+        );
+        assert_eq!(
+            cors_allow_origin(build_cors_layer(Some(re)), "https://other.test").await,
+            None
+        );
+    }
 
     #[test]
     fn cors_regex_prefers_the_rtbit_name_and_ignores_invalid_patterns() {
