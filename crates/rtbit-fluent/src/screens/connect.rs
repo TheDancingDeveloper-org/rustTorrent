@@ -26,7 +26,7 @@ use rtbit_ui_core::MemoryStore;
 use rtbit_ui_core::{OsKeychain, TokenStore, map_error};
 
 use crate::bridge::Bridge;
-use crate::daemon::AdminPassword;
+use crate::daemon::{AdminPassword, IdentityCheck};
 
 /// Address the client starts with.
 pub const DEFAULT_URL: &str = "http://127.0.0.1:3030";
@@ -205,6 +205,10 @@ pub struct ConnectScreen {
 /// Shown when the daemon has closed first-run setup (403/404 on `/auth/setup`).
 const SETUP_CLOSED: &str = "Setup is closed on this daemon. Sign in instead.";
 
+/// The local engine no longer answers as the one the app started or attached to; its password
+/// was not sent.
+const NOT_OUR_DAEMON: &str = "the local engine changed; reconnecting";
+
 impl EventEmitter<ConnectEvent> for ConnectScreen {}
 
 impl ConnectScreen {
@@ -351,6 +355,7 @@ impl ConnectScreen {
         url: &str,
         username: String,
         password: AdminPassword,
+        identity: IdentityCheck,
         cx: &mut Context<Self>,
     ) {
         let bridge = match Bridge::new(url) {
@@ -371,6 +376,13 @@ impl ConnectScreen {
         cx.emit(ConnectEvent::Connecting);
         cx.notify();
         let rx = cx.global::<Bridge>().call(move |client| async move {
+            // Loopback `/healthz` plus a pid check: blocking, so not on a runtime worker.
+            let ours = tokio::task::spawn_blocking(move || identity())
+                .await
+                .unwrap_or(false);
+            if !ours {
+                return Err(Error::Unreachable(NOT_OUR_DAEMON.to_owned()));
+            }
             let mut client = client.lock().await;
             client.login(&username, password.expose()).await?;
             Ok(Reply::Connected)

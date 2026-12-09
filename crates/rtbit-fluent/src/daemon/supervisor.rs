@@ -86,6 +86,9 @@ impl RunningDaemon {
     }
 }
 
+/// Runs [`is_our_daemon`] on the running daemon; see [`DaemonSupervisor::identity_check`].
+pub type IdentityCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// The daemon serving `run_dir`, if one is up and is ours: see [`is_our_daemon`].
 ///
 /// This never touches `rtbit.lock`. Probing the lock means briefly taking it, and a concurrent
@@ -184,6 +187,11 @@ struct Inner {
     notices: Vec<DaemonNotice>,
     password: Option<AdminPassword>,
     request: Option<Request>,
+    /// The daemon `Running` refers to; `None` in every other status.
+    live: Option<DaemonState>,
+    /// A sign-in's identity check failed: the monitor ends the run at once rather than after
+    /// `unhealthy_limit` health polls.
+    identity_failed: bool,
 }
 
 struct Shared {
@@ -197,7 +205,10 @@ impl Shared {
     }
 
     fn set_status(&self, status: DaemonStatus) {
-        self.lock().status = status;
+        let mut inner = self.lock();
+        inner.status = status;
+        inner.live = None;
+        drop(inner);
         self.changed.notify_all();
     }
 
@@ -211,7 +222,7 @@ impl Shared {
         let deadline = Instant::now() + timeout;
         let mut inner = self.lock();
         loop {
-            if inner.request.is_some() {
+            if inner.request.is_some() || inner.identity_failed {
                 return inner.request;
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -224,6 +235,33 @@ impl Shared {
                 .unwrap_or_else(|err| err.into_inner())
                 .0;
         }
+    }
+
+    /// See [`DaemonSupervisor::identity_check`].
+    fn check_identity(&self) -> bool {
+        let Some(state) = self.lock().live.clone() else {
+            return false;
+        };
+        if is_our_daemon(&state) {
+            return true;
+        }
+        let mut inner = self.lock();
+        if inner.live.as_ref() == Some(&state) {
+            inner.live = None;
+            inner.identity_failed = true;
+        }
+        drop(inner);
+        self.changed.notify_all();
+        false
+    }
+
+    fn set_running(&self, live: &Live) {
+        let mut inner = self.lock();
+        inner.status = DaemonStatus::Running(running(live));
+        inner.live = Some(live.state().clone());
+        inner.identity_failed = false;
+        drop(inner);
+        self.changed.notify_all();
     }
 
     fn request(&self, request: Request) {
@@ -253,6 +291,8 @@ impl DaemonSupervisor {
                 notices: Vec::new(),
                 password: None,
                 request: None,
+                live: None,
+                identity_failed: false,
             }),
             changed: Condvar::new(),
         });
@@ -298,6 +338,17 @@ impl DaemonSupervisor {
     pub fn credentials(&self) -> Option<(String, AdminPassword)> {
         let password = self.shared.lock().password.clone()?;
         Some((self.username.clone(), password))
+    }
+
+    /// A check to run right before the app signs in with [`credentials`](Self::credentials):
+    /// `true` only while the running daemon still passes [`is_our_daemon`]. The supervisor's
+    /// health poll notices a dead attached daemon only after a few intervals; in that window a
+    /// listener that took its port must not get the password. A failed check also ends the run at
+    /// once (the supervisor restarts or re-attaches). It blocks on a loopback request: call it off
+    /// the UI thread.
+    pub fn identity_check(&self) -> IdentityCheck {
+        let shared = Arc::clone(&self.shared);
+        Arc::new(move || shared.check_identity())
     }
 
     /// Use `password` from now on (sign-in, shutdown): the user signed in with it after the stored
@@ -434,8 +485,7 @@ impl Worker {
                         verify_login = false;
                         self.check_stored_login(&live);
                     }
-                    self.shared
-                        .set_status(DaemonStatus::Running(running(&live)));
+                    self.shared.set_running(&live);
                     match self.monitor(live) {
                         Ended::Request(request, live) => return self.finish(request, Some(live)),
                         Ended::Crashed(reason) => reason,
@@ -595,6 +645,9 @@ impl Worker {
         loop {
             if let Some(request) = self.shared.wait_request(self.config.health_interval) {
                 return Ended::Request(request, live);
+            }
+            if self.shared.lock().identity_failed {
+                return Ended::Crashed("the daemon failed its identity check".into());
             }
             match &mut live {
                 Live::Owned(spawned, _) => {
@@ -796,6 +849,8 @@ mod tests {
                     notices: Vec::new(),
                     password: Some(AdminPassword::generate()),
                     request: None,
+                    live: None,
+                    identity_failed: false,
                 }),
                 changed: Condvar::new(),
             }),
@@ -877,6 +932,49 @@ mod tests {
             Ok(_) => panic!("expected to attach, not own"),
             Err(err) => panic!("did not attach: {err}"),
         }
+    }
+
+    /// WI-5443: a sign-in identity check that fails drops the running daemon at once: no
+    /// password is handed out after it, and the monitor ends the run without waiting for
+    /// `unhealthy_limit` health polls.
+    #[test]
+    fn a_failed_identity_check_ends_the_run() {
+        let home = tempfile::tempdir().unwrap();
+        let mut worker = worker(home.path());
+        worker.config.health_interval = Duration::from_secs(1);
+        worker.config.unhealthy_limit = u32::MAX;
+        let (addr, logins) = healthy_server_with(Some(ID));
+        let ours = super::DaemonState {
+            pid: std::process::id(),
+            http_addr: addr,
+            version: "0.2.0".into(),
+            started_at: "x".into(),
+            instance_id: ID.into(),
+        };
+        worker
+            .shared
+            .set_running(&super::Live::Attached(ours.clone()));
+        assert!(worker.shared.check_identity());
+
+        // The listener now answers with another instance id: not ours any more.
+        let other = super::DaemonState {
+            instance_id: "ffffffffffffffffffffffffffffffff".into(),
+            ..ours
+        };
+        worker
+            .shared
+            .set_running(&super::Live::Attached(other.clone()));
+        assert!(!worker.shared.check_identity());
+        assert!(worker.shared.lock().live.is_none());
+        assert!(
+            !worker.shared.check_identity(),
+            "stays failed until re-attached"
+        );
+        match worker.monitor(super::Live::Attached(other)) {
+            super::Ended::Crashed(reason) => assert!(reason.contains("identity"), "{reason}"),
+            _ => panic!("expected the run to end"),
+        }
+        assert_eq!(logins.load(Ordering::SeqCst), 0);
     }
 
     /// WI-5424: the probe used to take `rtbit.lock` for an instant, so a daemon starting at that

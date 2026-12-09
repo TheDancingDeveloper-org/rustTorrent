@@ -262,15 +262,17 @@ impl Shell {
     }
 
     fn sign_in_local(&mut self, url: &str, cx: &mut Context<Self>) {
-        let credentials = self
-            .local
-            .as_ref()
-            .and_then(|local| local.read(cx).credentials());
+        let credentials = self.local.as_ref().and_then(|local| {
+            let local = local.read(cx);
+            Some((local.credentials()?, local.identity_check()?))
+        });
         match credentials {
-            Some((username, password)) => {
+            Some(((username, password), identity)) => {
                 self.route = Route::Local;
+                // The identity check runs in the sign-in call itself, right before the password
+                // is sent: the daemon may have died and its port been taken since `Ready`.
                 self.connect.update(cx, |connect, cx| {
-                    connect.sign_in_local(url, username, password, cx);
+                    connect.sign_in_local(url, username, password, identity, cx);
                 });
             }
             None => {
@@ -1072,6 +1074,49 @@ mod tests {
             .filter(|r| r.url.path() == "/auth/login")
             .count();
         assert_eq!(logins, 1);
+    }
+
+    /// WI-5443: the re-sign-in after a session expiry re-checks the daemon's identity first. A
+    /// listener that took a dead daemon's port before the supervisor noticed gets no password.
+    #[gpui::test]
+    fn re_sign_in_after_expiry_checks_identity_before_sending_the_password(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = daemon(&runtime, 200);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = crate::local::fake::Fake::default();
+        fake.state().password = Some(crate::daemon::AdminPassword::from_user("pw".into()));
+        let shell = local_shell(cx, &fake, dir.path(), false);
+        fake.running(port_of(&server));
+        let local = shell.read_with(cx, |s, _| s.local().cloned()).unwrap();
+        local.update(cx, |l, cx| l.poll(cx));
+        drive(cx, |cx| {
+            shell.read_with(cx, |s, _| s.screen() == Screen::Main)
+        });
+        let logins = |runtime: &tokio::runtime::Runtime| {
+            runtime
+                .block_on(server.received_requests())
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.url.path() == "/auth/login")
+                .count()
+        };
+        assert_eq!(logins(&runtime), 1);
+        assert_eq!(fake.state().identity_checks, 1);
+
+        fake.state().foreign = true;
+        shell.update(cx, |s, cx| s.on_main_event(MainEvent::Unauthorised, cx));
+        drive(cx, |_| fake.state().identity_checks == 2);
+        let connect = shell.read_with(cx, |s, _| s.connect.clone());
+        drive(cx, |cx| connect.read_with(cx, |c, _| !c.is_pending()));
+        assert_eq!(
+            logins(&runtime),
+            1,
+            "the password went to a daemon that failed the check"
+        );
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Connect);
     }
 
     #[gpui::test]
