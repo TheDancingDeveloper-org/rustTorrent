@@ -1,13 +1,17 @@
 //! Bottom status bar: connection badge, torrent total and live speeds.
 
+use fluent_core::ThemeProvider as _;
 use fluent_primitives::{
     Button, ButtonAppearance, ConnectionBadge, ConnectionBadgeState, Label, LabelSize, TextInput,
 };
-use gpui::{Context, IntoElement, Render, Task, Window, div, prelude::*};
+use gpui::{
+    Context, IntoElement, KeyDownEvent, Render, Task, Window, deferred, div, prelude::*, px,
+};
 use rtbit_client::{RateLimits, SettingsSnapshot};
 use rtbit_ui_core::{Connection, Snapshot, format};
 
 use crate::bridge::Bridge;
+use crate::widgets::sidebar::muted;
 
 /// Status bar state. The shell pushes values in; nothing here talks to the daemon.
 pub struct StatusBar {
@@ -157,10 +161,8 @@ fn badge_state(connection: Connection) -> ConnectionBadgeState {
 impl Render for StatusBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.download_input.is_none() {
-            self.download_input =
-                Some(cx.new(|_| TextInput::new().placeholder("Download B/s (blank = unlimited)")));
-            self.upload_input =
-                Some(cx.new(|_| TextInput::new().placeholder("Upload B/s (blank = unlimited)")));
+            self.download_input = Some(cx.new(|_| TextInput::new().placeholder("Unlimited")));
+            self.upload_input = Some(cx.new(|_| TextInput::new().placeholder("Unlimited")));
         }
         let me = cx.entity();
         let toggle = me.clone();
@@ -185,17 +187,33 @@ impl Render for StatusBar {
             )
         };
         let popover = self.popover;
+        let theme = cx.theme();
+        let colors = theme.colors.clone();
+        let radius = px(theme.radii.lg);
+        let close = me.clone();
+        let escape = me.clone();
         div()
+            .id("status-bar")
+            .relative()
             .flex()
+            .flex_row()
             .items_center()
             .gap_3()
             .px_3()
-            .py_1()
+            .h(px(32.0))
+            .bg(colors.surface_dim)
+            .border_t_1()
+            .border_color(colors.stroke_neutral_subtle)
             .child(
                 ConnectionBadge::new("status-connection", badge_state(self.connection))
                     .label(self.connection.label()),
             )
-            .child(Label::new(format!("{} torrents", self.torrents)).size(LabelSize::Caption))
+            .child(
+                Label::new(format!("{} torrents", self.torrents))
+                    .size(LabelSize::Caption)
+                    .color(muted(&colors)),
+            )
+            .child(div().flex_1())
             .child(Label::new(format!("↓ {}", self.download)).size(LabelSize::Caption))
             .child(Label::new(format!("↑ {}", self.upload)).size(LabelSize::Caption))
             .child(
@@ -243,18 +261,69 @@ impl Render for StatusBar {
                     }),
             )
             .when(popover, |element| {
-                element.child(
+                // A floating card anchored above the bar's right end; painted last so it
+                // sits over the screen content instead of widening the status strip.
+                element.child(deferred(
                     div()
+                        .id("speed-limit-popover")
+                        .absolute()
+                        .right(px(12.0))
+                        .bottom(px(38.0))
+                        .w(px(320.0))
                         .flex()
-                        .gap_1()
+                        .flex_col()
+                        .gap_2()
+                        .p_4()
+                        .rounded(radius)
+                        .bg(colors.surface)
+                        .border_1()
+                        .border_color(colors.stroke_neutral_subtle)
+                        .shadow_lg()
+                        .occlude()
+                        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                            if event.keystroke.key == "escape" {
+                                escape.update(cx, |bar, cx| {
+                                    bar.popover = false;
+                                    cx.notify();
+                                });
+                                cx.stop_propagation();
+                            }
+                        })
+                        .child(Label::new("Speed limits").size(LabelSize::Subtitle))
+                        .child(
+                            Label::new("Bytes per second; leave blank for unlimited.")
+                                .size(LabelSize::Caption)
+                                .color(muted(&colors)),
+                        )
+                        .child(Label::new("Download").size(LabelSize::Caption))
                         .child(self.download_input.clone().expect("created above"))
+                        .child(Label::new("Upload").size(LabelSize::Caption))
                         .child(self.upload_input.clone().expect("created above"))
-                        .child(Button::new("status-limit-apply").label("Apply").on_click(
-                            move |_, _, cx| {
-                                apply.update(cx, |bar, cx| bar.apply_limits(cx));
-                            },
-                        )),
-                )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .gap_2()
+                                .pt_1()
+                                .child(Button::new("status-limit-cancel").label("Cancel").on_click(
+                                    move |_, _, cx| {
+                                        close.update(cx, |bar, cx| {
+                                            bar.popover = false;
+                                            cx.notify();
+                                        });
+                                    },
+                                ))
+                                .child(
+                                    Button::new("status-limit-apply")
+                                        .label("Apply")
+                                        .appearance(ButtonAppearance::Accent)
+                                        .on_click(move |_, _, cx| {
+                                            apply.update(cx, |bar, cx| bar.apply_limits(cx));
+                                        }),
+                                ),
+                        ),
+                ))
             })
     }
 }

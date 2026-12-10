@@ -1,5 +1,5 @@
 //! Settings screen: six tabs (General, Connection, Speed, Folders, Seeding,
-//! Advanced) behind a `SelectableList` nav, bound to a [`SettingsDraft`] that mirrors
+//! Advanced) behind a sub-navigation column, bound to a [`SettingsDraft`] that mirrors
 //! the daemon's `SettingsSnapshot`.
 //!
 //! Load and save run on the bridge's tokio runtime; the UI thread only sets a
@@ -15,13 +15,14 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use fluent_layout::{MessageBar, MessageIntent, SelectableList, SelectableListItem};
+use fluent_core::ThemeProvider as _;
+use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{
-    Button, ButtonAppearance, Field, FieldValidationState, Label, Switch, TextInput,
+    Button, ButtonAppearance, Field, FieldValidationState, Label, LabelSize, Switch, TextInput,
 };
 use gpui::{
-    App, AsyncApp, ClickEvent, Context, Entity, IntoElement, Render, Task, WeakEntity, Window, div,
-    prelude::*, px,
+    App, AsyncApp, ClickEvent, Context, Entity, IntoElement, Render, SharedString, Task,
+    WeakEntity, Window, div, prelude::*, px,
 };
 use rtbit_client::{
     AdvancedConfig, AltSpeedConfig, AltSpeedSchedule, CONCURRENT_INIT_LIMIT_MAX,
@@ -35,6 +36,8 @@ use rtbit_client::{
     UPLOAD_SLOTS_MIN,
 };
 use rtbit_ui_core::{SettingsChanges, map_error};
+
+use crate::widgets::sidebar::{SUBNAV_WIDTH, SideItem, muted};
 
 use crate::bridge::{Bridge, SharedClient};
 
@@ -1104,17 +1107,35 @@ impl Render for SettingsScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
         let errors = self.draft(cx).errors();
-        let nav_me = me.clone();
-        let nav = SelectableList::new("settings-nav")
-            .items(
-                SettingsTab::ALL
-                    .iter()
-                    .map(|(_, id, title)| SelectableListItem::new(*id, *title)),
-            )
-            .selected(self.tab.id())
-            .on_select(move |id, _, cx| {
-                nav_me.update(cx, |screen, cx| screen.select_tab(&id, cx));
-            });
+        let colors = cx.theme().colors.clone();
+        let mut nav = div()
+            .id("settings-nav")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(SUBNAV_WIDTH))
+            .h_full()
+            .py_2()
+            .gap(px(2.0))
+            .overflow_y_scroll()
+            .bg(colors.surface_dim)
+            .border_r_1()
+            .border_color(colors.stroke_neutral_subtle);
+        let mut tab_title = "";
+        for &(_, id, title) in SettingsTab::ALL.iter() {
+            let nav_me = me.clone();
+            if id == self.tab.id() {
+                tab_title = title;
+            }
+            nav = nav.child(
+                SideItem::new(SharedString::from(format!("settings-tab-{id}")), title)
+                    .active(id == self.tab.id())
+                    .on_click(move |_, _, cx| {
+                        nav_me.update(cx, |screen, cx| screen.select_tab(id, cx));
+                    })
+                    .render(cx),
+            );
+        }
 
         let body = match self.tab {
             SettingsTab::General => div()
@@ -1351,7 +1372,7 @@ impl Render for SettingsScreen {
                     "upload_slots",
                     (UPLOAD_SLOTS_MIN, UPLOAD_SLOTS_MAX),
                 ))
-                .child(Label::new("Needs restart"))
+                .child(Label::new("Needs restart").size(LabelSize::Subtitle))
                 .child(range_field(
                     "Concurrent handshakes",
                     &self.form.max_handshakes,
@@ -1381,34 +1402,87 @@ impl Render for SettingsScreen {
             SettingsTab::Advanced => body.child(self.remote_section(cx)),
             _ => body,
         };
-        if self.tab.is_app_side() {
-            return div()
+        // The form scrolls on its own; the Save bar stays pinned under it.
+        let form = div()
+            .id("settings-form")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_6()
+            .py_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .max_w(px(640.0))
+                    .child(
+                        div()
+                            .pb_2()
+                            .border_b_1()
+                            .border_color(colors.stroke_neutral_subtle)
+                            .child(Label::new(tab_title).size(LabelSize::Title)),
+                    )
+                    .child(body),
+            );
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(form);
+        if !self.tab.is_app_side() {
+            let save = cx.listener(|this, _: &ClickEvent, _window, cx| this.save(cx));
+            let mut bar = div()
+                .id("settings-actions")
                 .flex()
-                .gap_4()
-                .child(div().w(px(200.0)).child(nav))
-                .child(div().flex().flex_col().gap_3().w(px(420.0)).child(body));
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .gap_3()
+                .px_6()
+                .py_3()
+                .bg(colors.surface_dim)
+                .border_t_1()
+                .border_color(colors.stroke_neutral_subtle);
+            if let Some(message) = &self.error {
+                bar = bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(MessageBar::new(message.clone()).intent(MessageIntent::Error)),
+                );
+            } else if let Some(message) = &self.notice {
+                bar = bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(message.clone()).color(muted(&colors))),
+                );
+            } else {
+                bar = bar.child(div().flex_1());
+            }
+            bar = bar.child(
+                Button::new("settings-save")
+                    .label(if self.pending { "Saving…" } else { "Save" })
+                    .appearance(ButtonAppearance::Accent)
+                    .disabled(self.is_busy() || self.baseline.is_none())
+                    .on_click(save),
+            );
+            content = content.child(bar);
         }
-        let save = cx.listener(|this, _: &ClickEvent, _window, cx| this.save(cx));
-        let mut panel = div().flex().flex_col().gap_3().w(px(420.0)).child(body);
-        if let Some(message) = &self.error {
-            panel = panel.child(MessageBar::new(message.clone()).intent(MessageIntent::Error));
-        }
-        if let Some(message) = &self.notice {
-            panel = panel.child(Label::new(message.clone()));
-        }
-        panel = panel.child(
-            Button::new("settings-save")
-                .label(if self.pending { "Saving…" } else { "Save" })
-                .appearance(ButtonAppearance::Accent)
-                .disabled(self.is_busy() || self.baseline.is_none())
-                .on_click(save),
-        );
 
         div()
+            .id("settings-screen")
             .flex()
-            .gap_4()
-            .child(div().w(px(200.0)).child(nav))
-            .child(panel)
+            .flex_row()
+            .size_full()
+            .min_h_0()
+            .child(nav)
+            .child(content)
     }
 }
 

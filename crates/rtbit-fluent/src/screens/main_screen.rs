@@ -2,26 +2,30 @@
 //!
 //! Rows come from the bridge snapshot poll. Sorting happens here, not in
 //! `DataTable`: `DataTable` sorts by display text, which orders sizes and
-//! speeds wrongly. `DataTable` has no right-click hook, so the screen catches the
-//! right click on the table and maps the pointer to a row from the table geometry.
+//! speeds wrongly. The right click comes from `DataTable::on_row_context_menu`;
+//! the painted table bounds are kept only to place a keyboard-opened menu.
+//! The status/category/tag/tracker filters are drawn by the shell's sidebar from
+//! [`MainScreen::sidebar_sections`], so there is one sidebar, not two.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use fluent_core::{AsyncResource, ThemeProvider as _};
 use fluent_layout::{
-    ConfirmModal, ContextMenu, ContextMenuItem, DataCell, DataColumn, DataRow, DataSortDirection,
-    DataTable, MessageIntent, ModalStack, Toast, ToastHost, ToastStack,
+    ConfirmModal, ContextMenu, ContextMenuItem, DataCell, DataCellAlign, DataColumn, DataRow,
+    DataSortDirection, DataTable, MessageBar, MessageIntent, ModalStack, Toast, ToastHost,
+    ToastStack,
 };
-use fluent_primitives::{Label, LabelSize, TextInput, Tooltip};
+use fluent_primitives::{
+    Button, ButtonAppearance, Divider, Label, LabelSize, ProgressBar, TextInput,
+};
 use gpui::{
-    App, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _, Hsla,
-    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, Render,
-    SharedString, Subscription, Task, WeakEntity, Window, actions, canvas, div, prelude::*, px,
+    AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+    IntoElement, KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
+    Subscription, Task, WeakEntity, Window, actions, canvas, div, prelude::*, px,
 };
 use rtbit_client::{Torrent, TorrentState};
 use rtbit_ui_core::{AddRequest, AddSource, RowAction, Snapshot, StatusFilter, format, map_error};
@@ -35,6 +39,7 @@ use crate::screens::torrent_edit_dialog::{
     TorrentEditDialog, TorrentEditDialogEvent, TorrentEditKind,
 };
 use crate::table_prefs::TablePrefs;
+use crate::widgets::sidebar::{SideItem, muted, section_caption, strip};
 use crate::widgets::status_bar::StatusBar;
 
 actions!(
@@ -75,23 +80,23 @@ struct ToolbarButtonSpec {
 const TOOLBAR_BUTTONS: [ToolbarButtonSpec; 4] = [
     ToolbarButtonSpec {
         id: "add",
-        icon: "+",
+        icon: "icons/add.svg",
         label: "Add torrent",
     },
     ToolbarButtonSpec {
         id: "resume",
-        icon: "▶",
-        label: "Resume torrent",
+        icon: "icons/play.svg",
+        label: "Resume",
     },
     ToolbarButtonSpec {
         id: "pause",
-        icon: "Ⅱ",
-        label: "Pause torrent",
+        icon: "icons/pause.svg",
+        label: "Pause",
     },
     ToolbarButtonSpec {
         id: "delete",
-        icon: "×",
-        label: "Delete torrent",
+        icon: "icons/dismiss.svg",
+        label: "Delete",
     },
 ];
 
@@ -101,41 +106,28 @@ fn toolbar_buttons() -> &'static [ToolbarButtonSpec; 4] {
     &TOOLBAR_BUTTONS
 }
 
-fn icon_toolbar_button(
+/// A toolbar command: Fluent icon plus label, with the button's own hover, pressed and
+/// disabled states. Add is the accent action; the row commands are subtle.
+fn toolbar_button(
     spec: ToolbarButtonSpec,
-    background: Hsla,
-    focus_ring: Hsla,
+    enabled: bool,
     on_activate: impl Fn(&mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> Button {
     debug_assert!(
         !spec.label.trim().is_empty(),
         "toolbar button needs a label"
     );
-    let on_activate = Arc::new(on_activate);
-    let click = on_activate.clone();
-    let key = on_activate;
-    let button = div()
-        .id(spec.id)
-        .focusable()
-        .tab_stop(true)
-        .focus(move |style| style.border_color(focus_ring))
-        .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                key(window, cx);
-                cx.stop_propagation();
-            }
-        })
-        .on_click(move |_, window, cx| click(window, cx))
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(32.0))
-        .border_2()
-        .border_color(background)
-        .rounded(px(4.0))
-        .cursor_pointer()
-        .child(spec.icon);
-    Tooltip::new(spec.label).trigger(button)
+    let appearance = if spec.id == "add" {
+        ButtonAppearance::Accent
+    } else {
+        ButtonAppearance::Subtle
+    };
+    Button::new(spec.id)
+        .label(spec.label)
+        .icon(spec.icon)
+        .appearance(appearance)
+        .disabled(!enabled)
+        .on_click(move |_, window, app| on_activate(window, app))
 }
 
 fn toolbar_activate(
@@ -152,6 +144,11 @@ const OUTSIDE_TEXT_INPUT: &str = "MainScreen && !TextInput";
 
 /// One line listing the shortcuts, shown under the table.
 pub const SHORTCUT_HELP: &str = "Ctrl+O add · Ctrl+V paste magnet · Space pause/resume · Delete remove · Ctrl+A select all · Ctrl+F filter · F5 refresh · Shift+F10 menu";
+
+/// Width of the filter box at the right end of the toolbar.
+const SEARCH_WIDTH: f32 = 280.0;
+/// Height of the bottom detail pane.
+const DETAIL_HEIGHT: f32 = 260.0;
 
 /// Bind the main-screen shortcuts. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
@@ -197,7 +194,7 @@ pub struct MainScreen {
     prefs: TablePrefs,
     prefs_path: Option<PathBuf>,
     menu: Option<Entity<ContextMenu>>,
-    /// Where the table was last painted, so a pointer position maps to a row.
+    /// Where the table was last painted, to place a keyboard-opened menu.
     table_geometry: Rc<Cell<TableGeometry>>,
     action_error: Option<String>,
     applied_generation: u64,
@@ -224,7 +221,7 @@ impl MainScreen {
         let me = cx.weak_entity();
         let filter_input = cx.new(|_| {
             TextInput::new()
-                .placeholder("Filter (Ctrl+F)")
+                .placeholder("Filter torrents… (Ctrl+F)")
                 .on_change(move |text, app| {
                     let _ = me.update(app, |screen, cx| screen.set_query(text.to_string(), cx));
                 })
@@ -258,7 +255,16 @@ impl MainScreen {
             tag_filter: prefs.tag.clone(),
             tracker_filter: prefs.tracker.clone(),
             status,
-            detail: cx.new(DetailPane::new),
+            detail: {
+                let me = cx.weak_entity();
+                cx.new(|cx| {
+                    let mut pane = DetailPane::new(cx);
+                    pane.set_on_close(move |_, app| {
+                        let _ = me.update(app, |screen, cx| screen.close_detail(cx));
+                    });
+                    pane
+                })
+            },
             selected: None,
             marked: HashSet::new(),
             selection_anchor: None,
@@ -749,14 +755,14 @@ impl MainScreen {
         }
     }
 
-    /// Right click at `position`: act on the row under the pointer. A row outside the marked
-    /// set becomes the selection first; a row inside it keeps the whole marked set.
-    fn open_menu_at_pointer(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(row) = self.row_at(position).map(row_id) else {
+    /// Right click on `row` at `position`. A row outside the marked set becomes the selection
+    /// first; a row inside it keeps the whole marked set.
+    fn open_menu_at_row(&mut self, row: &str, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.add.is_some() {
             return;
-        };
-        if !self.marked.contains(&row) {
-            self.select_row(&row, cx);
+        }
+        if !self.marked.contains(row) {
+            self.select_row(row, cx);
         }
         self.open_menu(position, cx);
     }
@@ -776,12 +782,6 @@ impl MainScreen {
         };
         let position = geometry.row_origin(index);
         self.open_menu(position, cx);
-    }
-
-    /// Table row under a pointer position, from the painted geometry.
-    fn row_at(&self, position: Point<Pixels>) -> Option<&Torrent> {
-        let index = self.table_geometry.get().row_index(position)?;
-        self.visible_rows().into_iter().nth(index)
     }
 
     /// Build the menu for the current targets. Items that cannot apply are disabled.
@@ -1253,10 +1253,6 @@ impl MainScreen {
     }
 
     /// Remember a column width (clamped to the minimum) and persist it.
-    #[expect(
-        dead_code,
-        reason = "no resize handle in `DataTable` yet; widths come from the file"
-    )] // No resize handle in `DataTable` yet; widths come from the file.
     pub(crate) fn set_column_width(&mut self, column: &str, width: f32, cx: &mut Context<Self>) {
         let width = width.max(crate::table_prefs::MIN_COLUMN_WIDTH);
         self.prefs.widths.insert(column.to_owned(), width);
@@ -1323,30 +1319,40 @@ impl MainScreen {
 
     fn table(&self, me: &Entity<Self>) -> DataTable {
         let columns = [
-            ("name", "Name", 320.0),
-            ("size", "Size", 90.0),
-            ("progress", "Progress", 90.0),
-            ("speed", "Down", 110.0),
-            ("upload", "Up", 110.0),
-            ("eta", "ETA", 90.0),
-            ("state", "State", 110.0),
+            ("name", "Name", 340.0, DataCellAlign::Start),
+            ("size", "Size", 90.0, DataCellAlign::End),
+            ("progress", "Progress", 150.0, DataCellAlign::Start),
+            ("speed", "Down", 100.0, DataCellAlign::End),
+            ("upload", "Up", 100.0, DataCellAlign::End),
+            ("eta", "ETA", 80.0, DataCellAlign::End),
+            ("state", "State", 120.0, DataCellAlign::Start),
         ]
-        .map(|(id, title, width)| {
+        .map(|(id, title, width, align)| {
             DataColumn::new(id, title)
                 .width(self.column_width(id, width))
+                .align(align)
                 .sortable(true)
         });
-        let rows = self.visible_rows().into_iter().map(|torrent| {
+        let visible = self.visible_rows();
+        let is_empty = visible.is_empty();
+        let rows = visible.into_iter().map(|torrent| {
+            let fraction = done_fraction(torrent) as f32;
+            let progress = progress_text(torrent);
+            let progress_label = progress.clone();
+            let tone = state_tone(torrent);
+            let state = state_of(torrent);
+            let state_label = state.clone();
             DataRow::new(
                 row_id(torrent),
                 [
                     DataCell::new(torrent_name(torrent)),
-                    DataCell::new(size_text(torrent)),
-                    DataCell::new(progress_text(torrent)),
-                    DataCell::new(speed_text(torrent)),
-                    DataCell::new(upload_text(torrent)),
-                    DataCell::new(eta_text(torrent)),
-                    DataCell::new(state_of(torrent)),
+                    DataCell::new(size_text(torrent)).align(DataCellAlign::End),
+                    DataCell::new(progress)
+                        .element(move |_, cx| progress_cell(fraction, &progress_label, tone, cx)),
+                    DataCell::new(speed_text(torrent)).align(DataCellAlign::End),
+                    DataCell::new(upload_text(torrent)).align(DataCellAlign::End),
+                    DataCell::new(eta_text(torrent)).align(DataCellAlign::End),
+                    DataCell::new(state).element(move |_, cx| state_badge(&state_label, tone, cx)),
                 ],
             )
         });
@@ -1354,10 +1360,12 @@ impl MainScreen {
         let select_me = me.clone();
         let click_me = me.clone();
         let sort_me = me.clone();
+        let menu_me = me.clone();
+        let resize_me = me.clone();
         let mut table = DataTable::new()
+            .id("torrent-table")
             .columns(columns)
             .rows(rows)
-            .empty_message(NO_TORRENTS)
             .on_row_select(move |id: SharedString, _, app| {
                 let id = id.to_string();
                 select_me.update(app, |screen, cx| screen.select_row(&id, cx));
@@ -1366,10 +1374,25 @@ impl MainScreen {
                 let id = id.to_string();
                 click_me.update(app, |screen, cx| screen.select_row(&id, cx));
             })
+            .on_row_context_menu(move |id: SharedString, event, _, app| {
+                let id = id.to_string();
+                let position = event.position;
+                menu_me.update(app, |screen, cx| screen.open_menu_at_row(&id, position, cx));
+            })
+            .on_column_resize(move |column: SharedString, width, _, app| {
+                resize_me.update(app, |screen, cx| {
+                    screen.set_column_width(&column, width, cx)
+                });
+            })
             .on_sort(move |column: SharedString, direction, _, _, app| {
                 let column = column.to_string();
                 sort_me.update(app, |screen, cx| screen.sort_by(&column, direction, cx));
             });
+        // `empty_message` switches the table to its empty state outright, so it is only
+        // set when there really are no rows.
+        if is_empty {
+            table = table.empty_message(NO_TORRENTS);
+        }
         if let Some((column, direction)) = &self.sort {
             table = table.sort(column.clone(), *direction);
         }
@@ -1378,134 +1401,303 @@ impl MainScreen {
         }
         table
     }
-    fn filter_sidebar(
-        &self,
-        me: &Entity<Self>,
-        background: Hsla,
-        accent: Hsla,
-        stroke: Hsla,
-    ) -> impl IntoElement {
+
+    /// The current status filter.
+    #[must_use]
+    pub fn filter(&self) -> StatusFilter {
+        self.filter
+    }
+
+    /// The filter groups for the shell's sidebar: STATUS with live counts, then CATEGORIES,
+    /// TAGS and TRACKERS when the torrents have any. Clicking a selected entry clears it.
+    pub fn sidebar_sections(&self, me: &Entity<Self>, cx: &App) -> Vec<AnyElement> {
+        let colors = &cx.theme().colors;
         let rows = self
             .snapshot
             .value()
             .map(|s| &s.torrents.torrents[..])
             .unwrap_or(&[]);
-        let mut panel = div()
-            .id("filter-sidebar")
-            .flex()
-            .flex_col()
-            .gap_1()
-            .w(px(190.0))
-            .p_2()
-            .border_1()
-            .border_color(stroke)
-            .child(Label::new("Filters").size(LabelSize::Body));
+        let mut out = vec![section_caption("Status", colors).into_any_element()];
         for status in StatusFilter::ALL {
             let target = me.clone();
             let count = rows
                 .iter()
                 .filter(|torrent| matches_filter(status, torrent))
                 .count();
-            let label = format!("{} ({count})", status.label());
-            panel = panel.child(
-                div()
-                    .id(format!("status-{}", status.label()))
-                    .px_2()
-                    .py_1()
-                    .bg(if self.filter == status {
-                        accent
-                    } else {
-                        background
-                    })
-                    .cursor_pointer()
+            out.push(
+                SideItem::new(format!("status-{}", status.label()), status.label())
+                    .icon(status_icon(status))
+                    .count(count)
+                    .active(self.filter == status)
                     .on_click(move |_, _, cx| {
-                        target.update(cx, |screen, cx| screen.set_filter(status, cx))
+                        target.update(cx, |screen, cx| screen.set_filter(status, cx));
                     })
-                    .child(Label::new(label).size(LabelSize::Caption)),
+                    .render(cx),
             );
         }
-        let mut categories: Vec<String> = rows
-            .iter()
-            .filter_map(|t| t.category.clone())
-            .filter(|v| !v.is_empty())
-            .collect();
-        categories.sort();
-        categories.dedup();
-        panel = panel.child(Label::new("Categories").size(LabelSize::Caption));
-        for value in categories {
-            let target = me.clone();
-            let selected = self.category_filter.as_deref() == Some(value.as_str());
-            let label = value.clone();
-            panel = panel.child(
-                div()
-                    .id(format!("category-{value}"))
-                    .px_2()
-                    .py_1()
-                    .cursor_pointer()
-                    .bg(if selected { accent } else { background })
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |screen, cx| {
-                            screen.set_category((!selected).then_some(label.clone()), cx)
+
+        let count_by = |values: Vec<String>| {
+            let mut counted: Vec<(String, usize)> = Vec::new();
+            let mut values = values;
+            values.sort();
+            for value in values {
+                match counted.last_mut() {
+                    Some((last, n)) if *last == value => *n += 1,
+                    _ => counted.push((value, 1)),
+                }
+            }
+            counted
+        };
+        let categories = count_by(
+            rows.iter()
+                .filter_map(|t| t.category.clone())
+                .filter(|v| !v.is_empty())
+                .collect(),
+        );
+        let tags = count_by(
+            rows.iter()
+                .flat_map(|t| {
+                    let mut tags = t.tags.clone().unwrap_or_default();
+                    tags.sort();
+                    tags.dedup();
+                    tags
+                })
+                .collect(),
+        );
+        let trackers = count_by(
+            rows.iter()
+                .flat_map(|torrent| {
+                    let mut hosts: Vec<String> = torrent
+                        .trackers
+                        .clone()
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|url| tracker_host(url))
+                        .collect();
+                    hosts.sort();
+                    hosts.dedup();
+                    hosts
+                })
+                .collect(),
+        );
+
+        type Setter = fn(&mut MainScreen, Option<String>, &mut Context<MainScreen>);
+        type Group<'a> = (
+            &'static str,
+            &'static str,
+            &'static str,
+            Vec<(String, usize)>,
+            Option<&'a str>,
+            Setter,
+        );
+        let groups: [Group<'_>; 3] = [
+            (
+                "Categories",
+                "category",
+                "icons/folder.svg",
+                categories,
+                self.category_filter.as_deref(),
+                MainScreen::set_category,
+            ),
+            (
+                "Tags",
+                "tag",
+                "icons/pin.svg",
+                tags,
+                self.tag_filter.as_deref(),
+                MainScreen::set_tag,
+            ),
+            (
+                "Trackers",
+                "tracker",
+                "icons/signal.svg",
+                trackers,
+                self.tracker_filter.as_deref(),
+                MainScreen::set_tracker,
+            ),
+        ];
+        for (title, prefix, icon, values, current, setter) in groups {
+            // An empty group is left out rather than shown as an orphaned heading.
+            if values.is_empty() {
+                continue;
+            }
+            out.push(section_caption(title, colors).into_any_element());
+            for (value, count) in values {
+                let target = me.clone();
+                let selected = current == Some(value.as_str());
+                let label = value.clone();
+                out.push(
+                    SideItem::new(SharedString::from(format!("{prefix}-{value}")), value)
+                        .icon(icon)
+                        .count(count)
+                        .active(selected)
+                        .on_click(move |_, _, cx| {
+                            target.update(cx, |screen, cx| {
+                                setter(screen, (!selected).then_some(label.clone()), cx);
+                            });
                         })
-                    })
-                    .child(Label::new(value).size(LabelSize::Caption)),
-            );
+                        .render(cx),
+                );
+            }
         }
-        let mut tags: Vec<String> = rows
-            .iter()
-            .flat_map(|t| t.tags.clone().unwrap_or_default())
-            .collect();
-        tags.sort();
-        tags.dedup();
-        panel = panel.child(Label::new("Tags").size(LabelSize::Caption));
-        for value in tags {
-            let target = me.clone();
-            let selected = self.tag_filter.as_deref() == Some(value.as_str());
-            let label = value.clone();
-            panel = panel.child(
-                div()
-                    .id(format!("tag-{value}"))
-                    .px_2()
-                    .py_1()
-                    .cursor_pointer()
-                    .bg(if selected { accent } else { background })
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |screen, cx| {
-                            screen.set_tag((!selected).then_some(label.clone()), cx)
-                        })
-                    })
-                    .child(Label::new(value).size(LabelSize::Caption)),
-            );
-        }
-        let mut trackers: Vec<String> = rows
-            .iter()
-            .flat_map(|torrent| torrent.trackers.clone().unwrap_or_default())
-            .filter_map(|url| tracker_host(&url))
-            .collect();
-        trackers.sort();
-        trackers.dedup();
-        panel = panel.child(Label::new("Trackers").size(LabelSize::Caption));
-        for value in trackers {
-            let target = me.clone();
-            let selected = self.tracker_filter.as_deref() == Some(value.as_str());
-            let label = value.clone();
-            panel = panel.child(
-                div()
-                    .id(format!("tracker-{value}"))
-                    .px_2()
-                    .py_1()
-                    .cursor_pointer()
-                    .bg(if selected { accent } else { background })
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |screen, cx| {
-                            screen.set_tracker((!selected).then_some(label.clone()), cx)
-                        })
-                    })
-                    .child(Label::new(value).size(LabelSize::Caption)),
-            );
-        }
-        panel
+        out
     }
+
+    /// The command bar: Add, Resume, Pause, Delete on the left; the filter box on the right.
+    fn toolbar(&self, me: &Entity<Self>, cx: &App) -> impl IntoElement {
+        let colors = &cx.theme().colors;
+        let has_targets = !self.targets().is_empty();
+        let add_me = me.clone();
+        strip("torrent-toolbar", colors)
+            .child(toolbar_button(toolbar_buttons()[0], true, move |_, app| {
+                add_me.update(app, |screen, cx| screen.open_add(cx));
+            }))
+            .child(div().w(px(8.0)))
+            .child(toolbar_button(
+                toolbar_buttons()[1],
+                has_targets,
+                toolbar_activate(me, RowAction::Start),
+            ))
+            .child(toolbar_button(
+                toolbar_buttons()[2],
+                has_targets,
+                toolbar_activate(me, RowAction::Pause),
+            ))
+            .child(div().h(px(20.0)).child(Divider::vertical()))
+            .child(toolbar_button(
+                toolbar_buttons()[3],
+                has_targets,
+                toolbar_activate(me, RowAction::Delete),
+            ))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .w(px(SEARCH_WIDTH))
+                    .flex_none()
+                    .child(self.filter_input.clone()),
+            )
+    }
+
+    /// The bottom split: the detail pane under a top rule, at a fixed height.
+    fn detail_split(&self, cx: &App) -> impl IntoElement {
+        let colors = &cx.theme().colors;
+        div()
+            .id("detail-split")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .h(px(DETAIL_HEIGHT))
+            .min_h_0()
+            .border_t_1()
+            .border_color(colors.stroke_neutral)
+            .child(self.detail.clone())
+    }
+}
+
+/// How a row's state is coloured in the Progress and State columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StateTone {
+    Active,
+    Done,
+    Paused,
+    Error,
+    Neutral,
+}
+
+fn state_tone(torrent: &Torrent) -> StateTone {
+    let stats = torrent.stats.as_ref();
+    match stats.and_then(|stats| stats.state) {
+        Some(TorrentState::Error) => StateTone::Error,
+        Some(TorrentState::Paused) => StateTone::Paused,
+        Some(TorrentState::Live) if stats.is_some_and(|s| s.finished) => StateTone::Done,
+        Some(TorrentState::Live) => StateTone::Active,
+        _ => StateTone::Neutral,
+    }
+}
+
+fn status_icon(status: StatusFilter) -> &'static str {
+    match status {
+        StatusFilter::All => "icons/list_tree.svg",
+        StatusFilter::Live => "icons/download.svg",
+        StatusFilter::Paused => "icons/pause.svg",
+        StatusFilter::Error => "icons/bell.svg",
+        StatusFilter::Initializing => "icons/spinner.svg",
+    }
+}
+
+/// Progress column: a thin bar with the percentage beside it.
+fn progress_cell(fraction: f32, text: &str, tone: StateTone, cx: &mut App) -> AnyElement {
+    let mut bar = ProgressBar::new(fraction.clamp(0.0, 1.0)).height(6.0);
+    bar = match tone {
+        StateTone::Done => bar.success(),
+        StateTone::Error => bar.error(),
+        StateTone::Paused => bar.warning(),
+        StateTone::Active | StateTone::Neutral => bar,
+    };
+    let colors = &cx.theme().colors;
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .child(div().flex_1().min_w_0().child(bar))
+        .child(
+            div().w(px(44.0)).flex_none().flex().justify_end().child(
+                Label::new(text.to_owned())
+                    .size(LabelSize::Caption)
+                    .color(muted(colors)),
+            ),
+        )
+        .into_any_element()
+}
+
+/// State column: a colour-coded pill.
+fn state_badge(text: &str, tone: StateTone, cx: &mut App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let (fg, bg, border) = match tone {
+        StateTone::Active => (
+            colors.status_info,
+            colors.status_info_bg,
+            colors.status_info_border,
+        ),
+        StateTone::Done => (
+            colors.status_success,
+            colors.status_success_bg,
+            colors.status_success_border,
+        ),
+        StateTone::Paused => (
+            colors.status_warning,
+            colors.status_warning_bg,
+            colors.status_warning_border,
+        ),
+        StateTone::Error => (
+            colors.status_error,
+            colors.status_error_bg,
+            colors.status_error_border,
+        ),
+        StateTone::Neutral => (
+            colors.on_subtle,
+            colors.subtle_selected,
+            colors.stroke_neutral_subtle,
+        ),
+    };
+    div()
+        .flex()
+        .child(
+            div()
+                .px_2()
+                .rounded(px(cx.theme().radii.pill))
+                .bg(bg)
+                .border_1()
+                .border_color(border)
+                .child(
+                    Label::new(text.to_owned())
+                        .size(LabelSize::Caption)
+                        .color(fg),
+                ),
+        )
+        .into_any_element()
 }
 
 impl gpui::EventEmitter<MainEvent> for MainScreen {}
@@ -1523,7 +1715,6 @@ impl Render for MainScreen {
         }
 
         let me = cx.entity();
-        let add_me = me.clone();
         let colors = cx.theme().colors.clone();
         let components = &cx.theme().components;
         let (header_height, row_height) = (
@@ -1531,43 +1722,14 @@ impl Render for MainScreen {
             px(components.list_item_height),
         );
         let geometry = self.table_geometry.clone();
-        let toolbar = div()
-            .id("torrent-toolbar")
-            .flex()
-            .items_center()
-            .gap_1()
-            .p_1()
-            .bg(colors.surface_dim)
-            .child(icon_toolbar_button(
-                toolbar_buttons()[0],
-                colors.surface_dim,
-                colors.stroke_accent,
-                move |_, app| add_me.update(app, |screen, cx| screen.open_add(cx)),
-            ))
-            .child(icon_toolbar_button(
-                toolbar_buttons()[1],
-                colors.surface_dim,
-                colors.stroke_accent,
-                toolbar_activate(&me, RowAction::Start),
-            ))
-            .child(icon_toolbar_button(
-                toolbar_buttons()[2],
-                colors.surface_dim,
-                colors.stroke_accent,
-                toolbar_activate(&me, RowAction::Pause),
-            ))
-            .child(icon_toolbar_button(
-                toolbar_buttons()[3],
-                colors.surface_dim,
-                colors.stroke_accent,
-                toolbar_activate(&me, RowAction::Delete),
-            ));
+        let toolbar = self.toolbar(&me, cx);
 
         let message = self
             .action_error
             .clone()
             .or_else(|| self.snapshot.error().cloned());
         let mut root = div()
+            .id("main-screen")
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
@@ -1640,57 +1802,78 @@ impl Render for MainScreen {
             .flex()
             .flex_col()
             .flex_1()
-            .p_4()
-            .gap_2()
-            .child(toolbar)
-            .child(self.filter_input.clone());
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .child(toolbar);
         if let Some(message) = message {
-            root = root.child(Label::new(message).size(LabelSize::Caption));
+            root = root.child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .child(MessageBar::new(message).intent(MessageIntent::Error)),
+            );
         }
         root = root.child(
             div()
+                .id("torrent-table-area")
                 .tab_index(0)
                 .relative()
                 .key_context("TorrentTable")
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|screen, event: &MouseDownEvent, _, cx| {
-                        if screen.add.is_none() {
-                            screen.open_menu_at_pointer(event.position, cx);
-                        }
-                    }),
-                )
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .p_2()
                 .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
                     if screen.handle_table_key(event, cx) {
                         cx.stop_propagation();
                     }
                 }))
                 .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            geometry.set(TableGeometry {
-                                bounds,
-                                header_height,
-                                row_height,
-                            });
-                        },
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-                .child(self.filter_sidebar(
-                    &me,
-                    colors.surface_dim,
-                    colors.accent,
-                    colors.stroke_neutral,
-                ))
-                .child(self.table(&me)),
+                    // The canvas shares the table's box exactly (no padding between them),
+                    // so the keyboard-opened menu lands on the selected row.
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    geometry.set(TableGeometry {
+                                        bounds,
+                                        header_height,
+                                        row_height,
+                                    });
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(self.table(&me)),
+                ),
         );
-        root = root.child(Label::new(SHORTCUT_HELP).size(LabelSize::Caption));
         if self.detail_open {
-            root = root.child(self.detail.clone());
+            root = root.child(self.detail_split(cx));
         }
+        root = root.child(
+            div()
+                .id("shortcut-help")
+                .flex_none()
+                .px_3()
+                .py_1()
+                .border_t_1()
+                .border_color(colors.stroke_neutral_subtle)
+                .child(
+                    Label::new(SHORTCUT_HELP)
+                        .size(LabelSize::Caption)
+                        .color(muted(&colors))
+                        .truncate(),
+                ),
+        );
         if let Some(menu) = &self.menu {
             root = root.child(menu.clone());
         }
@@ -1719,8 +1902,8 @@ enum SelectionMovement {
     Last,
 }
 
-/// Where the table was painted and how tall its header and rows are. `DataTable` exposes no
-/// per-row hit testing, so the right click maps the pointer to a row from these.
+/// Where the table was painted and how tall its header and rows are, so a menu opened from
+/// the keyboard (Shift+F10) appears beside the selected row.
 #[derive(Clone, Copy, Default)]
 struct TableGeometry {
     bounds: Bounds<Pixels>,
@@ -1738,16 +1921,6 @@ impl TableGeometry {
 
     fn row_stride(&self) -> Pixels {
         self.row_height + Self::RULE
-    }
-
-    /// Index of the row under `position`, if the pointer is over the table body.
-    fn row_index(&self, position: Point<Pixels>) -> Option<usize> {
-        let stride = f32::from(self.row_stride());
-        if stride <= 0.0 || !self.bounds.contains(&position) {
-            return None;
-        }
-        let offset = f32::from(position.y - self.first_row_top());
-        (offset >= 0.0).then(|| (offset / stride) as usize)
     }
 
     /// Where a menu opened from the keyboard for row `index` goes.
@@ -2912,24 +3085,6 @@ mod tests {
         assert_eq!(copy_text(&[], &MenuCommand::CopyName), None);
     }
 
-    #[test]
-    fn pointer_maps_to_table_rows() {
-        let geometry = TableGeometry {
-            bounds: Bounds {
-                origin: gpui::point(px(10.0), px(100.0)),
-                size: gpui::size(px(400.0), px(300.0)),
-            },
-            header_height: px(30.0),
-            row_height: px(20.0),
-        };
-        // Body starts below the table border, header and header rule.
-        let at = |y: f32| geometry.row_index(gpui::point(px(50.0), px(y)));
-        assert_eq!(at(110.0), None, "header");
-        assert_eq!(at(132.0), Some(0));
-        assert_eq!(at(132.0 + 21.0), Some(1));
-        assert_eq!(geometry.row_index(gpui::point(px(5.0), px(150.0))), None);
-    }
-
     #[gpui::test]
     fn right_click_selects_the_row_and_opens_the_menu(cx: &mut TestAppContext) {
         let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
@@ -2940,13 +3095,9 @@ mod tests {
         });
         // `row_origin` sits a row below the row's top; step back into the row.
         let inside = gpui::point(position.x, position.y - px(10.0));
-        vcx.simulate_event(MouseDownEvent {
-            button: MouseButton::Right,
-            position: inside,
-            modifiers: gpui::Modifiers::default(),
-            click_count: 1,
-            first_mouse: false,
-        });
+        vcx.simulate_mouse_move(inside, None, gpui::Modifiers::default());
+        vcx.simulate_mouse_down(inside, MouseButton::Right, gpui::Modifiers::default());
+        vcx.run_until_parked();
         screen.read_with(vcx, |s, _| {
             assert_eq!(s.selected.as_deref(), Some(id.as_str()));
             assert!(s.menu.is_some(), "right click must open the menu");

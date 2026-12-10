@@ -1,8 +1,11 @@
-use fluent_core::ThemeProvider as _;
 use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{Button, ButtonAppearance, Label, TextInput};
-use gpui::{Context, Entity, EventEmitter, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, EventEmitter, IntoElement, KeyDownEvent, Render, Window, div, prelude::*,
+};
 use rtbit_client::{Category, CategoryBody, CategoryLimits};
+
+use crate::widgets::modal;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CategoryDialogEvent {
@@ -91,54 +94,58 @@ fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
 }
 
 impl Render for CategoryDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = cx.entity();
         let submit = cx.entity();
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .w(px(480.))
-            .p_4()
-            .rounded_md()
-            .bg(colors.surface)
-            .border_1()
-            .border_color(colors.stroke_neutral)
-            .child(Label::new(format!("Share limits for “{}”", self.name)))
-            .child(field("Ratio limit (blank = global)", self.ratio.clone()))
-            .child(field(
-                "Seeding time limit, minutes (blank = global)",
-                self.seeding.clone(),
-            ))
-            .child(field(
-                "Inactive seeding time limit, minutes (blank = global)",
-                self.inactive.clone(),
-            ));
+        let mut card = modal::card(
+            format!("Share limits for “{}”", self.name),
+            Some("Blank fields use the global limit.".to_owned()),
+            480.0,
+            cx,
+        )
+        .child(field("Ratio limit (blank = global)", self.ratio.clone()))
+        .child(field(
+            "Seeding time limit, minutes (blank = global)",
+            self.seeding.clone(),
+        ))
+        .child(field(
+            "Inactive seeding time limit, minutes (blank = global)",
+            self.inactive.clone(),
+        ));
         if let Some(error) = &self.error {
             card = card.child(MessageBar::new(error.clone()).intent(MessageIntent::Error));
         }
-        card.child(
-            div()
-                .flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("category-cancel")
-                        .label("Cancel")
-                        .on_click(move |_, _, app| {
+        let card =
+            card.child(
+                modal::actions()
+                    .child(Button::new("category-cancel").label("Cancel").on_click(
+                        move |_, _, app| {
                             cancel.update(app, |_, cx| cx.emit(CategoryDialogEvent::Cancel));
-                        }),
-                )
-                .child(
-                    Button::new("category-save")
-                        .label("Save")
-                        .appearance(ButtonAppearance::Accent)
-                        .on_click(move |_, _, app| {
-                            submit.update(app, |dialog, cx| dialog.submit(cx));
-                        }),
-                ),
-        )
+                        },
+                    ))
+                    .child(
+                        Button::new("category-save")
+                            .label("Save")
+                            .appearance(ButtonAppearance::Accent)
+                            .on_click(move |_, _, app| {
+                                submit.update(app, |dialog, cx| dialog.submit(cx));
+                            }),
+                    ),
+            );
+        let keys = div().id("category-dialog").capture_key_down(cx.listener(
+            |dialog, event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
+                "escape" => {
+                    cx.emit(CategoryDialogEvent::Cancel);
+                    cx.stop_propagation();
+                }
+                "enter" => {
+                    dialog.submit(cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            },
+        ));
+        modal::overlay(keys, card, window)
     }
 }
 

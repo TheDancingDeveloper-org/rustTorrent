@@ -11,9 +11,11 @@ use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{Button, ButtonAppearance, Label, Switch, TextInput};
 use gpui::{
     AsyncApp, Context, Entity, EventEmitter, Focusable as _, IntoElement, KeyDownEvent,
-    PathPromptOptions, Render, Task, WeakEntity, Window, div, prelude::*, px,
+    PathPromptOptions, Render, Task, WeakEntity, Window, div, prelude::*,
 };
 use rtbit_ui_core::{AddRequest, AddSource};
+
+use crate::widgets::modal;
 
 /// What the dialog tells its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +174,32 @@ impl AddDialog {
         );
     }
 
+    /// Ask the system for a folder and put it in the save-path field.
+    fn pick_folder(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self._pick = Some(
+            cx.spawn(async move |view: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                let _ = view.update(cx, |dialog, cx| {
+                    dialog
+                        .save_path
+                        .update(cx, |input, cx| input.set_value(path.to_string_lossy(), cx));
+                    cx.notify();
+                });
+            }),
+        );
+    }
+
     /// Fill the magnet field, for a magnet taken from the clipboard.
     pub(crate) fn prefill_magnet(&self, magnet: &str, cx: &mut Context<Self>) {
         self.magnet
@@ -238,63 +266,86 @@ impl Render for AddDialog {
             file_label
         };
         let pick_me = cx.entity();
+        let folder_me = cx.entity();
         let paused_me = cx.entity();
         let cancel_me = cx.entity();
         let add_me = cx.entity();
+        let muted = crate::widgets::sidebar::muted(&colors);
 
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .w(px(480.))
-            .p_4()
-            .rounded_md()
-            .bg(colors.surface)
-            .border_1()
-            .border_color(colors.stroke_neutral)
-            .child(Label::new("Add torrent"))
-            .child(field("Magnet link", self.magnet.clone()))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Button::new("add-pick-file")
-                            .label("Choose .torrent")
-                            .on_click(move |_, _, app| {
-                                pick_me.update(app, |dialog, cx| dialog.pick_file(cx));
-                            }),
-                    )
-                    .child(Label::new(file_label)),
-            )
-            .child(field("Save path", self.save_path.clone()))
-            .child(field("Category", self.category.clone()))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Switch::new("add-start-paused")
-                            .on(self.start_paused)
-                            .on_click(move |next, _, _, app| {
-                                paused_me.update(app, |dialog, cx| {
-                                    dialog.start_paused = next;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(Label::new("Start paused")),
-            );
+        let mut card = modal::card(
+            "Add torrent",
+            Some("Paste a magnet link or choose a .torrent file.".to_owned()),
+            520.0,
+            cx,
+        )
+        .child(field("Magnet link", self.magnet.clone()))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    Button::new("add-pick-file")
+                        .label("Choose .torrent…")
+                        .icon("icons/document.svg")
+                        .on_click(move |_, _, app| {
+                            pick_me.update(app, |dialog, cx| dialog.pick_file(cx));
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(Label::new(file_label).color(muted).truncate()),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(Label::new("Save path"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().min_w_0().child(self.save_path.clone()))
+                        .child(
+                            Button::new("add-pick-folder")
+                                .label("Choose folder…")
+                                .icon("icons/folder.svg")
+                                .on_click(move |_, _, app| {
+                                    folder_me.update(app, |dialog, cx| dialog.pick_folder(cx));
+                                }),
+                        ),
+                ),
+        )
+        .child(field("Category", self.category.clone()))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    Switch::new("add-start-paused")
+                        .on(self.start_paused)
+                        .on_click(move |next, _, _, app| {
+                            paused_me.update(app, |dialog, cx| {
+                                dialog.start_paused = next;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(Label::new("Start paused")),
+        );
         if let Some(message) = &self.error {
             card = card.child(MessageBar::new(message.clone()).intent(MessageIntent::Error));
         }
         card = card.child(
-            div()
-                .flex()
-                .gap_2()
-                .justify_end()
+            modal::actions()
                 .child(
                     Button::new("add-cancel")
                         .label("Cancel")
@@ -312,30 +363,20 @@ impl Render for AddDialog {
                 ),
         );
 
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .capture_key_down(cx.listener(|dialog, event: &KeyDownEvent, _, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        dialog.cancel(cx);
-                        cx.stop_propagation();
-                    }
-                    "enter" => {
-                        dialog.submit(cx);
-                        cx.stop_propagation();
-                    }
-                    _ => {}
+        let keys = div().id("add-dialog").capture_key_down(cx.listener(
+            |dialog, event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
+                "escape" => {
+                    dialog.cancel(cx);
+                    cx.stop_propagation();
                 }
-            }))
-            .bg(gpui::black().opacity(0.4))
-            .child(card)
+                "enter" => {
+                    dialog.submit(cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            },
+        ));
+        modal::overlay(keys, card, window)
     }
 }
 
