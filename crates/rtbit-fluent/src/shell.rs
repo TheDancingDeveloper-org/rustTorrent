@@ -1,15 +1,15 @@
 //! Window shell: navigation sidebar, screen routing and status bar, inside a `Workspace`.
 
 use fluent_app::WindowTitle;
-use fluent_layout::{SelectableList, SelectableListItem};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, ExternalPaths, IntoElement, Render, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Entity, ExternalPaths, IntoElement, Render,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use rtbit_ui_core::{Connection, Screen, Snapshot, StatusFilter};
 
+use fluent_core::ThemeProvider as _;
 use fluent_layout::{MessageBar, MessageIntent, Toast, ToastStack};
-use fluent_primitives::{Button, ButtonAppearance};
+use fluent_primitives::{Button, ButtonAppearance, Divider, Label, LabelSize};
 
 use crate::app_settings::SettingsStore;
 use crate::daemon::DaemonNotice;
@@ -19,6 +19,7 @@ use crate::screens::connect::{ConnectEvent, ConnectScreen};
 use crate::screens::main_screen::MainEvent;
 use crate::screens::rss::RssScreen;
 use crate::screens::settings::{SettingsEvent, SettingsScreen};
+use crate::widgets::sidebar::{SIDEBAR_WIDTH, SideItem, muted};
 use crate::widgets::status_bar::StatusBar;
 use crate::window_state::WindowState;
 
@@ -51,6 +52,18 @@ const NAV: [(&str, &str, Screen); 3] = [
     ("rss", "RSS", Screen::Rss),
     ("settings", "Settings", Screen::Settings),
 ];
+
+/// The Fluent icon for a sidebar destination.
+fn nav_icon(id: &str) -> &'static str {
+    match id {
+        "torrents" => "icons/download.svg",
+        "rss" => "icons/bell.svg",
+        _ => "icons/settings.svg",
+    }
+}
+
+/// Width of the sign-in / engine card on the pre-login screens.
+const CARD_WIDTH: f32 = 440.0;
 
 /// Which daemon the shell talks to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,32 +410,47 @@ impl Shell {
         };
         let phase = local.read(cx).phase().clone();
         let log_dir = local.read(cx).log_dir();
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .w(px(420.0))
-            .child(fluent_primitives::Label::new("rustTorrent engine"));
+        let colors = cx.theme().colors.clone();
+        let mut panel = div().flex().flex_col().gap_3().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(Label::new("rustTorrent engine").size(LabelSize::Title))
+                .child(Label::new("The torrent engine on this computer").color(muted(&colors))),
+        );
         if let LocalPhase::Failed { .. } = &phase {
             panel = panel.child(MessageBar::new(phase.headline()).intent(MessageIntent::Error));
             if let Some(hint) = phase.hint() {
                 panel = panel.child(fluent_primitives::Label::new(hint));
             }
             panel = panel.child(
-                Button::new("local-open-logs")
-                    .label("Open logs")
-                    .on_click(move |_, _, cx| cx.open_with_system(&log_dir)),
+                div().flex().child(
+                    Button::new("local-open-logs")
+                        .label("Open logs")
+                        .on_click(move |_, _, cx| cx.open_with_system(&log_dir)),
+                ),
             );
         } else {
-            panel = panel.child(fluent_primitives::Label::new(phase.headline()));
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(fluent_primitives::Spinner::new())
+                    .child(Label::new(phase.headline())),
+            );
         }
         if phase == LocalPhase::StoppedOutside {
             let local = local.clone();
             panel = panel.child(
-                Button::new("local-start")
-                    .label("Start")
-                    .appearance(ButtonAppearance::Accent)
-                    .on_click(move |_, _, cx| local.update(cx, |l, cx| l.start_again(cx))),
+                div().flex().child(
+                    Button::new("local-start")
+                        .label("Start")
+                        .appearance(ButtonAppearance::Accent)
+                        .on_click(move |_, _, cx| local.update(cx, |l, cx| l.start_again(cx))),
+                ),
             );
         }
         if let Some(message) = self.connect.read(cx).error() {
@@ -430,10 +458,12 @@ impl Shell {
         }
         panel
             .child(
-                Button::new("local-use-remote")
-                    .label("Connect to a remote daemon…")
-                    .appearance(ButtonAppearance::Hyperlink)
-                    .on_click(cx.listener(|shell, _, _, cx| shell.use_remote_daemon(cx))),
+                div().flex().child(
+                    Button::new("local-use-remote")
+                        .label("Connect to a remote daemon…")
+                        .appearance(ButtonAppearance::Hyperlink)
+                        .on_click(cx.listener(|shell, _, _, cx| shell.use_remote_daemon(cx))),
+                ),
             )
             .into_any_element()
     }
@@ -467,6 +497,9 @@ impl Shell {
                 let screen = self.restore_screen.take().unwrap_or(Screen::Main);
                 self.show(screen, cx);
                 self.set_connection(Connection::Connected, cx);
+                // The main screen's render also starts it, but it is not rendered when the
+                // app restores straight onto Settings or RSS.
+                self.main.update(cx, |main, cx| main.ensure_polling(cx));
                 self.status.update(cx, |bar, cx| bar.load_settings(cx));
             }
             ConnectEvent::SetupRequired => {
@@ -532,93 +565,155 @@ impl Shell {
             .update(cx, |bar, cx| bar.apply_snapshot(snapshot, cx));
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
-        if matches!(self.screen, Screen::Connect | Screen::Setup) {
-            if self.route == Route::Local {
-                return div()
-                    .flex_1()
-                    .p_4()
-                    .child(self.local_panel(cx))
-                    .into_any_element();
-            }
-            let mut area = div().flex_1().p_4().flex().flex_col().gap_3();
+    /// The pre-login content (local engine panel or sign-in form) as one centred card.
+    fn sign_in_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let radius = px(cx.theme().radii.lg);
+        let inner = if self.route == Route::Local {
+            self.local_panel(cx)
+        } else {
+            let mut area = div().flex().flex_col().gap_3();
             if self.route == Route::LocalSignIn {
                 let hint = if self.notice.as_deref() == Some(STALE_PASSWORD) {
                     STALE_PASSWORD
                 } else {
                     EXISTING_ACCOUNT
                 };
-                area = area.child(fluent_primitives::Label::new(hint));
+                area = area.child(Label::new(hint).color(muted(&colors)));
             }
             area = area.child(self.connect.clone());
             if self.route == Route::Remote && self.local.is_some() {
                 area = area.child(
-                    Button::new("remote-use-local")
-                        .label("Use the rustTorrent engine on this computer")
-                        .appearance(ButtonAppearance::Hyperlink)
-                        .on_click(cx.listener(|shell, _, _, cx| shell.use_local_daemon(cx))),
+                    div().flex().child(
+                        Button::new("remote-use-local")
+                            .label("Use the rustTorrent engine on this computer")
+                            .appearance(ButtonAppearance::Hyperlink)
+                            .on_click(cx.listener(|shell, _, _, cx| shell.use_local_daemon(cx))),
+                    ),
                 );
             }
-            return area.into_any_element();
-        }
-        if self.screen == Screen::Rss {
-            return div()
-                .flex_1()
-                .p_4()
-                .child(self.rss.clone())
-                .into_any_element();
-        }
-        if self.screen == Screen::Settings {
-            return div()
-                .flex_1()
-                .p_4()
-                .child(self.settings.clone())
-                .into_any_element();
-        }
-        let text = match self.screen {
-            Screen::Connect | Screen::Setup => unreachable!("handled above"),
-            Screen::Main => return self.main.clone().into_any_element(),
-            Screen::Settings => "Settings".to_owned(),
-            Screen::Rss => "RSS".to_owned(),
+            area.into_any_element()
         };
         div()
+            .id("sign-in-area")
+            .flex()
             .flex_1()
-            .p_4()
-            .child(fluent_primitives::Label::new(text))
+            .size_full()
+            .items_center()
+            .justify_center()
+            .overflow_y_scroll()
+            .p_6()
+            .child(
+                div()
+                    .id("sign-in-card")
+                    .w(px(CARD_WIDTH))
+                    .max_w_full()
+                    .p_6()
+                    .rounded(radius)
+                    .bg(colors.surface)
+                    .border_1()
+                    .border_color(colors.stroke_neutral_subtle)
+                    .shadow_md()
+                    .child(inner),
+            )
             .into_any_element()
+    }
+
+    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+        match self.screen {
+            Screen::Connect | Screen::Setup => self.sign_in_card(cx),
+            Screen::Main => self.main.clone().into_any_element(),
+            Screen::Rss => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .size_full()
+                .min_h_0()
+                .child(self.rss.clone())
+                .into_any_element(),
+            Screen::Settings => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .size_full()
+                .min_h_0()
+                .child(self.settings.clone())
+                .into_any_element(),
+        }
+    }
+
+    /// The one left sidebar on the signed-in screens: navigation, then (on Torrents) the
+    /// filter groups the main screen supplies.
+    fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let me = cx.entity();
+        let colors = cx.theme().colors.clone();
+        let mut list = div()
+            .id("sidebar-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(2.0))
+            .py_2();
+        for (id, title, screen) in NAV {
+            let nav_me = me.clone();
+            list = list.child(
+                SideItem::new(SharedString::from(format!("nav-{id}")), title)
+                    .icon(nav_icon(id))
+                    .active(self.screen == screen)
+                    .on_click(move |_, _, cx| {
+                        nav_me.update(cx, |shell, cx| shell.select_screen(id, cx));
+                    })
+                    .render(cx),
+            );
+        }
+        if self.screen == Screen::Main {
+            let main = self.main.clone();
+            let sections = main.read(cx).sidebar_sections(&main, cx);
+            list = list
+                .child(div().px_2().my_2().child(Divider::horizontal()))
+                .children(sections);
+        }
+        div()
+            .id("sidebar")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .bg(colors.surface_dim)
+            .border_r_1()
+            .border_color(colors.stroke_neutral_subtle)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn banner(id: &'static str, text: String, cx: &App) -> impl IntoElement {
+        let colors = &cx.theme().colors;
+        div()
+            .id(id)
+            .flex_none()
+            .px_3()
+            .py_2()
+            .bg(colors.status_warning_bg)
+            .border_b_1()
+            .border_color(colors.status_warning_border)
+            .child(Label::new(text).color(colors.status_warning))
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let me = cx.entity();
-        let screen_id = NAV
-            .iter()
-            .find(|(_, _, screen)| *screen == self.screen)
-            .map_or("", |(id, _, _)| *id);
-
-        let nav_items = NAV
-            .iter()
-            .map(|(id, title, _)| SelectableListItem::new(*id, *title));
-        let nav_me = me.clone();
-        let nav = SelectableList::new("nav")
-            .items(nav_items)
-            .selected(screen_id)
-            .on_select(move |id, _, cx| {
-                nav_me.update(cx, |shell, cx| shell.select_screen(&id, cx));
-            });
-
-        let filter_items = StatusFilter::ALL
-            .iter()
-            .map(|f| SelectableListItem::new(f.label(), f.label()));
-        let filter_me = me;
-        let filters = SelectableList::new("filters")
-            .items(filter_items)
-            .selected(self.filter.label())
-            .on_select(move |label, _, cx| {
-                filter_me.update(cx, |shell, cx| shell.select_filter(&label, cx));
-            });
-
+        let signed_in = !matches!(self.screen, Screen::Connect | Screen::Setup);
+        let sidebar = signed_in.then(|| self.sidebar(cx));
+        let local_banner = self
+            .local_banner(cx)
+            .map(|text| Self::banner("local-daemon-banner", text, cx));
+        let lost_banner = self
+            .lost_banner()
+            .map(|text| Self::banner("daemon-lost-banner", text, cx));
+        let colors = cx.theme().colors.clone();
         div()
             .on_drop(cx.listener(|shell, item: &ExternalPaths, window, cx| {
                 if classify_drop(Some(item), None) == DropKind::TorrentFiles {
@@ -645,34 +740,21 @@ impl Render for Shell {
                 window.refresh();
             }))
             .flex()
+            .flex_row()
             .size_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(200.0))
-                    .child(nav)
-                    .child(filters),
-            )
+            .min_h_0()
+            .bg(colors.surface)
+            .text_color(colors.on_neutral)
+            .children(sidebar)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .children(self.local_banner(cx).map(|text| {
-                        div()
-                            .id("local-daemon-banner")
-                            .px_3()
-                            .py_1()
-                            .child(fluent_primitives::Label::new(text))
-                    }))
-                    .children(self.lost_banner().map(|text| {
-                        div()
-                            .id("daemon-lost-banner")
-                            .px_3()
-                            .py_1()
-                            .child(fluent_primitives::Label::new(text))
-                    }))
+                    .min_w_0()
+                    .min_h_0()
+                    .children(local_banner)
+                    .children(lost_banner)
                     .child(self.body(cx)),
             )
     }
@@ -771,7 +853,7 @@ mod tests {
         drive(cx, |cx| connect.read_with(cx, |s, _| !s.is_pending()));
     }
 
-    /// Sign in, then start the main screen's poll (render does this in the app).
+    /// Sign in; the shell starts the main screen's poll on sign-in.
     fn signed_in(
         cx: &mut TestAppContext,
         runtime: &tokio::runtime::Runtime,
@@ -779,8 +861,6 @@ mod tests {
         let server = daemon(runtime, 200);
         let (shell, status) = shell(cx);
         sign_in(&shell, cx, &server.uri(), "secret");
-        let main = shell.read_with(cx, |s, _| s.main.clone());
-        main.update(cx, |main, cx| main.start_polling_for_test(cx));
         (shell, status, server)
     }
 
@@ -1031,6 +1111,128 @@ mod tests {
         assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Settings);
         shell.update(cx, |s, cx| s.select_screen("torrents", cx));
         assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Main);
+    }
+
+    #[gpui::test]
+    fn sign_in_restored_to_settings_still_polls_for_the_status_bar(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = daemon(&runtime, 200);
+        let (shell, status) = shell(cx);
+        shell.update(cx, |s, _| s.remember_screen(None, Some(Screen::Settings)));
+        sign_in(&shell, cx, &server.uri(), "secret");
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Settings);
+        let main = shell.read_with(cx, |s, _| s.main.clone());
+        assert!(
+            main.read_with(cx, |m, _| m._poller.is_some()),
+            "the poll must run without the main screen ever rendering"
+        );
+        // No window is open, so MainScreen::render never runs: the poll alone must
+        // carry the snapshot to the status bar while Settings is on screen.
+        drive(cx, |cx| status.read_with(cx, |bar, _| bar.shown().0 > 0));
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Settings);
+        status.read_with(cx, |bar, _| {
+            let (torrents, download, upload) = bar.shown();
+            assert_eq!(torrents, 1, "torrent count from the polled /torrents");
+            assert_ne!(download, "0 B/s", "download speed from the polled /stats");
+            assert_ne!(upload, "0 B/s", "upload speed from the polled /stats");
+        });
+    }
+
+    /// WI-5463, live capture: in the real window tree (workspace with title bar, modal
+    /// host and status bar around the shell), a mouse click on a detail tab and then
+    /// Escape must close the detail pane.
+    #[gpui::test]
+    fn escape_closes_detail_after_a_tab_click_in_the_full_window(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        cx.update(|app| {
+            fluent_core::Theme::init(app);
+            fluent_layout::ModalStack::init(app);
+            fluent_layout::ToastStack::init(app);
+            fluent_primitives::install_focus_keybindings(app);
+            crate::screens::main_screen::bind_keys(app);
+        });
+        let (shell, status, server) = signed_in(cx, &runtime);
+        mount_detail_routes(&runtime, &server, 3);
+        let main = shell.read_with(cx, |s, _| s.main.clone());
+        let (_root, vcx) = cx.add_window_view(|_, cx| {
+            fluent_app::workspace(cx)
+                .content(shell.clone().into())
+                .status_bar(status.into())
+        });
+        drive_window(vcx, |cx| main.read_with(cx, |m, _| m.torrent_count() > 0));
+        main.update(vcx, |m, cx| m.open_detail_for_test("3", cx));
+        let detail = main.read_with(vcx, |m, _| m.detail_pane());
+        drive_window(vcx, |cx| {
+            detail.read_with(cx, |d, _| d.snapshot().is_some())
+        });
+        for tab in ["tab-4", "tab-1", "tab-2", "tab-3", "tab-0"] {
+            let at = vcx
+                .debug_bounds(tab)
+                .unwrap_or_else(|| panic!("detail tab {tab} was painted"))
+                .center();
+            vcx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+            vcx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+            vcx.run_until_parked();
+            assert!(main.read_with(vcx, |m, _| m.detail_open()));
+            vcx.simulate_keystrokes("escape");
+            vcx.run_until_parked();
+            assert!(
+                !main.read_with(vcx, |m, _| m.detail_open()),
+                "Escape after a click on {tab} must close the detail pane"
+            );
+            main.update(vcx, |m, cx| m.open_detail_for_test("3", cx));
+            vcx.run_until_parked();
+        }
+    }
+
+    /// The detail routes for torrent `id`, so the detail pane fills every tab.
+    fn mount_detail_routes(runtime: &tokio::runtime::Runtime, server: &MockServer, id: u64) {
+        const FIXTURES: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../rtbit-client/tests/fixtures"
+        );
+        let json = |name: &str| {
+            let body = std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap();
+            ResponseTemplate::new(200).set_body_raw(body, "application/json")
+        };
+        runtime.block_on(async {
+            for (route, file) in [
+                (format!("/torrents/{id}"), "torrent.json"),
+                (format!("/torrents/{id}/trackers"), "trackers.json"),
+                (format!("/torrents/{id}/peer_stats"), "peers.json"),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(route))
+                    .respond_with(json(file))
+                    .mount(server)
+                    .await;
+            }
+            Mock::given(method("GET"))
+                .and(path(format!("/torrents/{id}/haves")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_bytes(vec![0b1000_0000u8])
+                        .insert_header("x-bitfield-len", "10"),
+                )
+                .mount(server)
+                .await;
+        });
+    }
+
+    fn drive_window(
+        cx: &mut gpui::VisualTestContext,
+        mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+    ) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition never reached");
     }
 
     fn local_shell(

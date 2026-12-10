@@ -289,15 +289,17 @@ impl SettingsScreen {
                 );
         }
         body.child(
-            Button::new("web-ui-apply")
-                .label(if self.desktop.applying {
-                    "Restarting…"
-                } else {
-                    "Apply"
-                })
-                .appearance(ButtonAppearance::Accent)
-                .disabled(self.desktop.applying)
-                .on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.request_web_ui_apply(cx))),
+            div().flex().child(
+                Button::new("web-ui-apply")
+                    .label(if self.desktop.applying {
+                        "Restarting…"
+                    } else {
+                        "Apply"
+                    })
+                    .appearance(ButtonAppearance::Accent)
+                    .disabled(self.desktop.applying)
+                    .on_click(cx.listener(|s, _: &ClickEvent, _, cx| s.request_web_ui_apply(cx))),
+            ),
         )
     }
 
@@ -348,7 +350,7 @@ impl SettingsScreen {
     /// The bottom of Advanced: switch between the local engine and a remote daemon.
     pub(super) fn remote_section(&self, cx: &mut Context<Self>) -> Div {
         let remote = prefs(cx).remote_mode;
-        let mut section = div().flex().flex_col().gap_2().pt_4();
+        let mut section = div().flex().flex_col().items_start().gap_2().pt_4();
         if remote {
             section = section
                 .child(Label::new("Connected to a remote daemon."))

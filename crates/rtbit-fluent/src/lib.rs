@@ -1,11 +1,9 @@
 //! rustTorrent native client on the fluent-gpui (Fluent 2) design system.
 //!
-//! Opens the `FluentApp` window: a `Workspace` with the nav sidebar, screen
-//! routing and the status bar. Screen bodies are placeholders until the
-//! torrent grid (WI-2762) and the async bridge (WI-2760) land.
+//! Opens the `FluentApp` window: a `Workspace` with the Fluent title bar, the
+//! modal host, the shell (sidebar and screen routing) and the status bar.
 
 use fluent_app::{FluentApp, WindowTitle};
-use fluent_layout::Workspace;
 use gpui::{App, AppContext, Bounds, px, size};
 use rtbit_ui_core::Connection;
 
@@ -28,7 +26,9 @@ pub mod window_state;
 /// Window title shown in the title bar.
 pub const WINDOW_TITLE: &str = "rustTorrent";
 /// Initial window size in logical pixels.
-pub const WINDOW_SIZE: (f32, f32) = (1100.0, 720.0);
+pub const WINDOW_SIZE: (f32, f32) = (1280.0, 800.0);
+/// Smallest window the layout (sidebar, toolbar, table) stays usable at.
+pub const WINDOW_MIN_SIZE: (f32, f32) = (860.0, 560.0);
 
 /// Open the rustTorrent window: frameless `FluentApp` with the fluent title bar.
 pub fn run() {
@@ -57,7 +57,10 @@ pub fn run() {
             let _ = state.save(path);
         }
     });
-    let mut app = FluentApp::new(WINDOW_TITLE).window_size(w, h);
+    let mut app = FluentApp::new(WINDOW_TITLE)
+        .system_theme()
+        .window_size(w, h)
+        .window_min_size(WINDOW_MIN_SIZE.0, WINDOW_MIN_SIZE.1);
     if let Some((x, y)) = position {
         app = app.window_position(x, y);
     }
@@ -83,8 +86,11 @@ pub fn run() {
                     None => shell.try_resume(cx),
                 }
             });
+            // `fluent_app::workspace` wires the frameless window's title bar (drag area,
+            // caption buttons, connection status) and the `ModalHost` that renders
+            // `ConfirmModal` and the other dialogs pushed on the `ModalStack`.
             let root = cx.new(|cx| {
-                Workspace::new(cx)
+                fluent_app::workspace(cx)
                     .content(shell.clone().into())
                     .status_bar(status.into())
             });

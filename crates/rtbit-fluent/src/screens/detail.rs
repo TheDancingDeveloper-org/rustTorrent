@@ -12,19 +12,25 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use fluent_core::AsyncResource;
+use std::rc::Rc;
+
+use fluent_core::{AsyncResource, ThemeProvider as _};
 use fluent_layout::{
     DataColumn, DataRow, DataTable, MessageBar, MessageIntent, TabItem, TabStrip, Tree, TreeItem,
 };
-use fluent_primitives::{Button, ButtonAppearance, Checkbox, CheckboxState, Label, TextInput};
+use fluent_primitives::{
+    Button, ButtonAppearance, ButtonSize, Checkbox, CheckboxState, IconButton, Label, LabelSize,
+    TextInput,
+};
 use gpui::{
-    App, AsyncApp, ClickEvent, Context, Entity, IntoElement, Render, SharedString, Task,
-    WeakEntity, Window, div, prelude::*, px,
+    App, AsyncApp, ClickEvent, Context, Entity, Hsla, IntoElement, Render, SharedString, Task,
+    WeakEntity, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use rtbit_client::{Error, TorrentFile};
 use rtbit_ui_core::{DetailSnapshot, format, map_error};
 
 use crate::bridge::{Bridge, Poller, SharedClient};
+use crate::widgets::sidebar::{muted, strip};
 
 /// Tab ids, in strip order.
 const TABS: [(&str, &str); 5] = [
@@ -50,6 +56,9 @@ fn empty_state_message(tab: &str) -> &'static str {
     }
 }
 
+/// The close-button handler the owning screen installs.
+type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// The detail pane for one selected torrent.
 pub struct DetailPane {
     torrent_id: Option<u64>,
@@ -65,6 +74,8 @@ pub struct DetailPane {
     _load: Option<Task<()>>,
     _action: Option<Task<()>>,
     _poller: Option<Poller>,
+    /// Run by the header's close button; the owning screen hides the pane.
+    on_close: Option<OnClose>,
 }
 
 fn detail_of(pane: &mut DetailPane) -> &mut AsyncResource<DetailSnapshot, String> {
@@ -111,7 +122,13 @@ impl DetailPane {
             _load: None,
             _action: None,
             _poller: None,
+            on_close: None,
         }
+    }
+
+    /// What the header's close button does (the owning screen hides the pane).
+    pub fn set_on_close(&mut self, f: impl Fn(&mut Window, &mut App) + 'static) {
+        self.on_close = Some(Rc::new(f));
     }
 
     /// The torrent the pane shows, if any.
@@ -366,20 +383,20 @@ impl DetailPane {
             } else {
                 NO_TORRENT_SELECTED
             };
-            return Label::new(text).into_any_element();
+            return empty(text, cx).into_any_element();
         };
         match self.active_tab(cx) {
             "files" if snapshot.torrent.files.is_none() => {
-                Label::new(empty_state_message("files")).into_any_element()
+                empty(empty_state_message("files"), cx).into_any_element()
             }
             "files" => files(snapshot, self, cx).into_any_element(),
             "peers" => peers_table(snapshot).into_any_element(),
             "trackers" => trackers_table(snapshot, self, cx).into_any_element(),
             "pieces" if snapshot.pieces.have.is_empty() => {
-                Label::new(empty_state_message("pieces")).into_any_element()
+                empty(empty_state_message("pieces"), cx).into_any_element()
             }
-            "pieces" => pieces_summary(snapshot).into_any_element(),
-            _ => general(snapshot).into_any_element(),
+            "pieces" => pieces_summary(snapshot, cx).into_any_element(),
+            _ => general(snapshot, cx).into_any_element(),
         }
     }
 }
@@ -611,31 +628,122 @@ fn files(
     column
 }
 
+/// A muted, centred empty-state line.
+fn empty(text: &'static str, cx: &App) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .py_6()
+        .child(Label::new(text).color(muted(&cx.theme().colors)))
+}
+
 /// The piece bar's numbers: how many pieces are held out of the total.
 fn pieces_text(snapshot: &DetailSnapshot) -> String {
     let have = snapshot.pieces.have.iter().filter(|h| **h).count();
     let total = snapshot.pieces.have.len();
-    format!("Pieces held: {have} of {total}")
+    let percent = if total == 0 {
+        0.0
+    } else {
+        have as f64 * 100.0 / total as f64
+    };
+    format!("Pieces held: {have} of {total} ({percent:.1}%)")
 }
 
-fn pieces_summary(snapshot: &DetailSnapshot) -> impl IntoElement {
+/// Fold the piece map into `buckets` cells, each the share of its pieces that are held.
+fn piece_buckets(have: &[bool], buckets: usize) -> Vec<f32> {
+    if have.is_empty() || buckets == 0 {
+        return Vec::new();
+    }
+    let buckets = buckets.min(have.len());
+    (0..buckets)
+        .map(|b| {
+            let start = b * have.len() / buckets;
+            let end = ((b + 1) * have.len() / buckets).max(start + 1);
+            let held = have[start..end].iter().filter(|h| **h).count();
+            held as f32 / (end - start) as f32
+        })
+        .collect()
+}
+
+/// The Pieces tab: a segmented availability bar across the pane, then the summary.
+fn pieces_summary(snapshot: &DetailSnapshot, cx: &App) -> impl IntoElement {
+    let colors = &cx.theme().colors;
+    let held: Hsla = colors.accent;
+    let missing: Hsla = colors.subtle_selected;
+    let have = snapshot.pieces.have.clone();
+    let bar = canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            // One cell per 3 px keeps a 100k-piece torrent cheap to paint.
+            let cells = piece_buckets(&have, (f32::from(bounds.size.width) / 3.0) as usize);
+            if cells.is_empty() {
+                return;
+            }
+            window.paint_quad(fill(bounds, missing));
+            let width = f32::from(bounds.size.width) / cells.len() as f32;
+            for (index, share) in cells.iter().enumerate() {
+                if *share <= 0.0 {
+                    continue;
+                }
+                let origin = point(bounds.origin.x + px(width * index as f32), bounds.origin.y);
+                let cell = gpui::Bounds::new(origin, size(px(width.ceil()), bounds.size.height));
+                window.paint_quad(fill(cell, held.opacity(0.35 + 0.65 * share)));
+            }
+        },
+    )
+    .w_full()
+    .h(px(18.0));
     div()
         .flex()
         .flex_col()
-        .gap_1()
-        .child(Label::new(pieces_text(snapshot)))
+        .gap_2()
+        .child(
+            div()
+                .id("piece-bar")
+                .w_full()
+                .rounded(px(cx.theme().radii.sm))
+                .overflow_hidden()
+                .border_1()
+                .border_color(colors.stroke_neutral_subtle)
+                .child(bar),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap_4()
+                .child(Label::new(pieces_text(snapshot)))
+                .child(legend("Held", held, cx))
+                .child(legend("Missing", missing, cx)),
+        )
 }
 
-/// The General tab's lines, in display order.
-fn general_lines(snapshot: &DetailSnapshot) -> Vec<String> {
+fn legend(text: &'static str, color: Hsla, cx: &App) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(div().size(px(10.0)).rounded(px(2.0)).bg(color))
+        .child(
+            Label::new(text)
+                .size(LabelSize::Caption)
+                .color(muted(&cx.theme().colors)),
+        )
+}
+
+/// The General tab's fields, in display order.
+fn general_fields(snapshot: &DetailSnapshot) -> Vec<(&'static str, String)> {
     let torrent = &snapshot.torrent;
     let state = format::row_state_label(torrent.stats.as_ref());
     let have = snapshot.pieces.have.iter().filter(|h| **h).count() as u64;
-    let mut lines = vec![
-        torrent.name.clone().unwrap_or_default(),
-        format!("Info hash: {}", torrent.info_hash),
-        format!("Folder: {}", torrent.output_folder),
-        format!("State: {state}"),
+    let mut fields = vec![
+        ("Name", torrent.name.clone().unwrap_or_default()),
+        ("Info hash", torrent.info_hash.clone()),
+        ("Folder", torrent.output_folder.clone()),
+        ("State", state),
     ];
     if let Some(error) = torrent
         .stats
@@ -643,21 +751,63 @@ fn general_lines(snapshot: &DetailSnapshot) -> Vec<String> {
         .filter(|stats| format::is_missing_files(Some(stats)))
         .and_then(|stats| stats.error.as_ref())
     {
-        lines.push(format!("Error: {error}"));
+        fields.push(("Error", error.clone()));
     }
-    lines.push(format!(
-        "Pieces: {}",
-        format::progress(have, u64::from(torrent.total_pieces))
-    ));
-    lines
+    fields.push(("Pieces", piece_count_text(have, torrent.total_pieces)));
+    fields
 }
 
-fn general(snapshot: &DetailSnapshot) -> impl IntoElement {
-    let mut column = div().flex().flex_col().gap_1();
-    for line in general_lines(snapshot) {
-        column = column.child(Label::new(line));
+/// Pieces held out of the total as plain counts, e.g. `1 / 10 (10.0%)`.
+fn piece_count_text(have: u64, total: u32) -> String {
+    if total == 0 {
+        return "0 / 0".to_owned();
     }
-    column
+    let percent = have as f64 * 100.0 / f64::from(total);
+    format!("{have} / {total} ({percent:.1}%)")
+}
+
+/// The General tab's lines, in display order: the name alone, then `Key: value`.
+#[cfg(test)]
+fn general_lines(snapshot: &DetailSnapshot) -> Vec<String> {
+    general_fields(snapshot)
+        .into_iter()
+        .map(|(key, value)| {
+            if key == "Name" {
+                value
+            } else {
+                format!("{key}: {value}")
+            }
+        })
+        .collect()
+}
+
+/// The General tab: a two-column grid of muted captions and values.
+fn general(snapshot: &DetailSnapshot, cx: &App) -> impl IntoElement {
+    let colors = &cx.theme().colors;
+    let mut grid = div().flex().flex_col().gap_1();
+    for (key, value) in general_fields(snapshot) {
+        let value_label = if key == "Error" {
+            Label::new(value).color(colors.status_error)
+        } else {
+            Label::new(value)
+        };
+        grid = grid.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_3()
+                .child(
+                    div().w(px(110.0)).flex_none().child(
+                        Label::new(key)
+                            .size(LabelSize::Caption)
+                            .color(muted(colors)),
+                    ),
+                )
+                .child(div().flex_1().min_w_0().child(value_label)),
+        );
+    }
+    grid
 }
 
 /// One row per connected peer: address, state, downloaded, uploaded.
@@ -682,15 +832,16 @@ fn peers_table(snapshot: &DetailSnapshot) -> impl IntoElement {
         .into_iter()
         .map(|cells| DataRow::new(cells[0].clone(), cells));
     DataTable::new()
+        .id("detail-peers-table")
         .columns([
-            DataColumn::new("addr", "Address").width(200.0),
+            DataColumn::new("addr", "Address").width(200.0).fill(true),
             DataColumn::new("state", "State").width(90.0),
             DataColumn::new("down", "Downloaded").width(110.0),
             DataColumn::new("up", "Uploaded").width(110.0),
         ])
         .rows(rows)
+        .max_body_height(170.0)
         .empty_message(empty_state_message("peers"))
-        .max_body_height(240.0)
 }
 
 /// One row per tracker: url, state, seeders, leechers.
@@ -737,34 +888,58 @@ fn trackers_table(
         )
         .child(
             DataTable::new()
+                .id("detail-trackers-table")
                 .columns([
-                    DataColumn::new("url", "Tracker").width(260.0),
+                    DataColumn::new("url", "Tracker").width(260.0).fill(true),
                     DataColumn::new("state", "State").width(90.0),
                     DataColumn::new("seeders", "Seeders").width(80.0),
                     DataColumn::new("leechers", "Leechers").width(80.0),
                 ])
                 .rows(rows)
-                .empty_message(empty_state_message("trackers"))
-                .max_body_height(240.0),
+                .max_body_height(170.0)
+                .empty_message(empty_state_message("trackers")),
         )
 }
 
 impl Render for DetailPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut pane = div()
+        let colors = cx.theme().colors.clone();
+        let mut header = strip("detail-header", &colors)
+            .h(px(40.0))
+            .child(div().flex_1().min_w_0().child(self.tabs.clone()));
+        if let Some(on_close) = self.on_close.clone() {
+            header = header.child(
+                IconButton::new("detail-close", "icons/dismiss.svg")
+                    .label("Close details")
+                    .appearance(ButtonAppearance::Subtle)
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, window, cx| on_close(window, cx)),
+            );
+        }
+        let mut body = div()
+            .id("detail-body")
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .gap_2()
-            .p_2()
-            .min_h(px(200.0))
-            .child(self.tabs.clone());
+            .p_3();
         if let Some(message) = &self.error {
-            pane = pane.child(MessageBar::new(message.clone()).intent(MessageIntent::Error));
+            body = body.child(MessageBar::new(message.clone()).intent(MessageIntent::Error));
         }
         if let Some(message) = &self.notice {
-            pane = pane.child(Label::new(message.clone()));
+            body = body.child(Label::new(message.clone()).color(muted(&colors)));
         }
-        pane.child(self.body(cx))
+        div()
+            .id("detail-pane")
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .bg(colors.surface)
+            .child(header)
+            .child(body.child(self.body(cx)))
     }
 }
 
@@ -1066,8 +1241,19 @@ mod tests {
             assert_eq!(lines[1], "Info hash: abc");
             assert_eq!(lines[2], "Folder: /data");
             assert_eq!(lines[3], "State: —");
-            assert_eq!(lines[4], "Pieces: 1 B / 10 B");
+            assert_eq!(lines[4], "Pieces: 1 / 10 (10.0%)");
         });
+    }
+
+    #[test]
+    fn piece_counts_are_counts_not_bytes() {
+        for (have, total) in [(0, 0), (1, 10), (2048, 4096)] {
+            let text = piece_count_text(have, total);
+            assert!(!text.contains('B'), "{text}");
+            assert!(!text.contains("KiB"), "{text}");
+        }
+        assert_eq!(piece_count_text(0, 0), "0 / 0");
+        assert_eq!(piece_count_text(2048, 4096), "2048 / 4096 (50.0%)");
     }
 
     #[gpui::test]
@@ -1191,7 +1377,10 @@ mod tests {
     fn pieces_tab_text_reports_one_of_ten(cx: &mut TestAppContext) {
         let (_r, _s, pane) = loaded(cx);
         pane.read_with(cx, |p, _| {
-            assert_eq!(pieces_text(p.snapshot().unwrap()), "Pieces held: 1 of 10");
+            assert_eq!(
+                pieces_text(p.snapshot().unwrap()),
+                "Pieces held: 1 of 10 (10.0%)"
+            );
         });
     }
 

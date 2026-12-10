@@ -4,18 +4,19 @@
 //! Loads and downloads run on the bridge's tokio runtime. The UI thread only
 //! marks the request pending and awaits the reply in a gpui task.
 
-use fluent_core::AsyncResource;
+use fluent_core::{AsyncResource, ThemeProvider as _};
 use fluent_layout::{DataColumn, DataRow, DataTable, MessageBar, MessageIntent};
-use fluent_primitives::{Button, ButtonAppearance, Label};
+use fluent_primitives::{Button, ButtonAppearance, Label, LabelSize};
 use fluent_primitives::{Checkbox, TextInput};
 use gpui::{
     AsyncApp, ClickEvent, Context, Entity, FocusHandle, Focusable as _, IntoElement, KeyDownEvent,
-    Render, SharedString, Task, WeakEntity, Window, div, prelude::*,
+    Render, SharedString, Task, WeakEntity, Window, div, prelude::*, px,
 };
 use rtbit_client::{Error, RssItem, RssRule, RssRuleBody, RssRuleEpisode, RssSnapshot};
 use rtbit_ui_core::map_error;
 
 use crate::bridge::Bridge;
+use crate::widgets::sidebar::{heading, muted, strip};
 
 /// The rule editor's fields. `id` is `None` for a new rule.
 #[derive(Clone, Debug, PartialEq)]
@@ -556,10 +557,13 @@ impl Render for RssScreen {
             window.focus(&self.editor_focus, cx);
         }
         let me: Entity<Self> = cx.entity();
+        let colors = cx.theme().colors.clone();
         let mut root = div()
+            .id("rss-screen")
             .flex()
             .flex_col()
-            .gap_3()
+            .size_full()
+            .min_h_0()
             .track_focus(&self.editor_focus)
             .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
                 if screen.editor.is_none() {
@@ -576,54 +580,7 @@ impl Render for RssScreen {
                     }
                     _ => {}
                 }
-            }))
-            .child(Label::new("RSS"));
-
-        if let Some(message) = self.error.clone() {
-            root = root.child(MessageBar::new(message).intent(MessageIntent::Error));
-        }
-
-        let table = match self.snapshot.ready_value() {
-            None if self.snapshot.is_loading() => DataTable::new().loading("Loading RSS…"),
-            None => DataTable::new().error_message(
-                self.snapshot
-                    .error()
-                    .cloned()
-                    .unwrap_or_else(|| "RSS is not loaded.".to_owned()),
-            ),
-            Some(snapshot) if snapshot.items.is_empty() => {
-                DataTable::new().empty_message("No RSS items yet.")
-            }
-            Some(snapshot) => {
-                let rows = snapshot.items.iter().map(|item| {
-                    DataRow::new(
-                        item.id.clone(),
-                        [
-                            item.title.clone(),
-                            item.feed_name.clone(),
-                            item_status(item).to_owned(),
-                        ],
-                    )
-                });
-                let table = DataTable::new()
-                    .columns([
-                        DataColumn::new("title", "Title").width(360.0),
-                        DataColumn::new("feed", "Feed").width(160.0),
-                        DataColumn::new("status", "Status").width(120.0),
-                    ])
-                    .rows(rows)
-                    .on_row_select(move |id: SharedString, _window, cx| {
-                        me.update(cx, |screen, cx| screen.select(&id, cx));
-                    });
-                match self.selected.as_deref() {
-                    Some(id) => table.selected(id.to_owned()),
-                    None => table,
-                }
-            }
-        };
-        root = root.child(table);
-
-        root = root.child(self.render_rules(cx));
+            }));
 
         let can_act = self.downloading.is_none()
             && self
@@ -637,32 +594,111 @@ impl Render for RssScreen {
             "Download"
         };
         let click = cx.listener(|this, _: &ClickEvent, _window, cx| this.download_selected(cx));
-        root.child(
-            Button::new("rss-download")
-                .label(label)
-                .appearance(ButtonAppearance::Accent)
-                .disabled(!can_act)
-                .on_click(click),
-        )
+        let add = cx.listener(|this, _: &ClickEvent, _window, cx| this.open_new_rule(cx));
+        root = root.child(
+            // Same hierarchy as the torrents toolbar: the always-available create
+            // action is the accent button, the row action is subtle.
+            strip("rss-toolbar", &colors)
+                .child(
+                    Button::new("rss-add-rule")
+                        .label("Add rule")
+                        .icon("icons/add.svg")
+                        .appearance(ButtonAppearance::Accent)
+                        .on_click(add),
+                )
+                .child(
+                    Button::new("rss-download")
+                        .label(label)
+                        .icon("icons/download.svg")
+                        .appearance(ButtonAppearance::Subtle)
+                        .disabled(!can_act)
+                        .on_click(click),
+                ),
+        );
+
+        let mut content = div()
+            .id("rss-content")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_4()
+            .px_6()
+            .py_4()
+            .child(heading(
+                "RSS",
+                Some("Matched feed items and the rules that download them."),
+                &colors,
+            ));
+        if let Some(message) = self.error.clone() {
+            content = content.child(MessageBar::new(message).intent(MessageIntent::Error));
+        }
+
+        let table = match self.snapshot.ready_value() {
+            None if self.snapshot.is_loading() => DataTable::new()
+                .id("rss-items-table")
+                .loading("Loading RSS…"),
+            None => DataTable::new().id("rss-items-table").error_message(
+                self.snapshot
+                    .error()
+                    .cloned()
+                    .unwrap_or_else(|| "RSS is not loaded.".to_owned()),
+            ),
+            Some(snapshot) => {
+                let rows = snapshot.items.iter().map(|item| {
+                    DataRow::new(
+                        item.id.clone(),
+                        [
+                            item.title.clone(),
+                            item.feed_name.clone(),
+                            item_status(item).to_owned(),
+                        ],
+                    )
+                });
+                let table = DataTable::new()
+                    .id("rss-items-table")
+                    .columns([
+                        DataColumn::new("title", "Title").width(360.0).fill(true),
+                        DataColumn::new("feed", "Feed").width(160.0),
+                        DataColumn::new("status", "Status").width(120.0),
+                    ])
+                    .rows(rows)
+                    .max_body_height(300.0)
+                    .empty_message("No RSS items yet.")
+                    .on_row_select(move |id: SharedString, _window, cx| {
+                        me.update(cx, |screen, cx| screen.select(&id, cx));
+                    });
+                match self.selected.as_deref() {
+                    Some(id) => table.selected(id.to_owned()),
+                    None => table,
+                }
+            }
+        };
+        content = content
+            .child(Label::new("Items").size(LabelSize::Subtitle))
+            .child(table)
+            .child(self.render_rules(cx));
+        root.child(content)
     }
 }
 
 impl RssScreen {
     /// The rules list, the Add rule button, and the rule editor when it is open.
     fn render_rules(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let add = cx.listener(|this, _: &ClickEvent, _window, cx| this.open_new_rule(cx));
+        let colors = cx.theme().colors.clone();
+        let radius = px(cx.theme().radii.md);
         let mut section = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(Label::new("Rules"))
-            .child(
-                Button::new("rss-add-rule")
-                    .label("Add rule")
-                    .appearance(ButtonAppearance::Neutral)
-                    .disabled(self.rule_busy)
-                    .on_click(add),
+            .child(Label::new("Rules").size(LabelSize::Subtitle));
+        if self.snapshot().is_some_and(|s| s.rules.is_empty()) && self.editor.is_none() {
+            section = section.child(
+                Label::new("No rules yet. Add one to download matching items automatically.")
+                    .color(muted(&colors)),
             );
+        }
         if let Some(snapshot) = self.snapshot() {
             for rule in &snapshot.rules {
                 let id = rule.id.clone();
@@ -674,12 +710,55 @@ impl RssScreen {
                     let id = id.clone();
                     move |this, _: &ClickEvent, _window, cx| this.delete_rule(&id, cx)
                 });
+                let meta = format!(
+                    "{} · /{}/ · {} priority",
+                    if rule.feed_names.is_empty() {
+                        "all feeds".to_owned()
+                    } else {
+                        rule.feed_names.join(", ")
+                    },
+                    rule.match_regex,
+                    priority_label(rule.priority),
+                );
+                let (state, state_fg, state_bg) = if rule.enabled {
+                    ("On", colors.status_success, colors.status_success_bg)
+                } else {
+                    ("Off", muted(&colors), colors.subtle_selected)
+                };
                 section = section.child(
                     div()
+                        .id(SharedString::from(format!("rss-rule-{id}")))
                         .flex()
                         .flex_row()
-                        .gap_2()
-                        .child(Label::new(rule_line(rule)))
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py_2()
+                        .rounded(radius)
+                        .bg(colors.surface_dim)
+                        .border_1()
+                        .border_color(colors.stroke_neutral_subtle)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Label::new(rule.name.clone()).truncate())
+                                .child(
+                                    Label::new(meta)
+                                        .size(LabelSize::Caption)
+                                        .color(muted(&colors))
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .rounded(px(cx.theme().radii.pill))
+                                .bg(state_bg)
+                                .child(Label::new(state).size(LabelSize::Caption).color(state_fg)),
+                        )
                         .child(
                             Button::new(SharedString::from(format!("rss-edit-{id}")))
                                 .label("Edit")
@@ -760,7 +839,7 @@ impl RssScreen {
                 );
             }
             section = section
-                .child(Label::new(title))
+                .child(Label::new(title).size(LabelSize::Subtitle))
                 .child(Label::new("Name"))
                 .child(self.name_input.clone())
                 .child(Label::new("Match regex"))

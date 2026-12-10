@@ -1,7 +1,10 @@
-use fluent_core::ThemeProvider as _;
 use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{Button, ButtonAppearance, Label, TextInput};
-use gpui::{Context, Entity, EventEmitter, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, EventEmitter, IntoElement, KeyDownEvent, Render, Window, div, prelude::*,
+};
+
+use crate::widgets::modal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BulkEditRequest {
@@ -78,8 +81,7 @@ fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
 }
 
 impl Render for BulkEditDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let clear = cx.entity();
         let mut categories = div().flex().flex_wrap().gap_1().child(
             Button::new("bulk-category-none")
@@ -118,29 +120,21 @@ impl Render for BulkEditDialog {
         }
         let cancel = cx.entity();
         let submit = cx.entity();
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .w(px(480.))
-            .p_4()
-            .rounded_md()
-            .bg(colors.surface)
-            .border_1()
-            .border_color(colors.stroke_neutral)
-            .child(Label::new(format!("Edit {} selected torrents", self.count)))
-            .child(Label::new("Set category"))
-            .child(categories)
-            .child(field("Add tags", self.add_tags.clone()))
-            .child(field("Remove tags", self.remove_tags.clone()));
+        let mut card = modal::card(
+            "Edit category and tags",
+            Some(format!("{} selected torrents", self.count)),
+            480.0,
+            cx,
+        )
+        .child(Label::new("Set category"))
+        .child(categories)
+        .child(field("Add tags", self.add_tags.clone()))
+        .child(field("Remove tags", self.remove_tags.clone()));
         if let Some(error) = &self.error {
             card = card.child(MessageBar::new(error.clone()).intent(MessageIntent::Error));
         }
-        card.child(
-            div()
-                .flex()
-                .gap_2()
-                .justify_end()
+        let card = card.child(
+            modal::actions()
                 .child(
                     Button::new("bulk-cancel")
                         .label("Cancel")
@@ -156,6 +150,20 @@ impl Render for BulkEditDialog {
                             submit.update(app, |dialog, cx| dialog.submit(cx));
                         }),
                 ),
-        )
+        );
+        let keys = div().id("bulk-edit-dialog").capture_key_down(cx.listener(
+            |dialog, event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
+                "escape" => {
+                    cx.emit(BulkEditDialogEvent::Cancel);
+                    cx.stop_propagation();
+                }
+                "enter" => {
+                    dialog.submit(cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            },
+        ));
+        modal::overlay(keys, card, window)
     }
 }
