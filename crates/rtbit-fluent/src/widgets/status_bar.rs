@@ -63,6 +63,12 @@ impl StatusBar {
         cx.notify();
     }
 
+    /// The torrent count, download and upload text shown, for tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> (u64, &str, &str) {
+        (self.torrents, &self.download, &self.upload)
+    }
+
     /// Update the limits displayed in the status bar after a settings poll.
     pub fn apply_settings(&mut self, settings: &SettingsSnapshot, cx: &mut Context<Self>) {
         self.limits = settings.limits.clone();

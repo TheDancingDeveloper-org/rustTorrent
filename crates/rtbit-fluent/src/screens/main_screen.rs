@@ -298,6 +298,23 @@ impl MainScreen {
         }
     }
 
+    /// Select `row` and open the detail pane on it, as a double click does.
+    #[cfg(test)]
+    pub(crate) fn open_detail_for_test(&mut self, row: &str, cx: &mut Context<Self>) {
+        self.selected = Some(row.to_owned());
+        self.open_detail(cx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detail_pane(&self) -> Entity<DetailPane> {
+        self.detail.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn detail_open(&self) -> bool {
+        self.detail_open
+    }
+
     #[cfg(test)]
     pub(crate) fn add_open(&self) -> bool {
         self.add.is_some()
@@ -311,6 +328,9 @@ impl MainScreen {
 
     /// Fold a poll outcome into the lost state and tell the shell on a change.
     fn on_poll_health(&mut self, health: PollHealth, cx: &mut Context<Self>) {
+        // The poll runs while Settings or RSS is on screen, when this screen does not
+        // render, so push the resolved snapshot to the status bar here, not only in render.
+        self.apply_to_status(cx);
         match health {
             PollHealth::Ok => {
                 if std::mem::take(&mut self.daemon_lost) {
@@ -2830,6 +2850,38 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         screen.read_with(vcx, |s, _| {
             assert!(!s.detail_open, "Escape must close the pane")
+        });
+    }
+
+    /// The live capture: click a detail tab with the mouse (Pieces, the last), then
+    /// press Escape. The pane must close.
+    #[gpui::test]
+    fn escape_closes_detail_after_a_real_click_on_a_detail_tab(cx: &mut TestAppContext) {
+        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        screen.update(vcx, |screen, cx| {
+            screen.selected = Some("3".to_owned());
+            screen.open_detail(cx);
+        });
+        vcx.run_until_parked();
+        let tab = vcx
+            .debug_bounds("tab-4")
+            .expect("the detail pane's Pieces tab was painted");
+        let at = tab.center();
+        vcx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        let detail = screen.read_with(vcx, |s, _| s.detail.clone());
+        detail.read_with(vcx, |pane, cx| {
+            assert_eq!(pane.active_tab(cx), "pieces", "the click selects Pieces")
+        });
+        screen.read_with(vcx, |s, _| assert!(s.detail_open));
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        screen.read_with(vcx, |s, _| {
+            assert!(
+                !s.detail_open,
+                "Escape after a tab click must close the pane"
+            )
         });
     }
 

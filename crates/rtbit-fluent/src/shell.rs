@@ -1118,7 +1118,7 @@ mod tests {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let server = daemon(&runtime, 200);
-        let (shell, _status) = shell(cx);
+        let (shell, status) = shell(cx);
         shell.update(cx, |s, _| s.remember_screen(None, Some(Screen::Settings)));
         sign_in(&shell, cx, &server.uri(), "secret");
         assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Settings);
@@ -1127,6 +1127,112 @@ mod tests {
             main.read_with(cx, |m, _| m._poller.is_some()),
             "the poll must run without the main screen ever rendering"
         );
+        // No window is open, so MainScreen::render never runs: the poll alone must
+        // carry the snapshot to the status bar while Settings is on screen.
+        drive(cx, |cx| status.read_with(cx, |bar, _| bar.shown().0 > 0));
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Settings);
+        status.read_with(cx, |bar, _| {
+            let (torrents, download, upload) = bar.shown();
+            assert_eq!(torrents, 1, "torrent count from the polled /torrents");
+            assert_ne!(download, "0 B/s", "download speed from the polled /stats");
+            assert_ne!(upload, "0 B/s", "upload speed from the polled /stats");
+        });
+    }
+
+    /// WI-5463, live capture: in the real window tree (workspace with title bar, modal
+    /// host and status bar around the shell), a mouse click on a detail tab and then
+    /// Escape must close the detail pane.
+    #[gpui::test]
+    fn escape_closes_detail_after_a_tab_click_in_the_full_window(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        cx.update(|app| {
+            fluent_core::Theme::init(app);
+            fluent_layout::ModalStack::init(app);
+            fluent_layout::ToastStack::init(app);
+            fluent_primitives::install_focus_keybindings(app);
+            crate::screens::main_screen::bind_keys(app);
+        });
+        let (shell, status, server) = signed_in(cx, &runtime);
+        mount_detail_routes(&runtime, &server, 3);
+        let main = shell.read_with(cx, |s, _| s.main.clone());
+        let (_root, vcx) = cx.add_window_view(|_, cx| {
+            fluent_app::workspace(cx)
+                .content(shell.clone().into())
+                .status_bar(status.into())
+        });
+        drive_window(vcx, |cx| main.read_with(cx, |m, _| m.torrent_count() > 0));
+        main.update(vcx, |m, cx| m.open_detail_for_test("3", cx));
+        let detail = main.read_with(vcx, |m, _| m.detail_pane());
+        drive_window(vcx, |cx| {
+            detail.read_with(cx, |d, _| d.snapshot().is_some())
+        });
+        for tab in ["tab-4", "tab-1", "tab-2", "tab-3", "tab-0"] {
+            let at = vcx
+                .debug_bounds(tab)
+                .unwrap_or_else(|| panic!("detail tab {tab} was painted"))
+                .center();
+            vcx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+            vcx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+            vcx.run_until_parked();
+            assert!(main.read_with(vcx, |m, _| m.detail_open()));
+            vcx.simulate_keystrokes("escape");
+            vcx.run_until_parked();
+            assert!(
+                !main.read_with(vcx, |m, _| m.detail_open()),
+                "Escape after a click on {tab} must close the detail pane"
+            );
+            main.update(vcx, |m, cx| m.open_detail_for_test("3", cx));
+            vcx.run_until_parked();
+        }
+    }
+
+    /// The detail routes for torrent `id`, so the detail pane fills every tab.
+    fn mount_detail_routes(runtime: &tokio::runtime::Runtime, server: &MockServer, id: u64) {
+        const FIXTURES: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../rtbit-client/tests/fixtures"
+        );
+        let json = |name: &str| {
+            let body = std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap();
+            ResponseTemplate::new(200).set_body_raw(body, "application/json")
+        };
+        runtime.block_on(async {
+            for (route, file) in [
+                (format!("/torrents/{id}"), "torrent.json"),
+                (format!("/torrents/{id}/trackers"), "trackers.json"),
+                (format!("/torrents/{id}/peer_stats"), "peers.json"),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(route))
+                    .respond_with(json(file))
+                    .mount(server)
+                    .await;
+            }
+            Mock::given(method("GET"))
+                .and(path(format!("/torrents/{id}/haves")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_bytes(vec![0b1000_0000u8])
+                        .insert_header("x-bitfield-len", "10"),
+                )
+                .mount(server)
+                .await;
+        });
+    }
+
+    fn drive_window(
+        cx: &mut gpui::VisualTestContext,
+        mut done: impl FnMut(&mut gpui::VisualTestContext) -> bool,
+    ) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition never reached");
     }
 
     fn local_shell(
