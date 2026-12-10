@@ -37,9 +37,25 @@ fn request(
     stream.write_all(body)?;
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw)?;
+    // A reply that stops before a complete HTTP head (nothing at all, as when the server
+    // closes while shutting down, or a head cut short) is a failed request, not a wrong
+    // answer: `UnexpectedEof`. Only bytes that cannot be HTTP are `InvalidData`.
+    if raw.windows(4).all(|w| w != b"\r\n\r\n") && http_prefix(&raw) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "HTTP response ended before its head",
+        ));
+    }
     parse_response(&raw).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidData, "malformed HTTP response")
     })
+}
+
+/// Whether `raw` could be the start of an HTTP response (empty, a prefix of `HTTP/`, or
+/// beginning with it).
+fn http_prefix(raw: &[u8]) -> bool {
+    let n = raw.len().min(5);
+    raw[..n] == b"HTTP/"[..n]
 }
 
 fn parse_response(raw: &[u8]) -> Option<Response> {
@@ -65,7 +81,8 @@ pub fn healthz_instance(addr: SocketAddr) -> Option<String> {
 
 /// Like [`healthz_instance`], but tells "could not ask" (`Err`: refused, timed out, reset)
 /// apart from "something answered without our id" (`Ok(None)`). A reply that is not HTTP is
-/// something else answering on the address, so it is `Ok(None)` too.
+/// something else answering on the address, so it is `Ok(None)` too; a reply that ends
+/// before a complete HTTP head (an empty close included) is `Err`.
 pub fn healthz_probe(addr: SocketAddr) -> std::io::Result<Option<String>> {
     let reply = match request(addr, "GET", "/healthz", &[], b"") {
         Ok(reply) => reply,
