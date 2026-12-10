@@ -12,11 +12,11 @@ publish = false
 workspace = true
 
 [dependencies]
-gpui = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "117ead64be2af782366f73f842e11eddc4dfb0d7" }
-fluent-app = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "117ead64be2af782366f73f842e11eddc4dfb0d7" }
-fluent-core = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "117ead64be2af782366f73f842e11eddc4dfb0d7" }
-fluent-layout = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "117ead64be2af782366f73f842e11eddc4dfb0d7" }
-fluent-primitives = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "117ead64be2af782366f73f842e11eddc4dfb0d7" }
+gpui = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "e9c83d5beb3773dffae4a56a793a31d4fccb2423" }
+fluent-app = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "e9c83d5beb3773dffae4a56a793a31d4fccb2423" }
+fluent-core = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "e9c83d5beb3773dffae4a56a793a31d4fccb2423" }
+fluent-layout = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "e9c83d5beb3773dffae4a56a793a31d4fccb2423" }
+fluent-primitives = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "e9c83d5beb3773dffae4a56a793a31d4fccb2423" }
 directories = { workspace = true }
 rand = "0.10"
 rtbit-client = { path = "../rtbit-client" }
@@ -35,6 +35,6 @@ tray-icon = { version = "=0.28.0", default-features = false }
 ksni = { version = "=0.3.8", features = ["blocking"] }
 
 [dev-dependencies]
-gpui = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "117ead64be2af782366f73f842e11eddc4dfb0d7", features = ["test-support"] }
+gpui = { git = "https://github.com/thedancingdeveloper/fluent-gpui", rev = "e9c83d5beb3773dffae4a56a793a31d4fccb2423", features = ["test-support"] }
 tempfile = { workspace = true }
 wiremock = "0.6"

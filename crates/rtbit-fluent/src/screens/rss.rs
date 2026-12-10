@@ -596,22 +596,23 @@ impl Render for RssScreen {
         let click = cx.listener(|this, _: &ClickEvent, _window, cx| this.download_selected(cx));
         let add = cx.listener(|this, _: &ClickEvent, _window, cx| this.open_new_rule(cx));
         root = root.child(
+            // Same hierarchy as the torrents toolbar: the always-available create
+            // action is the accent button, the row action is subtle.
             strip("rss-toolbar", &colors)
-                .child(
-                    Button::new("rss-download")
-                        .label(label)
-                        .icon("icons/download.svg")
-                        .appearance(ButtonAppearance::Accent)
-                        .disabled(!can_act)
-                        .on_click(click),
-                )
                 .child(
                     Button::new("rss-add-rule")
                         .label("Add rule")
                         .icon("icons/add.svg")
-                        .appearance(ButtonAppearance::Subtle)
-                        .disabled(self.rule_busy)
+                        .appearance(ButtonAppearance::Accent)
                         .on_click(add),
+                )
+                .child(
+                    Button::new("rss-download")
+                        .label(label)
+                        .icon("icons/download.svg")
+                        .appearance(ButtonAppearance::Subtle)
+                        .disabled(!can_act)
+                        .on_click(click),
                 ),
         );
 
@@ -635,16 +636,15 @@ impl Render for RssScreen {
         }
 
         let table = match self.snapshot.ready_value() {
-            None if self.snapshot.is_loading() => DataTable::new().loading("Loading RSS…"),
-            None => DataTable::new().error_message(
+            None if self.snapshot.is_loading() => DataTable::new()
+                .id("rss-items-table")
+                .loading("Loading RSS…"),
+            None => DataTable::new().id("rss-items-table").error_message(
                 self.snapshot
                     .error()
                     .cloned()
                     .unwrap_or_else(|| "RSS is not loaded.".to_owned()),
             ),
-            Some(snapshot) if snapshot.items.is_empty() => {
-                DataTable::new().empty_message("No RSS items yet.")
-            }
             Some(snapshot) => {
                 let rows = snapshot.items.iter().map(|item| {
                     DataRow::new(
@@ -657,13 +657,15 @@ impl Render for RssScreen {
                     )
                 });
                 let table = DataTable::new()
+                    .id("rss-items-table")
                     .columns([
-                        DataColumn::new("title", "Title").width(360.0),
+                        DataColumn::new("title", "Title").width(360.0).fill(true),
                         DataColumn::new("feed", "Feed").width(160.0),
                         DataColumn::new("status", "Status").width(120.0),
                     ])
                     .rows(rows)
                     .max_body_height(300.0)
+                    .empty_message("No RSS items yet.")
                     .on_row_select(move |id: SharedString, _window, cx| {
                         me.update(cx, |screen, cx| screen.select(&id, cx));
                     });

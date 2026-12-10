@@ -753,11 +753,17 @@ fn general_fields(snapshot: &DetailSnapshot) -> Vec<(&'static str, String)> {
     {
         fields.push(("Error", error.clone()));
     }
-    fields.push((
-        "Pieces",
-        format::progress(have, u64::from(torrent.total_pieces)),
-    ));
+    fields.push(("Pieces", piece_count_text(have, torrent.total_pieces)));
     fields
+}
+
+/// Pieces held out of the total as plain counts, e.g. `1 / 10 (10.0%)`.
+fn piece_count_text(have: u64, total: u32) -> String {
+    if total == 0 {
+        return "0 / 0".to_owned();
+    }
+    let percent = have as f64 * 100.0 / f64::from(total);
+    format!("{have} / {total} ({percent:.1}%)")
 }
 
 /// The General tab's lines, in display order: the name alone, then `Key: value`.
@@ -822,26 +828,20 @@ fn peer_rows(snapshot: &DetailSnapshot) -> Vec<[String; 4]> {
 }
 
 fn peers_table(snapshot: &DetailSnapshot) -> impl IntoElement {
-    let peers = peer_rows(snapshot);
-    let is_empty = peers.is_empty();
-    let rows = peers
+    let rows = peer_rows(snapshot)
         .into_iter()
         .map(|cells| DataRow::new(cells[0].clone(), cells));
-    let table = DataTable::new()
+    DataTable::new()
+        .id("detail-peers-table")
         .columns([
-            DataColumn::new("addr", "Address").width(200.0),
+            DataColumn::new("addr", "Address").width(200.0).fill(true),
             DataColumn::new("state", "State").width(90.0),
             DataColumn::new("down", "Downloaded").width(110.0),
             DataColumn::new("up", "Uploaded").width(110.0),
         ])
         .rows(rows)
-        .max_body_height(170.0);
-    // `empty_message` forces the empty state, so only set it when there are no rows.
-    if is_empty {
-        table.empty_message(empty_state_message("peers"))
-    } else {
-        table
-    }
+        .max_body_height(170.0)
+        .empty_message(empty_state_message("peers"))
 }
 
 /// One row per tracker: url, state, seeders, leechers.
@@ -866,9 +866,7 @@ fn trackers_table(
     pane: &DetailPane,
     cx: &mut Context<DetailPane>,
 ) -> impl IntoElement {
-    let trackers = tracker_rows(snapshot);
-    let is_empty = trackers.is_empty();
-    let rows = trackers
+    let rows = tracker_rows(snapshot)
         .into_iter()
         .map(|cells| DataRow::new(cells[0].clone(), cells));
     let add = cx.listener(|this, _: &ClickEvent, _window, cx| this.add_tracker(cx));
@@ -888,22 +886,19 @@ fn trackers_table(
                         .on_click(add),
                 ),
         )
-        .child({
-            let table = DataTable::new()
+        .child(
+            DataTable::new()
+                .id("detail-trackers-table")
                 .columns([
-                    DataColumn::new("url", "Tracker").width(260.0),
+                    DataColumn::new("url", "Tracker").width(260.0).fill(true),
                     DataColumn::new("state", "State").width(90.0),
                     DataColumn::new("seeders", "Seeders").width(80.0),
                     DataColumn::new("leechers", "Leechers").width(80.0),
                 ])
                 .rows(rows)
-                .max_body_height(170.0);
-            if is_empty {
-                table.empty_message(empty_state_message("trackers"))
-            } else {
-                table
-            }
-        })
+                .max_body_height(170.0)
+                .empty_message(empty_state_message("trackers")),
+        )
 }
 
 impl Render for DetailPane {
@@ -1246,8 +1241,19 @@ mod tests {
             assert_eq!(lines[1], "Info hash: abc");
             assert_eq!(lines[2], "Folder: /data");
             assert_eq!(lines[3], "State: —");
-            assert_eq!(lines[4], "Pieces: 1 B / 10 B");
+            assert_eq!(lines[4], "Pieces: 1 / 10 (10.0%)");
         });
+    }
+
+    #[test]
+    fn piece_counts_are_counts_not_bytes() {
+        for (have, total) in [(0, 0), (1, 10), (2048, 4096)] {
+            let text = piece_count_text(have, total);
+            assert!(!text.contains('B'), "{text}");
+            assert!(!text.contains("KiB"), "{text}");
+        }
+        assert_eq!(piece_count_text(0, 0), "0 / 0");
+        assert_eq!(piece_count_text(2048, 4096), "2048 / 4096 (50.0%)");
     }
 
     #[gpui::test]

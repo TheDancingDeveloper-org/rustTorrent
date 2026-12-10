@@ -299,11 +299,6 @@ impl MainScreen {
     }
 
     #[cfg(test)]
-    pub(crate) fn start_polling_for_test(&mut self, cx: &mut Context<Self>) {
-        self.ensure_polling(cx);
-    }
-
-    #[cfg(test)]
     pub(crate) fn add_open(&self) -> bool {
         self.add.is_some()
     }
@@ -692,6 +687,18 @@ impl MainScreen {
         cx.notify();
     }
 
+    /// Whether Escape should close the detail pane: it is open, and no menu,
+    /// dialog or delete prompt is waiting for Escape itself.
+    fn escape_closes_detail(&self) -> bool {
+        self.detail_open
+            && !self.delete_prompt
+            && self.menu.is_none()
+            && self.add.is_none()
+            && self.bulk_edit.is_none()
+            && self.category_dialog.is_none()
+            && self.torrent_edit.is_none()
+    }
+
     fn close_detail(&mut self, cx: &mut Context<Self>) {
         if self.detail_open {
             self.detail_open = false;
@@ -731,8 +738,9 @@ impl MainScreen {
         screen.on_poll_health(health, cx);
     }
 
-    /// Start the poll once a bridge is installed. Idempotent.
-    fn ensure_polling(&mut self, cx: &mut Context<Self>) {
+    /// Start the poll once a bridge is installed. Idempotent. The shell calls it on
+    /// sign-in, so the status bar is live even when the app opens on Settings or RSS.
+    pub(crate) fn ensure_polling(&mut self, cx: &mut Context<Self>) {
         if self._poller.is_none() && cx.has_global::<Bridge>() {
             self._poller = Some(Bridge::poll_snapshot(
                 cx,
@@ -1332,10 +1340,9 @@ impl MainScreen {
                 .width(self.column_width(id, width))
                 .align(align)
                 .sortable(true)
+                .fill(id == "name")
         });
-        let visible = self.visible_rows();
-        let is_empty = visible.is_empty();
-        let rows = visible.into_iter().map(|torrent| {
+        let rows = self.visible_rows().into_iter().map(|torrent| {
             let fraction = done_fraction(torrent) as f32;
             let progress = progress_text(torrent);
             let progress_label = progress.clone();
@@ -1364,6 +1371,8 @@ impl MainScreen {
         let resize_me = me.clone();
         let mut table = DataTable::new()
             .id("torrent-table")
+            .fill_height(true)
+            .empty_message(NO_TORRENTS)
             .columns(columns)
             .rows(rows)
             .on_row_select(move |id: SharedString, _, app| {
@@ -1388,11 +1397,6 @@ impl MainScreen {
                 let column = column.to_string();
                 sort_me.update(app, |screen, cx| screen.sort_by(&column, direction, cx));
             });
-        // `empty_message` switches the table to its empty state outright, so it is only
-        // set when there really are no rows.
-        if is_empty {
-            table = table.empty_message(NO_TORRENTS);
-        }
         if let Some((column, direction)) = &self.sort {
             table = table.sort(column.clone(), *direction);
         }
@@ -1734,6 +1738,13 @@ impl Render for MainScreen {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
                 if !screen.delete_prompt {
+                    // Escape closes the detail pane from anywhere on the screen (the
+                    // pane's own tabs included), unless something above it owns Escape.
+                    if event.keystroke.key == "escape" && screen.escape_closes_detail() {
+                        screen.close_detail(cx);
+                        window.focus(&screen.focus, cx);
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 match event.keystroke.key.as_str() {
@@ -2176,8 +2187,26 @@ fn speed_text(torrent: &Torrent) -> String {
     format::speed(&speed)
 }
 
+/// The State badge's Title-cased label: `Seeding` for a finished live torrent,
+/// `Downloading` for an unfinished one, `Paused`, `Error`. Missing files and the
+/// initial check keep their specific labels (`Files missing`, `Checking 40%`,
+/// `Queued for check`).
 fn state_of(torrent: &Torrent) -> String {
-    format::row_state_label(torrent.stats.as_ref())
+    let stats = torrent.stats.as_ref();
+    let initializing = stats.and_then(|stats| stats.state) == Some(TorrentState::Initializing);
+    if initializing || format::is_missing_files(stats) {
+        return format::row_state_label(stats);
+    }
+    match state_tone(torrent) {
+        StateTone::Done => "Seeding".to_owned(),
+        StateTone::Active => "Downloading".to_owned(),
+        StateTone::Paused => "Paused".to_owned(),
+        StateTone::Error => "Error".to_owned(),
+        StateTone::Neutral => match stats.and_then(|stats| stats.state) {
+            Some(TorrentState::Other) => "Other".to_owned(),
+            _ => "—".to_owned(),
+        },
+    }
 }
 
 /// Seconds left at the current download speed, or `None` when nothing is moving.
@@ -2784,6 +2813,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn escape_closes_detail_with_focus_outside_the_table(cx: &mut TestAppContext) {
+        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        screen.update(vcx, |screen, cx| {
+            screen.selected = Some("3".to_owned());
+            screen.open_detail(cx);
+        });
+        // Focus the screen root, as a click in the detail pane's tabs leaves it:
+        // the table area's own key handler never sees this Escape.
+        vcx.update(|window, cx| {
+            let focus = screen.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        vcx.run_until_parked();
+        screen.read_with(vcx, |s, _| assert!(s.detail_open));
+        vcx.simulate_keystrokes("escape");
+        screen.read_with(vcx, |s, _| {
+            assert!(!s.detail_open, "Escape must close the pane")
+        });
+    }
+
+    #[gpui::test]
+    fn escape_leaves_detail_open_while_a_dialog_owns_it(cx: &mut TestAppContext) {
+        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        screen.update(vcx, |screen, cx| {
+            screen.selected = Some("3".to_owned());
+            screen.open_detail(cx);
+        });
+        vcx.simulate_keystrokes("ctrl-o");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("escape");
+        screen.read_with(vcx, |s, _| {
+            assert!(s.add.is_none(), "Escape closes the dialog first");
+            assert!(s.detail_open, "and leaves the detail pane open");
+        });
+    }
+
+    #[gpui::test]
     fn ctrl_o_opens_the_add_dialog(cx: &mut TestAppContext) {
         let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
         screen.read_with(vcx, |s, _| assert!(s.add.is_none()));
@@ -2942,6 +3008,19 @@ mod tests {
         torrent.id = Some(id);
         torrent.stats.as_mut().unwrap().state = Some(state);
         torrent
+    }
+
+    #[test]
+    fn state_badge_labels_are_title_cased() {
+        let mut seeding = with_state(1, TorrentState::Live);
+        seeding.stats.as_mut().unwrap().finished = true;
+        assert_eq!(state_of(&seeding), "Seeding");
+        assert_eq!(state_of(&with_state(2, TorrentState::Live)), "Downloading");
+        assert_eq!(state_of(&with_state(3, TorrentState::Paused)), "Paused");
+        assert_eq!(state_of(&with_state(4, TorrentState::Error)), "Error");
+        assert_eq!(state_of(&row("none", 1)), "—");
+        let checking = state_of(&with_state(5, TorrentState::Initializing));
+        assert!(checking.starts_with(char::is_uppercase), "{checking}");
     }
 
     #[test]

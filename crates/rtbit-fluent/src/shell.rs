@@ -9,7 +9,7 @@ use rtbit_ui_core::{Connection, Screen, Snapshot, StatusFilter};
 
 use fluent_core::ThemeProvider as _;
 use fluent_layout::{MessageBar, MessageIntent, Toast, ToastStack};
-use fluent_primitives::{Button, ButtonAppearance, Label, LabelSize};
+use fluent_primitives::{Button, ButtonAppearance, Divider, Label, LabelSize};
 
 use crate::app_settings::SettingsStore;
 use crate::daemon::DaemonNotice;
@@ -19,7 +19,7 @@ use crate::screens::connect::{ConnectEvent, ConnectScreen};
 use crate::screens::main_screen::MainEvent;
 use crate::screens::rss::RssScreen;
 use crate::screens::settings::{SettingsEvent, SettingsScreen};
-use crate::widgets::sidebar::{SIDEBAR_WIDTH, SideItem, muted, section_caption};
+use crate::widgets::sidebar::{SIDEBAR_WIDTH, SideItem, muted};
 use crate::widgets::status_bar::StatusBar;
 use crate::window_state::WindowState;
 
@@ -497,6 +497,9 @@ impl Shell {
                 let screen = self.restore_screen.take().unwrap_or(Screen::Main);
                 self.show(screen, cx);
                 self.set_connection(Connection::Connected, cx);
+                // The main screen's render also starts it, but it is not rendered when the
+                // app restores straight onto Settings or RSS.
+                self.main.update(cx, |main, cx| main.ensure_polling(cx));
                 self.status.update(cx, |bar, cx| bar.load_settings(cx));
             }
             ConnectEvent::SetupRequired => {
@@ -669,8 +672,7 @@ impl Shell {
             let main = self.main.clone();
             let sections = main.read(cx).sidebar_sections(&main, cx);
             list = list
-                .child(div().h(px(8.0)))
-                .child(section_caption("Filters", &colors))
+                .child(div().px_2().my_2().child(Divider::horizontal()))
                 .children(sections);
         }
         div()
@@ -851,7 +853,7 @@ mod tests {
         drive(cx, |cx| connect.read_with(cx, |s, _| !s.is_pending()));
     }
 
-    /// Sign in, then start the main screen's poll (render does this in the app).
+    /// Sign in; the shell starts the main screen's poll on sign-in.
     fn signed_in(
         cx: &mut TestAppContext,
         runtime: &tokio::runtime::Runtime,
@@ -859,8 +861,6 @@ mod tests {
         let server = daemon(runtime, 200);
         let (shell, status) = shell(cx);
         sign_in(&shell, cx, &server.uri(), "secret");
-        let main = shell.read_with(cx, |s, _| s.main.clone());
-        main.update(cx, |main, cx| main.start_polling_for_test(cx));
         (shell, status, server)
     }
 
@@ -1111,6 +1111,22 @@ mod tests {
         assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Settings);
         shell.update(cx, |s, cx| s.select_screen("torrents", cx));
         assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Main);
+    }
+
+    #[gpui::test]
+    fn sign_in_restored_to_settings_still_polls_for_the_status_bar(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = daemon(&runtime, 200);
+        let (shell, _status) = shell(cx);
+        shell.update(cx, |s, _| s.remember_screen(None, Some(Screen::Settings)));
+        sign_in(&shell, cx, &server.uri(), "secret");
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Settings);
+        let main = shell.read_with(cx, |s, _| s.main.clone());
+        assert!(
+            main.read_with(cx, |m, _| m._poller.is_some()),
+            "the poll must run without the main screen ever rendering"
+        );
     }
 
     fn local_shell(
