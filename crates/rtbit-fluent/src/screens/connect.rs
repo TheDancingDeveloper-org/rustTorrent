@@ -14,11 +14,12 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use fluent_core::ThemeProvider as _;
 use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{Button, ButtonAppearance, Label, TextInput};
 use gpui::{
     AsyncApp, ClickEvent, Context, Entity, EventEmitter, IntoElement, Render, WeakEntity, Window,
-    div, prelude::*, px,
+    div, prelude::*,
 };
 use rtbit_client::Error;
 #[cfg(test)]
@@ -27,6 +28,7 @@ use rtbit_ui_core::{OsKeychain, TokenStore, map_error};
 
 use crate::bridge::Bridge;
 use crate::daemon::{AdminPassword, IdentityCheck};
+use crate::widgets::sidebar::heading;
 
 /// Address the client starts with.
 pub const DEFAULT_URL: &str = "http://127.0.0.1:3030";
@@ -652,7 +654,9 @@ fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
 
 impl Render for ConnectScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut form = div().flex().flex_col().gap_3().w(px(360.0));
+        let colors = cx.theme().colors.clone();
+        // The shell's card sets the width; the form fills it.
+        let mut form = div().flex().flex_col().gap_3().w_full();
         match self.mode {
             Mode::Connect => {
                 let submit = cx.listener(|this, _: &ClickEvent, _window, cx| this.submit(cx));
@@ -662,7 +666,11 @@ impl Render for ConnectScreen {
                     "Sign in"
                 };
                 form = form
-                    .child(Label::new("Connect to a daemon"))
+                    .child(heading(
+                        "Sign in",
+                        Some("Connect to a rustTorrent daemon."),
+                        &colors,
+                    ))
                     .child(field("Daemon URL", self.url.clone()))
                     .child(field("Username", self.username.clone()))
                     .child(field("Password", self.password.clone()));
@@ -671,11 +679,13 @@ impl Render for ConnectScreen {
                         form.child(MessageBar::new(message.clone()).intent(MessageIntent::Error));
                 }
                 form.child(
-                    Button::new("connect-submit")
-                        .label(label)
-                        .appearance(ButtonAppearance::Accent)
-                        .disabled(self.pending)
-                        .on_click(submit),
+                    div().flex().flex_row().justify_end().pt_1().child(
+                        Button::new("connect-submit")
+                            .label(label)
+                            .appearance(ButtonAppearance::Accent)
+                            .disabled(self.pending)
+                            .on_click(submit),
+                    ),
                 )
             }
             Mode::Setup => {
@@ -688,8 +698,11 @@ impl Render for ConnectScreen {
                     "Create account"
                 };
                 form = form
-                    .child(Label::new("First-run setup"))
-                    .child(Label::new("The setup token is printed in the rtbit log."))
+                    .child(heading(
+                        "First-run setup",
+                        Some("The setup token is printed in the rtbit log."),
+                        &colors,
+                    ))
                     .child(field("Daemon URL", self.url.clone()))
                     .child(field("Setup token", self.setup_token.clone()))
                     .child(field("Username", self.username.clone()))
@@ -700,18 +713,27 @@ impl Render for ConnectScreen {
                         form.child(MessageBar::new(message.clone()).intent(MessageIntent::Error));
                 }
                 form.child(
-                    Button::new("setup-submit")
-                        .label(label)
-                        .appearance(ButtonAppearance::Accent)
-                        .disabled(self.pending)
-                        .on_click(submit),
-                )
-                .child(
-                    Button::new("setup-back")
-                        .label("Back")
-                        .appearance(ButtonAppearance::Hyperlink)
-                        .disabled(self.pending)
-                        .on_click(back),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            Button::new("setup-back")
+                                .label("Back")
+                                .appearance(ButtonAppearance::Hyperlink)
+                                .disabled(self.pending)
+                                .on_click(back),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("setup-submit")
+                                .label(label)
+                                .appearance(ButtonAppearance::Accent)
+                                .disabled(self.pending)
+                                .on_click(submit),
+                        ),
                 )
             }
         }

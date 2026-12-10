@@ -1,12 +1,13 @@
 //! Small text dialogs for changing one torrent's location or display name.
 
-use fluent_core::ThemeProvider as _;
 use fluent_layout::{MessageBar, MessageIntent};
-use fluent_primitives::{Button, ButtonAppearance, Label, TextInput};
+use fluent_primitives::{Button, ButtonAppearance, TextInput};
 use gpui::{
     AsyncApp, Context, Entity, EventEmitter, Focusable as _, IntoElement, KeyDownEvent,
-    PathPromptOptions, Render, Task, WeakEntity, Window, div, prelude::*, px,
+    PathPromptOptions, Render, Task, WeakEntity, Window, div, prelude::*,
 };
+
+use crate::widgets::modal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TorrentEditKind {
@@ -116,33 +117,28 @@ impl Render for TorrentEditDialog {
         let cancel = cx.entity();
         let submit = cx.entity();
         let pick = cx.entity();
-        let mut card = div()
-            .w(px(480.0))
-            .p_4()
-            .gap_3()
+        let mut input_row = div()
             .flex()
-            .flex_col()
-            .rounded(px(6.0))
-            .bg(cx.theme().colors.surface)
-            .child(Label::new(title))
-            .child(self.input.clone());
+            .flex_row()
+            .gap_2()
+            .items_center()
+            .child(div().flex_1().min_w_0().child(self.input.clone()));
         if self.kind == TorrentEditKind::Location {
-            card = card.child(
+            input_row = input_row.child(
                 Button::new("choose-location")
                     .label("Choose folder…")
+                    .icon("icons/folder.svg")
                     .on_click(move |_, _, app| {
                         pick.update(app, |dialog, cx| dialog.pick_directory(cx))
                     }),
             );
         }
+        let mut card = modal::card(title, None, 520.0, cx).child(input_row);
         if let Some(error) = &self.error {
             card = card.child(MessageBar::new(error.clone()).intent(MessageIntent::Error));
         }
         card = card.child(
-            div()
-                .flex()
-                .gap_2()
-                .justify_end()
+            modal::actions()
                 .child(Button::new("torrent-edit-cancel").label("Cancel").on_click(
                     move |_, _, app| {
                         cancel.update(app, |_, cx| cx.emit(TorrentEditDialogEvent::Cancel));
@@ -157,16 +153,8 @@ impl Render for TorrentEditDialog {
                         }),
                 ),
         );
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .bg(gpui::black().opacity(0.4))
+        let keys = div()
+            .id("torrent-edit-dialog")
             .capture_key_down(cx.listener(|dialog, event: &KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => {
@@ -179,7 +167,7 @@ impl Render for TorrentEditDialog {
                     }
                     _ => {}
                 }
-            }))
-            .child(card)
+            }));
+        modal::overlay(keys, card, window)
     }
 }
