@@ -1161,9 +1161,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut worker = worker(home.path());
         worker.config.unhealthy_limit = 2;
-        let gone = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = gone.local_addr().unwrap();
-        drop(gone);
+        worker.config.health_interval = Duration::from_millis(10);
+        // Nothing can listen on port 0, so a connection to it fails at once on every run
+        // (no bind-and-drop port another test could take).
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
         let ours = super::DaemonState {
             pid: std::process::id(),
             http_addr: addr,
