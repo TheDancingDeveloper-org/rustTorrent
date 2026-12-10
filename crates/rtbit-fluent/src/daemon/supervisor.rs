@@ -137,7 +137,8 @@ enum Identity {
     /// Positively not the daemon the supervisor runs: no instance id, a dead pid, another
     /// executable, or another id (or none) on the address.
     NotOurs,
-    /// `/healthz` could not be asked (a timeout under load, a refused connection). No password
+    /// `/healthz` could not be asked (a timeout under load, a refused connection, a connection
+    /// closed without a reply or before a complete HTTP head). No password
     /// goes out, but the run is left to the health poll's `unhealthy_limit`.
     Unknown,
 }
@@ -1163,7 +1164,8 @@ mod tests {
         worker.config.unhealthy_limit = 2;
         worker.config.health_interval = Duration::from_millis(10);
         // Nothing can listen on port 0, so a connection to it fails at once on every run
-        // (no bind-and-drop port another test could take).
+        // (refused on Linux, WSAEADDRNOTAVAIL on Windows; no bind-and-drop port another test
+        // could take).
         let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
         let ours = super::DaemonState {
             pid: std::process::id(),
@@ -1211,6 +1213,40 @@ mod tests {
         assert!(!worker.shared.check_identity(&format!("http://{addr}")));
         assert!(worker.shared.lock().live.is_none());
         assert!(worker.shared.lock().identity_failed);
+    }
+
+    /// WI-5457 review blocker: a reply that ends before a complete HTTP head (a clean close
+    /// with zero bytes, as our own rtbit gives while it shuts down, or a head cut short) is a
+    /// failed probe, not a mismatch: no password, and the run is left to the health poll.
+    #[test]
+    fn a_healthz_reply_cut_short_fails_closed_without_ending_the_run() {
+        for reply in [&b""[..], &b"HTTP/1.1 200 OK\r\nX-Rtbit-Inst"[..]] {
+            let home = tempfile::tempdir().unwrap();
+            let worker = worker(home.path());
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf);
+                    let _ = stream.write_all(reply);
+                }
+            });
+            let ours = super::DaemonState {
+                pid: std::process::id(),
+                http_addr: addr,
+                version: "0.2.0".into(),
+                started_at: "x".into(),
+                instance_id: ID.into(),
+            };
+            worker
+                .shared
+                .set_running(&super::Live::Attached(ours.clone()));
+            assert!(!worker.shared.check_identity(&format!("http://{addr}")));
+            assert_eq!(worker.shared.lock().live.as_ref(), Some(&ours), "{reply:?}");
+            assert!(!worker.shared.lock().identity_failed, "{reply:?}");
+        }
     }
 
     #[test]
