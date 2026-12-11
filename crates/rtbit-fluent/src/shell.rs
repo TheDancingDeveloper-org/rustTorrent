@@ -652,7 +652,9 @@ impl Shell {
                 .dismiss_label("Close")
                 .show(ModalSize::Fit, cx);
             }
-            Command::Exit => cx.quit(),
+            // The same path as the tray's Quit: stop the managed engine, then exit. Deferred
+            // because quit reads this shell, which is being updated now.
+            Command::Exit => App::defer(cx, crate::lifecycle::quit),
         }
         cx.notify();
     }

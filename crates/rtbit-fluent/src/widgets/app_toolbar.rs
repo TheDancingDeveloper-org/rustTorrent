@@ -91,7 +91,6 @@ impl Command {
             Self::Delete => Some("Delete"),
             Self::SelectAll => Some("Ctrl+A"),
             Self::Refresh => Some("F5"),
-            Self::Exit => Some("Alt+F4"),
             _ => None,
         }
     }
@@ -281,6 +280,11 @@ mod tests {
                 assert!(!filter_visible(ctx));
             }
         }
+    }
+
+    #[test]
+    fn exit_shows_no_shortcut_because_alt_f4_only_closes_the_window() {
+        assert_eq!(Command::Exit.shortcut(), None);
     }
 
     #[test]
