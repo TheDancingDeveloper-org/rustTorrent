@@ -681,8 +681,8 @@ impl Shell {
         let items = app_toolbar::TOOLBAR.iter().map(|slot| match *slot {
             Slot::Separator => ToolbarItem::separator(),
             Slot::Command(command) => ToolbarItem::action_with_icon(
-                format!("toolbar-{}", command.label().to_lowercase()),
-                command.label(),
+                format!("toolbar-{}", command.toolbar_label().to_lowercase()),
+                command.toolbar_label(),
                 command.icon().unwrap_or_default(),
                 run_on(&weak, command),
             )
