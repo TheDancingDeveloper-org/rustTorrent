@@ -1,5 +1,6 @@
 //! Torrent table preferences kept in a small local JSON file: the sort column
-//! and direction, and any column widths that differ from the defaults.
+//! and direction, any column widths that differ from the defaults, and which
+//! optional columns the user has shown or hidden.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,9 @@ pub struct TablePrefs {
     /// Sort column id and whether the order is ascending.
     pub sort: Option<(String, bool)>,
     pub widths: BTreeMap<String, f32>,
+    /// Column visibility the user chose, by column id. A column missing here
+    /// keeps its default, so files written before this field still load.
+    pub columns: BTreeMap<String, bool>,
     pub status: Option<String>,
     pub category: Option<String>,
     pub tag: Option<String>,
@@ -61,7 +65,7 @@ impl TablePrefs {
             .sort
             .as_ref()
             .map(|(column, ascending)| json!({ "column": column, "ascending": ascending }));
-        json!({ "sort": sort, "widths": self.widths, "status": self.status,
+        json!({ "sort": sort, "widths": self.widths, "columns": self.columns, "status": self.status,
             "category": self.category, "tag": self.tag, "tracker": self.tracker })
     }
 
@@ -84,10 +88,20 @@ impl TablePrefs {
                     .collect()
             })
             .unwrap_or_default();
+        let columns = value
+            .get("columns")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(id, shown)| Some((id.clone(), shown.as_bool()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let string = |key| value.get(key).and_then(Value::as_str).map(str::to_owned);
         Self {
             sort,
             widths,
+            columns,
             status: string("status"),
             category: string("category"),
             tag: string("tag"),
@@ -113,6 +127,8 @@ mod tests {
             ..Default::default()
         };
         prefs.widths.insert("name".to_owned(), 411.5);
+        prefs.columns.insert("seeds".to_owned(), true);
+        prefs.columns.insert("ratio".to_owned(), false);
         prefs.save(&path).unwrap();
         assert_eq!(TablePrefs::load(&path), prefs);
         let _ = std::fs::remove_dir_all(dir);
@@ -135,5 +151,23 @@ mod tests {
         let prefs = TablePrefs::from_json(&value);
         assert_eq!(prefs.widths.len(), 1);
         assert_eq!(prefs.widths["size"], 120.0);
+    }
+
+    #[test]
+    fn files_without_columns_load_with_default_visibility() {
+        let value = json!({ "sort": { "column": "size", "ascending": true },
+            "widths": { "name": 300 } });
+        let prefs = TablePrefs::from_json(&value);
+        assert!(prefs.columns.is_empty());
+        assert_eq!(prefs.sort, Some(("size".to_owned(), true)));
+    }
+
+    #[test]
+    fn non_boolean_column_entries_are_dropped() {
+        let value = json!({ "columns": { "seeds": true, "peers": "yes", "ratio": false } });
+        let prefs = TablePrefs::from_json(&value);
+        assert_eq!(prefs.columns.len(), 2);
+        assert!(prefs.columns["seeds"]);
+        assert!(!prefs.columns["ratio"]);
     }
 }

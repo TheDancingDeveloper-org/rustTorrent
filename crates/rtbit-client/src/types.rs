@@ -250,6 +250,9 @@ pub struct Torrent {
     pub trackers: Option<Vec<String>>,
     #[serde(default)]
     pub stats: Option<TorrentStats>,
+    /// Unix seconds when the torrent was added.
+    #[serde(default)]
+    pub added_on: Option<u64>,
     /// Present on `GET /torrents/{id}`. Absent on the list.
     #[serde(default)]
     pub files: Option<Vec<TorrentFile>>,
