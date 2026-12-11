@@ -140,6 +140,7 @@ mod tests {
             tags: None,
             trackers: Some(vec!["http://tracker.example:80/announce".into()]),
             files: None,
+            added_on: None,
             stats: state.map(|state| TorrentStats {
                 state: Some(state),
                 ..TorrentStats::default()

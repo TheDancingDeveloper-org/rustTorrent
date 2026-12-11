@@ -20,7 +20,7 @@ use fluent_layout::{
     DataSortDirection, DataTable, MessageBar, MessageIntent, ModalStack, Toast, ToastHost,
     ToastStack,
 };
-use fluent_primitives::{Label, LabelSize, ProgressBar, TextInput};
+use fluent_primitives::{Icon, IconSize, Label, LabelSize, ProgressBar, TextInput};
 use gpui::{
     AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
     IntoElement, KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
@@ -1381,42 +1381,101 @@ impl MainScreen {
         rows
     }
 
+    /// Whether column `id` is shown: the user's choice, else the default.
+    pub(crate) fn column_visible(&self, id: &str) -> bool {
+        COLUMNS
+            .iter()
+            .find(|spec| spec.id == id)
+            .is_some_and(|spec| {
+                !spec.optional
+                    || self
+                        .prefs
+                        .columns
+                        .get(id)
+                        .copied()
+                        .unwrap_or(spec.default_visible)
+            })
+    }
+
+    /// The columns the table shows, in display order.
+    fn visible_columns(&self) -> Vec<&'static ColumnSpec> {
+        COLUMNS
+            .iter()
+            .filter(|spec| self.column_visible(spec.id))
+            .collect()
+    }
+
+    /// Show or hide an optional column and persist the choice.
+    pub(crate) fn set_column_visible(&mut self, id: &str, visible: bool, cx: &mut Context<Self>) {
+        let Some(spec) = COLUMNS.iter().find(|spec| spec.id == id) else {
+            return;
+        };
+        if !spec.optional {
+            return;
+        }
+        if visible == spec.default_visible {
+            self.prefs.columns.remove(id);
+        } else {
+            self.prefs.columns.insert(id.to_owned(), visible);
+        }
+        self.save_prefs();
+        cx.notify();
+    }
+
+    /// Right click on the header: a checklist of the optional columns.
+    fn open_column_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.add.is_some() {
+            return;
+        }
+        let screen = cx.entity();
+        let mut menu = ContextMenu::build(position);
+        for spec in COLUMNS.iter().filter(|spec| spec.optional) {
+            let screen = screen.clone();
+            let shown = self.column_visible(spec.id);
+            let id = spec.id;
+            menu = menu.item(ContextMenuItem::checkbox(
+                spec.title,
+                shown,
+                move |_, _, _, app| {
+                    screen.update(app, |screen, cx| {
+                        screen.set_column_visible(id, !shown, cx);
+                        screen.menu = None;
+                    });
+                },
+            ));
+        }
+        let reset = screen.clone();
+        menu = menu.separator().item(ContextMenuItem::action(
+            "Reset columns",
+            move |_, _, app| {
+                reset.update(app, |screen, cx| {
+                    screen.prefs.columns.clear();
+                    screen.save_prefs();
+                    screen.menu = None;
+                    cx.notify();
+                });
+            },
+        ));
+        self.menu = Some(cx.new(|_| menu));
+        cx.notify();
+    }
+
     fn table(&self, me: &Entity<Self>) -> DataTable {
-        let columns = [
-            ("name", "Name", 340.0, DataCellAlign::Start),
-            ("size", "Size", 90.0, DataCellAlign::End),
-            ("progress", "Progress", 150.0, DataCellAlign::Start),
-            ("speed", "Down", 100.0, DataCellAlign::End),
-            ("upload", "Up", 100.0, DataCellAlign::End),
-            ("eta", "ETA", 80.0, DataCellAlign::End),
-            ("state", "State", 120.0, DataCellAlign::Start),
-        ]
-        .map(|(id, title, width, align)| {
-            DataColumn::new(id, title)
-                .width(self.column_width(id, width))
-                .align(align)
+        let specs = self.visible_columns();
+        let columns = specs.iter().map(|spec| {
+            DataColumn::new(spec.id, spec.title)
+                .width(self.column_width(spec.id, spec.width))
+                .align(spec.align)
                 .sortable(true)
-                .fill(id == "name")
+                .fill(spec.id == "name")
         });
         let rows = self.visible_rows().into_iter().map(|torrent| {
-            let fraction = done_fraction(torrent) as f32;
-            let progress = progress_text(torrent);
-            let progress_label = progress.clone();
-            let tone = state_tone(torrent);
-            let state = state_of(torrent);
-            let state_label = state.clone();
             DataRow::new(
                 row_id(torrent),
-                [
-                    DataCell::new(torrent_name(torrent)),
-                    DataCell::new(size_text(torrent)).align(DataCellAlign::End),
-                    DataCell::new(progress)
-                        .element(move |_, cx| progress_cell(fraction, &progress_label, tone, cx)),
-                    DataCell::new(speed_text(torrent)).align(DataCellAlign::End),
-                    DataCell::new(upload_text(torrent)).align(DataCellAlign::End),
-                    DataCell::new(eta_text(torrent)).align(DataCellAlign::End),
-                    DataCell::new(state).element(move |_, cx| state_badge(&state_label, tone, cx)),
-                ],
+                specs
+                    .iter()
+                    .map(|spec| cell(spec, torrent))
+                    .collect::<Vec<_>>(),
             )
         });
 
@@ -1425,10 +1484,13 @@ impl MainScreen {
         let sort_me = me.clone();
         let menu_me = me.clone();
         let resize_me = me.clone();
+        let header_me = me.clone();
         let mut table = DataTable::new()
             .id("torrent-table")
             .borderless(true)
             .fill_height(true)
+            .compact(true)
+            .striped(true)
             .empty_message(NO_TORRENTS)
             .columns(columns)
             .rows(rows)
@@ -1453,12 +1515,18 @@ impl MainScreen {
             .on_sort(move |column: SharedString, direction, _, _, app| {
                 let column = column.to_string();
                 sort_me.update(app, |screen, cx| screen.sort_by(&column, direction, cx));
+            })
+            .on_header_context_menu(move |position, _, app| {
+                header_me.update(app, |screen, cx| screen.open_column_menu(position, cx));
             });
         if let Some((column, direction)) = &self.sort {
             table = table.sort(column.clone(), *direction);
         }
         if let Some(selected) = &self.selected {
             table = table.selected(selected.clone());
+        }
+        if !self.marked.is_empty() {
+            table = table.selected_ids(self.marked.iter().cloned());
         }
         table
     }
@@ -1744,7 +1812,7 @@ impl Render for MainScreen {
         let components = &cx.theme().components;
         let (header_height, row_height) = (
             px(components.content_tab_strip_height),
-            px(components.list_item_height),
+            px(COMPACT_ROW_HEIGHT),
         );
         let geometry = self.table_geometry.clone();
 
@@ -1921,11 +1989,12 @@ struct TableGeometry {
 }
 
 impl TableGeometry {
-    /// One pixel each for the table border, the header rule and every row rule.
+    /// One pixel each for the header rule and every row rule. The table is
+    /// borderless, so there is no outer border above the header.
     const RULE: Pixels = px(1.0);
 
     fn first_row_top(&self) -> Pixels {
-        self.bounds.origin.y + Self::RULE + self.header_height + Self::RULE
+        self.bounds.origin.y + self.header_height + Self::RULE
     }
 
     fn row_stride(&self) -> Pixels {
@@ -2227,6 +2296,208 @@ fn eta_text(torrent: &Torrent) -> String {
     }
 }
 
+/// Row height of the compact table (`DataTable::compact`).
+const COMPACT_ROW_HEIGHT: f32 = 26.0;
+
+/// One torrent-table column: its id (also the sort and prefs key), header,
+/// default width and alignment, and whether the user may hide it.
+#[derive(Debug)]
+pub(crate) struct ColumnSpec {
+    pub id: &'static str,
+    pub title: &'static str,
+    width: f32,
+    align: DataCellAlign,
+    /// Listed in the header menu; required columns are always shown.
+    pub optional: bool,
+    /// Shown until the user hides it.
+    pub default_visible: bool,
+}
+
+const fn column(
+    id: &'static str,
+    title: &'static str,
+    width: f32,
+    align: DataCellAlign,
+    optional: bool,
+    default_visible: bool,
+) -> ColumnSpec {
+    ColumnSpec {
+        id,
+        title,
+        width,
+        align,
+        optional,
+        default_visible,
+    }
+}
+
+/// Every column in display order. The default set fits a 1280px window.
+pub(crate) const COLUMNS: &[ColumnSpec] = &[
+    column("name", "Name", 320.0, DataCellAlign::Start, false, true),
+    column("size", "Size", 84.0, DataCellAlign::End, false, true),
+    column(
+        "progress",
+        "Progress",
+        140.0,
+        DataCellAlign::Start,
+        false,
+        true,
+    ),
+    column("speed", "Down", 92.0, DataCellAlign::End, false, true),
+    column("upload", "Up", 92.0, DataCellAlign::End, false, true),
+    column("eta", "ETA", 76.0, DataCellAlign::End, false, true),
+    column("ratio", "Ratio", 64.0, DataCellAlign::End, true, true),
+    column("seeds", "Seeds", 64.0, DataCellAlign::End, true, false),
+    column("peers", "Peers", 64.0, DataCellAlign::End, true, false),
+    column("state", "State", 120.0, DataCellAlign::Start, false, true),
+    column(
+        "category",
+        "Category",
+        110.0,
+        DataCellAlign::Start,
+        true,
+        false,
+    ),
+    column(
+        "added_on",
+        "Added On",
+        130.0,
+        DataCellAlign::End,
+        true,
+        false,
+    ),
+];
+
+/// The cell for column `spec` on `torrent`.
+fn cell(spec: &ColumnSpec, torrent: &Torrent) -> DataCell {
+    let tone = state_tone(torrent);
+    match spec.id {
+        "name" => {
+            let name = torrent_name(torrent);
+            let label = name.clone();
+            let glyph = status_glyph(torrent);
+            DataCell::new(name).element(move |_, cx| name_cell(glyph, &label, tone, cx))
+        }
+        "progress" => {
+            let fraction = done_fraction(torrent) as f32;
+            let progress = progress_text(torrent);
+            let label = progress.clone();
+            DataCell::new(progress).element(move |_, cx| progress_cell(fraction, &label, tone, cx))
+        }
+        "state" => {
+            let state = state_of(torrent);
+            let label = state.clone();
+            DataCell::new(state).element(move |_, cx| state_badge(&label, tone, cx))
+        }
+        id => DataCell::new(plain_text(id, torrent)).align(spec.align),
+    }
+}
+
+/// Display text for the columns drawn as plain text.
+fn plain_text(column: &str, torrent: &Torrent) -> String {
+    match column {
+        "size" => size_text(torrent),
+        "speed" => speed_text(torrent),
+        "upload" => upload_text(torrent),
+        "eta" => eta_text(torrent),
+        "ratio" => ratio(torrent).map_or_else(|| "—".to_owned(), |r| format!("{r:.2}")),
+        "seeds" => seeds(torrent).map_or_else(|| "—".to_owned(), |n| n.to_string()),
+        "peers" => peers(torrent).map_or_else(|| "—".to_owned(), |n| n.to_string()),
+        "category" => torrent.category.clone().unwrap_or_default(),
+        "added_on" => torrent
+            .added_on
+            .map_or_else(|| "—".to_owned(), added_on_text),
+        _ => String::new(),
+    }
+}
+
+/// Uploaded over downloaded bytes, or `None` before anything has arrived.
+fn ratio(torrent: &Torrent) -> Option<f64> {
+    let stats = torrent.stats.as_ref()?;
+    (stats.progress_bytes > 0).then(|| stats.uploaded_bytes as f64 / stats.progress_bytes as f64)
+}
+
+fn live_snapshot(torrent: &Torrent) -> Option<&rtbit_client::LiveSnapshot> {
+    torrent.stats.as_ref()?.live.as_ref()?.snapshot.as_ref()
+}
+
+fn seeds(torrent: &Torrent) -> Option<u32> {
+    live_snapshot(torrent).map(|snap| snap.connected_seeders)
+}
+
+fn peers(torrent: &Torrent) -> Option<u32> {
+    live_snapshot(torrent).map(|snap| snap.connected_leechers)
+}
+
+/// `YYYY-MM-DD HH:MM` (UTC) for a Unix timestamp.
+fn added_on_text(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60
+    )
+}
+
+/// Leading status icon for a row, one per state the State column names.
+fn status_glyph(torrent: &Torrent) -> &'static str {
+    let stats = torrent.stats.as_ref();
+    if format::is_missing_files(stats) {
+        return "icons/warning.svg";
+    }
+    if stats.and_then(|stats| stats.state) == Some(TorrentState::Initializing) {
+        return "icons/arrow_sync.svg";
+    }
+    match state_tone(torrent) {
+        StateTone::Active => "icons/download.svg",
+        StateTone::Done => "icons/upload.svg",
+        StateTone::Paused => "icons/pause.svg",
+        StateTone::Error => "icons/error_circle.svg",
+        StateTone::Neutral => "icons/info.svg",
+    }
+}
+
+/// Name column: the status icon, tinted by state, then the name.
+fn name_cell(glyph: &'static str, name: &str, tone: StateTone, cx: &mut App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let tint = match tone {
+        StateTone::Active => colors.status_info,
+        StateTone::Done => colors.status_success,
+        StateTone::Paused => colors.status_warning,
+        StateTone::Error => colors.status_error,
+        StateTone::Neutral => muted(colors),
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .w_full()
+        .min_w_0()
+        .child(Icon::new(glyph).size(IconSize::Sm).color(tint))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(name.to_owned()),
+        )
+        .into_any_element()
+}
+
 /// Ordering for one sortable column. Unknown columns keep daemon order.
 fn column_order(column: &str, a: &Torrent, b: &Torrent) -> Ordering {
     match column {
@@ -2239,6 +2510,18 @@ fn column_order(column: &str, a: &Torrent, b: &Torrent) -> Ordering {
             .unwrap_or(f64::INFINITY)
             .total_cmp(&eta_seconds(b).unwrap_or(f64::INFINITY)),
         "state" => state_of(a).cmp(&state_of(b)),
+        "ratio" => ratio(a)
+            .unwrap_or(-1.0)
+            .total_cmp(&ratio(b).unwrap_or(-1.0)),
+        "seeds" => seeds(a).cmp(&seeds(b)),
+        "peers" => peers(a).cmp(&peers(b)),
+        "category" => a
+            .category
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .cmp(&b.category.as_deref().unwrap_or("").to_lowercase()),
+        "added_on" => a.added_on.cmp(&b.added_on),
         _ => Ordering::Equal,
     }
 }
@@ -2327,11 +2610,124 @@ mod tests {
             tags: None,
             trackers: None,
             files: None,
+            added_on: None,
             stats: Some(rtbit_client::TorrentStats {
                 total_bytes,
                 ..Default::default()
             }),
         }
+    }
+
+    #[test]
+    fn default_columns_fit_and_optional_ones_are_listed() {
+        let optional: Vec<_> = COLUMNS
+            .iter()
+            .filter(|spec| spec.optional)
+            .map(|spec| spec.id)
+            .collect();
+        assert_eq!(
+            optional,
+            ["ratio", "seeds", "peers", "category", "added_on"]
+        );
+        let width: f32 = COLUMNS
+            .iter()
+            .filter(|spec| spec.default_visible)
+            .map(|spec| spec.width)
+            .sum();
+        // Leaves room for the sidebar in a 1280px window.
+        assert!(width <= 1040.0, "{width}");
+        // Every column has a real sort key, not the daemon-order fallback.
+        let (mut a, mut b) = (row("a", 1), row("b", 2));
+        a.category = Some("a".into());
+        b.category = Some("b".into());
+        a.added_on = Some(1);
+        b.added_on = Some(2);
+        a.stats.as_mut().unwrap().progress_bytes = 10;
+        b.stats.as_mut().unwrap().progress_bytes = 10;
+        b.stats.as_mut().unwrap().uploaded_bytes = 20;
+        let snap = |n| rtbit_client::LiveSpeeds {
+            snapshot: Some(rtbit_client::LiveSnapshot {
+                connected_seeders: n,
+                connected_leechers: n,
+            }),
+            ..Default::default()
+        };
+        a.stats.as_mut().unwrap().live = Some(snap(1));
+        b.stats.as_mut().unwrap().live = Some(snap(2));
+        for spec in COLUMNS
+            .iter()
+            .filter(|spec| !matches!(spec.id, "state" | "eta" | "speed" | "upload" | "progress"))
+        {
+            assert_eq!(column_order(spec.id, &a, &b), Ordering::Less, "{}", spec.id);
+        }
+    }
+
+    #[test]
+    fn new_columns_format_ratio_peers_and_dates() {
+        let mut t = row("a", 100);
+        assert_eq!(plain_text("ratio", &t), "—");
+        assert_eq!(plain_text("seeds", &t), "—");
+        assert_eq!(plain_text("added_on", &t), "—");
+        t.stats.as_mut().unwrap().progress_bytes = 100;
+        t.stats.as_mut().unwrap().uploaded_bytes = 150;
+        assert_eq!(plain_text("ratio", &t), "1.50");
+        t.added_on = Some(1_700_000_000);
+        assert_eq!(plain_text("added_on", &t), "2023-11-14 22:13");
+        assert_eq!(added_on_text(0), "1970-01-01 00:00");
+        assert_eq!(added_on_text(951_782_400), "2000-02-29 00:00");
+    }
+
+    #[test]
+    fn status_glyphs_follow_the_state_and_are_bundled() {
+        use gpui::AssetSource as _;
+        let assets = fluent_app::FluentAssets::new(None);
+        let generic = assets.load("icons/not-a-real-icon.svg").unwrap().unwrap();
+        let mut glyphs = Vec::new();
+        for state in [
+            TorrentState::Live,
+            TorrentState::Paused,
+            TorrentState::Error,
+            TorrentState::Initializing,
+            TorrentState::Other,
+        ] {
+            glyphs.push(status_glyph(&with_state(1, state)));
+        }
+        let mut seeding = with_state(1, TorrentState::Live);
+        seeding.stats.as_mut().unwrap().finished = true;
+        glyphs.push(status_glyph(&seeding));
+        let mut missing = with_state(1, TorrentState::Paused);
+        missing.stats.as_mut().unwrap().error =
+            Some("payload is missing or incomplete on read-only storage: x".into());
+        glyphs.push(status_glyph(&missing));
+        let distinct: HashSet<_> = glyphs.iter().collect();
+        assert_eq!(distinct.len(), glyphs.len(), "{glyphs:?}");
+        for glyph in glyphs {
+            assert_ne!(assets.load(glyph).unwrap().unwrap(), generic, "{glyph}");
+        }
+    }
+
+    #[gpui::test]
+    fn column_visibility_toggles_and_persists_in_prefs(cx: &mut TestAppContext) {
+        let (screen, vcx, _rt, _server) = shortcut_screen(cx);
+        screen.update(vcx, |s, cx| {
+            assert!(s.column_visible("name"));
+            assert!(s.column_visible("ratio"));
+            assert!(!s.column_visible("seeds"));
+            s.set_column_visible("seeds", true, cx);
+            s.set_column_visible("ratio", false, cx);
+            // Required columns cannot be hidden.
+            s.set_column_visible("name", false, cx);
+            assert!(s.column_visible("seeds"));
+            assert!(!s.column_visible("ratio"));
+            assert!(s.column_visible("name"));
+            assert_eq!(s.prefs.columns.get("seeds"), Some(&true));
+            assert_eq!(s.prefs.columns.get("ratio"), Some(&false));
+            let ids: Vec<_> = s.visible_columns().iter().map(|c| c.id).collect();
+            assert!(ids.contains(&"seeds") && !ids.contains(&"ratio"));
+            // Back to the default removes the override.
+            s.set_column_visible("seeds", false, cx);
+            assert!(!s.prefs.columns.contains_key("seeds"));
+        });
     }
 
     #[test]
