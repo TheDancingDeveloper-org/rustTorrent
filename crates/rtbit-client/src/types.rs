@@ -182,6 +182,28 @@ pub struct LiveSpeeds {
     pub download_speed: Speed,
     #[serde(default)]
     pub upload_speed: Speed,
+    /// Counters for the live session, when the daemon sends them.
+    #[serde(default)]
+    pub snapshot: Option<LiveSnapshot>,
+    /// Estimated time to completion, when the daemon can estimate one.
+    #[serde(default)]
+    pub time_remaining: Option<TimeRemaining>,
+}
+
+/// The `stats.live.snapshot` counters the client reads. Extra fields are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct LiveSnapshot {
+    #[serde(default)]
+    pub connected_seeders: u32,
+    #[serde(default)]
+    pub connected_leechers: u32,
+}
+
+/// The `stats.live.time_remaining` object.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct TimeRemaining {
+    #[serde(default)]
+    pub human_readable: String,
 }
 
 /// The `stats` object on a torrent row. Absent when the list was fetched
@@ -194,6 +216,9 @@ pub struct TorrentStats {
     pub progress_bytes: u64,
     #[serde(default)]
     pub total_bytes: u64,
+    /// Bytes uploaded over the torrent's lifetime.
+    #[serde(default)]
+    pub uploaded_bytes: u64,
     #[serde(default)]
     pub finished: bool,
     #[serde(default)]

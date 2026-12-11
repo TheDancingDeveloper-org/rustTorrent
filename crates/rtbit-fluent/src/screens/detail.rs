@@ -26,7 +26,7 @@ use gpui::{
     App, AsyncApp, ClickEvent, Context, Entity, Hsla, IntoElement, Render, SharedString, Task,
     WeakEntity, Window, canvas, div, fill, point, prelude::*, px, size,
 };
-use rtbit_client::{Error, TorrentFile};
+use rtbit_client::{Error, TorrentFile, TorrentState, TorrentStats};
 use rtbit_ui_core::{DetailSnapshot, format, map_error};
 
 use crate::bridge::{Bridge, Poller, SharedClient};
@@ -74,6 +74,9 @@ pub struct DetailPane {
     _load: Option<Task<()>>,
     _action: Option<Task<()>>,
     _poller: Option<Poller>,
+    /// The selected torrent's stats from the main screen's poll. The detail
+    /// route carries no stats, so State and the Transfer group read these.
+    live_stats: Option<TorrentStats>,
     /// Run by the header's close button; the owning screen hides the pane.
     on_close: Option<OnClose>,
 }
@@ -122,6 +125,7 @@ impl DetailPane {
             _load: None,
             _action: None,
             _poller: None,
+            live_stats: None,
             on_close: None,
         }
     }
@@ -155,6 +159,38 @@ impl DetailPane {
         TABS[self.tabs.read(cx).active.min(TABS.len() - 1)].0
     }
 
+    /// Take the selected torrent's live stats from the owning screen's poll.
+    pub fn set_live_stats(&mut self, stats: Option<TorrentStats>, cx: &mut Context<Self>) {
+        if self.live_stats != stats {
+            self.live_stats = stats;
+            cx.notify();
+        }
+    }
+
+    /// The stats General reads: the poll's, else any the detail route sent.
+    #[must_use]
+    pub fn stats(&self) -> Option<&TorrentStats> {
+        self.live_stats.as_ref().or_else(|| {
+            self.detail
+                .ready_value()
+                .and_then(|snapshot| snapshot.torrent.stats.as_ref())
+        })
+    }
+
+    /// Copy the loaded torrent's info hash to the clipboard.
+    pub fn copy_info_hash(&mut self, cx: &mut Context<Self>) {
+        let Some(hash) = self
+            .detail
+            .ready_value()
+            .map(|snapshot| snapshot.torrent.info_hash.clone())
+        else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(hash));
+        self.notice = Some("Info hash copied.".to_owned());
+        cx.notify();
+    }
+
     /// Show torrent `id`: load its detail on the bridge. The previous detail
     /// stays until the new one lands, and superseded replies are dropped.
     pub fn select_torrent(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -175,6 +211,7 @@ impl DetailPane {
     /// Clear the selection and drop any in-flight load or post.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.torrent_id = None;
+        self.live_stats = None;
         self.detail = AsyncResource::default();
         self.error = None;
         self.notice = None;
@@ -396,7 +433,7 @@ impl DetailPane {
                 empty(empty_state_message("pieces"), cx).into_any_element()
             }
             "pieces" => pieces_summary(snapshot, cx).into_any_element(),
-            _ => general(snapshot, cx).into_any_element(),
+            _ => general(snapshot, self.stats(), cx).into_any_element(),
         }
     }
 }
@@ -734,27 +771,159 @@ fn legend(text: &'static str, color: Hsla, cx: &App) -> impl IntoElement {
         )
 }
 
-/// The General tab's fields, in display order.
-fn general_fields(snapshot: &DetailSnapshot) -> Vec<(&'static str, String)> {
-    let torrent = &snapshot.torrent;
-    let state = format::row_state_label(torrent.stats.as_ref());
-    let have = snapshot.pieces.have.iter().filter(|h| **h).count() as u64;
-    let mut fields = vec![
-        ("Name", torrent.name.clone().unwrap_or_default()),
-        ("Info hash", torrent.info_hash.clone()),
-        ("Folder", torrent.output_folder.clone()),
-        ("State", state),
-    ];
-    if let Some(error) = torrent
-        .stats
-        .as_ref()
-        .filter(|stats| format::is_missing_files(Some(stats)))
+/// The detail view's state word: Downloading or Seeding for a live
+/// torrent, else the grid's label (Paused, Error, Checking, Files missing).
+fn detail_state_label(stats: Option<&TorrentStats>) -> String {
+    let Some(stats) = stats else {
+        return format::row_state_label(None);
+    };
+    if format::is_missing_files(Some(stats)) {
+        return format::row_state_label(Some(stats));
+    }
+    match stats.state {
+        Some(TorrentState::Live) if stats.finished => "Seeding".to_owned(),
+        Some(TorrentState::Live) => "Downloading".to_owned(),
+        Some(TorrentState::Paused) => "Paused".to_owned(),
+        Some(TorrentState::Error) => "Error".to_owned(),
+        Some(TorrentState::Initializing) => format::row_state_label(Some(stats)),
+        _ => format::row_state_label(Some(stats)),
+    }
+}
+
+/// Uploaded over downloaded, two decimals; `∞` when only uploading.
+fn share_ratio(uploaded: u64, downloaded: u64) -> String {
+    match (uploaded, downloaded) {
+        (0, 0) => "0.00".to_owned(),
+        (_, 0) => "∞".to_owned(),
+        _ => format!("{:.2}", uploaded as f64 / downloaded as f64),
+    }
+}
+
+/// Progress as `42.0% (4.2 KiB / 10.0 KiB)`.
+fn progress_text(done: u64, total: u64) -> String {
+    if total == 0 {
+        return format::bytes(done);
+    }
+    let percent = done.min(total) as f64 * 100.0 / total as f64;
+    format!("{percent:.1}% ({})", format::progress(done, total))
+}
+
+/// The General tab's Transfer group, in display order.
+fn transfer_fields(
+    snapshot: &DetailSnapshot,
+    stats: Option<&TorrentStats>,
+) -> Vec<(&'static str, String)> {
+    let dash = || "—".to_owned();
+    let live = stats.and_then(|stats| stats.live.as_ref());
+    let mut fields = vec![("State", detail_state_label(stats))];
+    if let Some(error) = stats
+        .filter(|stats| {
+            format::is_missing_files(Some(stats)) || stats.state == Some(TorrentState::Error)
+        })
         .and_then(|stats| stats.error.as_ref())
     {
         fields.push(("Error", error.clone()));
     }
-    fields.push(("Pieces", piece_count_text(have, torrent.total_pieces)));
+    let Some(stats) = stats else {
+        for key in [
+            "Progress",
+            "Downloaded",
+            "Uploaded",
+            "Share ratio",
+            "Download speed",
+            "Upload speed",
+            "ETA",
+        ] {
+            fields.push((key, dash()));
+        }
+        fields.push(("Peers", snapshot.peers.peers.len().to_string()));
+        return fields;
+    };
+    fields.push((
+        "Progress",
+        progress_text(stats.progress_bytes, stats.total_bytes),
+    ));
+    fields.push(("Downloaded", format::bytes(stats.progress_bytes)));
+    fields.push(("Uploaded", format::bytes(stats.uploaded_bytes)));
+    fields.push((
+        "Share ratio",
+        share_ratio(stats.uploaded_bytes, stats.progress_bytes),
+    ));
+    fields.push((
+        "Download speed",
+        live.map_or_else(dash, |live| format::speed(&live.download_speed)),
+    ));
+    fields.push((
+        "Upload speed",
+        live.map_or_else(dash, |live| format::speed(&live.upload_speed)),
+    ));
+    let eta = if stats.finished {
+        dash()
+    } else {
+        live.and_then(|live| live.time_remaining.as_ref())
+            .map(|eta| eta.human_readable.clone())
+            .filter(|eta| !eta.is_empty())
+            .unwrap_or_else(|| {
+                if live.is_some() {
+                    "∞".to_owned()
+                } else {
+                    dash()
+                }
+            })
+    };
+    fields.push(("ETA", eta));
+    let connected = snapshot.peers.peers.len();
+    let peers = match live.and_then(|live| live.snapshot.as_ref()) {
+        Some(counts) => format!(
+            "{} seeds, {} peers ({connected} connected)",
+            counts.connected_seeders, counts.connected_leechers
+        ),
+        None => format!("{connected} connected"),
+    };
+    fields.push(("Peers", peers));
     fields
+}
+
+/// The General tab's Information group, in display order.
+fn information_fields(
+    snapshot: &DetailSnapshot,
+    stats: Option<&TorrentStats>,
+) -> Vec<(&'static str, String)> {
+    let torrent = &snapshot.torrent;
+    let have = snapshot.pieces.have.iter().filter(|h| **h).count() as u64;
+    let total_size = stats
+        .map(|stats| stats.total_bytes)
+        .filter(|total| *total > 0)
+        .or_else(|| {
+            torrent
+                .files
+                .as_ref()
+                .map(|files| files.iter().map(|file| file.length).sum())
+        });
+    let tags = torrent
+        .tags
+        .as_ref()
+        .filter(|tags| !tags.is_empty())
+        .map(|tags| tags.join(", "));
+    vec![
+        ("Name", torrent.name.clone().unwrap_or_default()),
+        ("Info hash", torrent.info_hash.clone()),
+        ("Save path", torrent.output_folder.clone()),
+        (
+            "Total size",
+            total_size.map_or_else(|| "—".to_owned(), format::bytes),
+        ),
+        ("Pieces", piece_count_text(have, torrent.total_pieces)),
+        (
+            "Category",
+            torrent
+                .category
+                .clone()
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| "—".to_owned()),
+        ),
+        ("Tags", tags.unwrap_or_else(|| "—".to_owned())),
+    ]
 }
 
 /// Pieces held out of the total as plain counts, e.g. `1 / 10 (10.0%)`.
@@ -766,37 +935,56 @@ fn piece_count_text(have: u64, total: u32) -> String {
     format!("{have} / {total} ({percent:.1}%)")
 }
 
-/// The General tab's lines, in display order: the name alone, then `Key: value`.
-#[cfg(test)]
-fn general_lines(snapshot: &DetailSnapshot) -> Vec<String> {
-    general_fields(snapshot)
-        .into_iter()
-        .map(|(key, value)| {
-            if key == "Name" {
-                value
-            } else {
-                format!("{key}: {value}")
-            }
-        })
-        .collect()
-}
+/// Font for values, so digits line up in columns.
+const VALUE_FONT: &str = "Cascadia Mono";
 
-/// The General tab: a two-column grid of muted captions and values.
-fn general(snapshot: &DetailSnapshot, cx: &App) -> impl IntoElement {
+/// One captioned group of the General tab: a heading, then caption/value rows.
+fn general_group(
+    heading: &'static str,
+    fields: Vec<(&'static str, String)>,
+    on_copy: Option<gpui::AnyElement>,
+    cx: &App,
+) -> gpui::Div {
     let colors = &cx.theme().colors;
-    let mut grid = div().flex().flex_col().gap_1();
-    for (key, value) in general_fields(snapshot) {
+    let mut group = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .flex_1()
+        .min_w(px(260.0))
+        .child(
+            div()
+                .pb_1()
+                .child(Label::new(heading).size(LabelSize::Subtitle)),
+        );
+    let mut on_copy = on_copy;
+    for (key, value) in fields {
         let value_label = if key == "Error" {
             Label::new(value).color(colors.status_error)
         } else {
             Label::new(value)
         };
-        grid = grid.child(
+        let mut value_cell = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .font_family(VALUE_FONT)
+            .child(value_label);
+        if key == "Info hash"
+            && let Some(button) = on_copy.take()
+        {
+            value_cell = value_cell.child(button);
+        }
+        group = group.child(
             div()
                 .flex()
                 .flex_row()
-                .items_start()
+                .items_center()
                 .gap_3()
+                .min_h(px(22.0))
                 .child(
                     div().w(px(110.0)).flex_none().child(
                         Label::new(key)
@@ -804,10 +992,43 @@ fn general(snapshot: &DetailSnapshot, cx: &App) -> impl IntoElement {
                             .color(muted(colors)),
                     ),
                 )
-                .child(div().flex_1().min_w_0().child(value_label)),
+                .child(value_cell),
         );
     }
-    grid
+    group
+}
+
+/// The General tab: Transfer and Information side by side.
+fn general(
+    snapshot: &DetailSnapshot,
+    stats: Option<&TorrentStats>,
+    cx: &mut Context<DetailPane>,
+) -> impl IntoElement {
+    let copy = Button::new("detail-copy-hash")
+        .label("Copy")
+        .appearance(ButtonAppearance::Subtle)
+        .size(ButtonSize::Small)
+        .on_click(cx.listener(|pane, _: &ClickEvent, _, cx| pane.copy_info_hash(cx)))
+        .into_any_element();
+    div()
+        .id("detail-general")
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_start()
+        .gap_6()
+        .child(general_group(
+            "Transfer",
+            transfer_fields(snapshot, stats),
+            None,
+            cx,
+        ))
+        .child(general_group(
+            "Information",
+            information_fields(snapshot, stats),
+            Some(copy),
+            cx,
+        ))
 }
 
 /// One row per connected peer: address, state, downloaded, uploaded.
@@ -1232,17 +1453,146 @@ mod tests {
             .count()
     }
 
+    fn field<'a>(fields: &'a [(&'static str, String)], key: &str) -> &'a str {
+        fields
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_else(|| panic!("no {key} field"))
+    }
+
+    fn live_stats(state: TorrentState, finished: bool) -> TorrentStats {
+        serde_json::from_value(serde_json::json!({
+            "state": match state {
+                TorrentState::Live => "live",
+                TorrentState::Paused => "paused",
+                TorrentState::Error => "error",
+                TorrentState::Initializing => "initializing",
+                TorrentState::Other => "other",
+            },
+            "progress_bytes": 4096,
+            "total_bytes": 8192,
+            "uploaded_bytes": 2048,
+            "finished": finished,
+            "live": {
+                "download_speed": {"mbps": 1.0, "human_readable": "1 MiB/s"},
+                "upload_speed": {"mbps": 0.5, "human_readable": "512 KiB/s"},
+                "snapshot": {"connected_seeders": 3, "connected_leechers": 2},
+                "time_remaining": {"duration": {"secs": 90, "nanos": 0}, "human_readable": "1m 30s"}
+            }
+        }))
+        .unwrap()
+    }
+
     #[gpui::test]
-    fn general_tab_shows_name_hash_folder_and_pieces(cx: &mut TestAppContext) {
+    fn general_tab_information_lists_name_hash_path_size_and_pieces(cx: &mut TestAppContext) {
         let (_r, _s, pane) = loaded(cx);
         pane.read_with(cx, |p, _| {
-            let lines = general_lines(p.snapshot().unwrap());
-            assert_eq!(lines[0], "example");
-            assert_eq!(lines[1], "Info hash: abc");
-            assert_eq!(lines[2], "Folder: /data");
-            assert_eq!(lines[3], "State: —");
-            assert_eq!(lines[4], "Pieces: 1 / 10 (10.0%)");
+            let info = information_fields(p.snapshot().unwrap(), p.stats());
+            let keys: Vec<&str> = info.iter().map(|(k, _)| *k).collect();
+            assert_eq!(
+                keys,
+                [
+                    "Name",
+                    "Info hash",
+                    "Save path",
+                    "Total size",
+                    "Pieces",
+                    "Category",
+                    "Tags"
+                ]
+            );
+            assert_eq!(field(&info, "Name"), "example");
+            assert_eq!(field(&info, "Info hash"), "abc");
+            assert_eq!(field(&info, "Save path"), "/data");
+            assert_eq!(field(&info, "Total size"), "150 B");
+            assert_eq!(field(&info, "Pieces"), "1 / 10 (10.0%)");
         });
+    }
+
+    #[gpui::test]
+    fn general_state_follows_live_stats_not_the_stat_less_detail_route(cx: &mut TestAppContext) {
+        let (_r, _s, pane) = loaded(cx);
+        // The detail route sends no stats: the bug showed "—" here forever.
+        pane.read_with(cx, |p, _| {
+            let transfer = transfer_fields(p.snapshot().unwrap(), p.stats());
+            assert_eq!(field(&transfer, "State"), "—");
+        });
+        for (state, finished, label) in [
+            (TorrentState::Live, false, "Downloading"),
+            (TorrentState::Live, true, "Seeding"),
+            (TorrentState::Paused, false, "Paused"),
+            (TorrentState::Error, false, "Error"),
+        ] {
+            pane.update(cx, |p, cx| {
+                p.set_live_stats(Some(live_stats(state, finished)), cx);
+            });
+            pane.read_with(cx, |p, _| {
+                let transfer = transfer_fields(p.snapshot().unwrap(), p.stats());
+                assert_eq!(field(&transfer, "State"), label);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn general_transfer_group_shows_progress_ratio_speeds_eta_and_peers(cx: &mut TestAppContext) {
+        let (_r, _s, pane) = loaded(cx);
+        pane.update(cx, |p, cx| {
+            p.set_live_stats(Some(live_stats(TorrentState::Live, false)), cx);
+        });
+        pane.read_with(cx, |p, _| {
+            let t = transfer_fields(p.snapshot().unwrap(), p.stats());
+            let keys: Vec<&str> = t.iter().map(|(k, _)| *k).collect();
+            assert_eq!(
+                keys,
+                [
+                    "State",
+                    "Progress",
+                    "Downloaded",
+                    "Uploaded",
+                    "Share ratio",
+                    "Download speed",
+                    "Upload speed",
+                    "ETA",
+                    "Peers"
+                ]
+            );
+            assert_eq!(field(&t, "Progress"), "50.0% (4.0 KiB / 8.0 KiB)");
+            assert_eq!(field(&t, "Downloaded"), "4.0 KiB");
+            assert_eq!(field(&t, "Uploaded"), "2.0 KiB");
+            assert_eq!(field(&t, "Share ratio"), "0.50");
+            assert_eq!(field(&t, "Download speed"), "1.0 MiB/s");
+            assert_eq!(field(&t, "Upload speed"), "512.0 KiB/s");
+            assert_eq!(field(&t, "ETA"), "1m 30s");
+            assert_eq!(field(&t, "Peers"), "3 seeds, 2 peers (1 connected)");
+            let info = information_fields(p.snapshot().unwrap(), p.stats());
+            assert_eq!(field(&info, "Total size"), "8.0 KiB");
+        });
+    }
+
+    #[gpui::test]
+    fn clear_drops_live_stats(cx: &mut TestAppContext) {
+        let (_r, _s, pane) = loaded(cx);
+        pane.update(cx, |p, cx| {
+            p.set_live_stats(Some(live_stats(TorrentState::Live, false)), cx);
+            p.clear(cx);
+        });
+        pane.read_with(cx, |p, _| assert!(p.stats().is_none()));
+    }
+
+    #[gpui::test]
+    fn copy_info_hash_writes_the_hash_to_the_clipboard(cx: &mut TestAppContext) {
+        let (_r, _s, pane) = loaded(cx);
+        pane.update(cx, |p, cx| p.copy_info_hash(cx));
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn share_ratio_handles_zero_download() {
+        assert_eq!(share_ratio(0, 0), "0.00");
+        assert_eq!(share_ratio(5, 0), "∞");
+        assert_eq!(share_ratio(1, 4), "0.25");
     }
 
     #[test]

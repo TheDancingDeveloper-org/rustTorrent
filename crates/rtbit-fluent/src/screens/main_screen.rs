@@ -669,6 +669,7 @@ impl MainScreen {
             Some(id) => pane.select_torrent(id, cx),
             None => pane.clear(cx),
         });
+        self.push_live_stats(cx);
         cx.notify();
     }
 
@@ -807,6 +808,18 @@ impl MainScreen {
             let status = self.status.clone();
             status.update(cx, |bar, cx| bar.apply_snapshot(&snapshot, cx));
         }
+        self.push_live_stats(cx);
+    }
+
+    /// Hand the selected row's live stats to the detail pane: the detail
+    /// route carries metadata only, so General reads state and transfer
+    /// counters from the poll.
+    fn push_live_stats(&mut self, cx: &mut Context<Self>) {
+        let stats = self
+            .selected_torrent()
+            .and_then(|torrent| torrent.stats.clone());
+        self.detail
+            .update(cx, |pane, cx| pane.set_live_stats(stats, cx));
     }
 
     /// Right click on `row` at `position`. A row outside the marked set becomes the selection
@@ -2360,6 +2373,7 @@ mod tests {
                 mbps,
                 human_readable: String::new(),
             },
+            ..Default::default()
         };
         slow.stats.as_mut().unwrap().live = Some(live(9.0));
         fast.stats.as_mut().unwrap().live = Some(live(10.0));
