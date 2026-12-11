@@ -1,0 +1,84 @@
+name: Fluent screenshots (Xvfb)
+
+# Headless Xvfb + Mesa lavapipe screenshot capture and visual verification gate
+# for rtbit-fluent (WI-5464).
+#
+# Runs on merge_group and manual workflow_dispatch only (not on pull_request)
+# so required PR checks stay fast. Captures Connect, Main empty, Main
+# populated, Detail pane, Add dialog, Settings, and RSS against an in-process
+# fixture mock daemon, asserts non-trivial rendering and geometry, and uploads
+# the PNGs and verification report as a workflow artifact.
+on:
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      theme:
+        description: Theme to capture (dark, light, or all)
+        required: false
+        default: dark
+        type: choice
+        options:
+          - dark
+          - light
+          - all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluent-screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  screenshots-xvfb:
+    name: Capture and verify rtbit-fluent screens
+    runs-on: [self-hosted, linux, rust-heavy]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install gpui, Xvfb, and software Vulkan packages
+        shell: bash
+        run: |
+          sudo=""
+          if [[ "$(id -u)" != 0 ]]; then
+            sudo="sudo -n"
+          fi
+          apt_ok=false
+          for attempt in 1 2 3 4 5; do
+            if $sudo apt-get update -qq -o Acquire::Retries=5 && $sudo apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
+              libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+              libvulkan-dev libwayland-dev \
+              xvfb imagemagick x11-utils mesa-vulkan-drivers vulkan-tools; then
+              apt_ok=true
+              break
+            fi
+            echo "apt attempt $attempt failed; retrying" >&2
+            sleep $((attempt * 5))
+          done
+          [[ "$apt_ok" == true ]] || { echo "::error::apt install failed after retries" >&2; exit 1; }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          save-if: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100"
+      - name: Build visual fixture binary
+        shell: bash
+        run: cargo build -p rtbit-fluent --example visual_fixture --locked
+      - name: Check Vulkan adapter (lavapipe)
+        shell: bash
+        run: vulkaninfo --summary
+      - name: Capture and verify screenshots under Xvfb
+        shell: bash
+        env:
+          THEME: ${{ inputs.theme || 'dark' }}
+        run: bash scripts/screenshots-xvfb.sh --theme "$THEME" --out screenshots-xvfb
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rtbit-fluent-screenshots-${{ github.sha }}
+          path: screenshots-xvfb/
+          if-no-files-found: warn
+          retention-days: 14

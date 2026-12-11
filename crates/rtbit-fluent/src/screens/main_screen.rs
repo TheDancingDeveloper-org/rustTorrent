@@ -247,10 +247,15 @@ impl MainScreen {
     }
 
     /// Select `row` and open the detail pane on it, as a double click does.
-    #[cfg(test)]
-    pub(crate) fn open_detail_for_test(&mut self, row: &str, cx: &mut Context<Self>) {
+    pub fn select_and_open_detail(&mut self, row: &str, cx: &mut Context<Self>) {
         self.selected = Some(row.to_owned());
         self.open_detail(cx);
+    }
+
+    /// Select `row` and open the detail pane on it, as a double click does.
+    #[cfg(test)]
+    pub(crate) fn open_detail_for_test(&mut self, row: &str, cx: &mut Context<Self>) {
+        self.select_and_open_detail(row, cx);
     }
 
     #[cfg(test)]
@@ -258,14 +263,22 @@ impl MainScreen {
         self.detail.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn detail_open(&self) -> bool {
+    /// Whether the bottom detail pane is open.
+    #[must_use]
+    pub fn detail_open(&self) -> bool {
         self.detail_open
     }
 
-    #[cfg(test)]
-    pub(crate) fn add_open(&self) -> bool {
+    /// Whether the add-torrent dialog is open.
+    #[must_use]
+    pub fn add_open(&self) -> bool {
         self.add.is_some()
+    }
+
+    /// Whether at least one daemon snapshot has loaded.
+    #[must_use]
+    pub fn is_loaded(&self) -> bool {
+        self.snapshot.value().is_some()
     }
 
     /// Whether the daemon is reported lost. Actions that need it are refused meanwhile.
