@@ -69,12 +69,19 @@ impl Command {
         }
     }
 
+    /// The toolbar button's text: the menu label without its trailing ellipsis.
+    #[must_use]
+    pub fn toolbar_label(self) -> &'static str {
+        self.label().trim_end_matches('…')
+    }
+
     /// Fluent SVG icon for the toolbar; `None` for menu-only commands.
     #[must_use]
     pub fn icon(self) -> Option<&'static str> {
         match self {
             Self::AddFile => Some("icons/add.svg"),
-            Self::AddMagnet => Some("icons/link.svg"),
+            // fluent-app bundles no link icon; paste suits a magnet link taken from the clipboard.
+            Self::AddMagnet => Some("icons/paste.svg"),
             Self::Start => Some("icons/play.svg"),
             Self::Pause => Some("icons/pause.svg"),
             Self::Delete => Some("icons/dismiss.svg"),
@@ -309,8 +316,42 @@ mod tests {
             .collect();
         assert_eq!(commands.len(), 6);
         for command in commands {
-            assert!(!command.label().trim().is_empty(), "{command:?}");
+            let label = command.toolbar_label();
+            assert!(!label.trim().is_empty(), "{command:?}");
+            assert!(
+                !label.ends_with('…'),
+                "{command:?}: no ellipsis on a button"
+            );
             assert!(command.icon().is_some(), "{command:?} needs an icon");
+        }
+    }
+
+    /// An icon the asset source does not bundle falls back to a generic filled square.
+    #[test]
+    fn every_command_icon_is_bundled_not_the_generic_fallback() {
+        use gpui::AssetSource as _;
+        let assets = fluent_app::FluentAssets::new(None);
+        let generic = assets.load("icons/not-a-real-icon.svg").unwrap().unwrap();
+        let commands = [
+            Command::AddFile,
+            Command::AddMagnet,
+            Command::Exit,
+            Command::Start,
+            Command::Pause,
+            Command::Delete,
+            Command::SelectAll,
+            Command::ShowTorrents,
+            Command::ShowRss,
+            Command::ShowSettings,
+            Command::OpenSettings,
+            Command::Refresh,
+            Command::DesktopSettings,
+            Command::About,
+        ];
+        for command in commands {
+            let Some(icon) = command.icon() else { continue };
+            let bytes = assets.load(icon).unwrap().unwrap();
+            assert_ne!(bytes, generic, "{command:?}: {icon} is not bundled");
         }
     }
 }
