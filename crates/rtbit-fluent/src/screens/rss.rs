@@ -16,7 +16,7 @@ use rtbit_client::{Error, RssItem, RssRule, RssRuleBody, RssRuleEpisode, RssSnap
 use rtbit_ui_core::map_error;
 
 use crate::bridge::Bridge;
-use crate::widgets::sidebar::{heading, muted, strip};
+use crate::widgets::sidebar::{heading, muted};
 
 /// The rule editor's fields. `id` is `None` for a new rule.
 #[derive(Clone, Debug, PartialEq)]
@@ -558,7 +558,7 @@ impl Render for RssScreen {
         }
         let me: Entity<Self> = cx.entity();
         let colors = cx.theme().colors.clone();
-        let mut root = div()
+        let root = div()
             .id("rss-screen")
             .flex()
             .flex_col()
@@ -595,26 +595,38 @@ impl Render for RssScreen {
         };
         let click = cx.listener(|this, _: &ClickEvent, _window, cx| this.download_selected(cx));
         let add = cx.listener(|this, _: &ClickEvent, _window, cx| this.open_new_rule(cx));
-        root = root.child(
-            // Same hierarchy as the torrents toolbar: the always-available create
-            // action is the accent button, the row action is subtle.
-            strip("rss-toolbar", &colors)
-                .child(
-                    Button::new("rss-add-rule")
-                        .label("Add rule")
-                        .icon("icons/add.svg")
-                        .appearance(ButtonAppearance::Accent)
-                        .on_click(add),
-                )
-                .child(
-                    Button::new("rss-download")
-                        .label(label)
-                        .icon("icons/download.svg")
-                        .appearance(ButtonAppearance::Subtle)
-                        .disabled(!can_act)
-                        .on_click(click),
-                ),
+        let add_button = div().child(
+            Button::new("rss-add-rule")
+                .label("Add rule")
+                .icon("icons/add.svg")
+                .appearance(ButtonAppearance::Subtle)
+                .on_click(add),
         );
+        #[cfg(test)]
+        let add_button = add_button.debug_selector(|| "rss-add-rule".into());
+        let download_button = div().child(
+            Button::new("rss-download")
+                .label(label)
+                .icon("icons/download.svg")
+                .appearance(ButtonAppearance::Subtle)
+                .disabled(!can_act)
+                .on_click(click),
+        );
+        #[cfg(test)]
+        let download_button = download_button.debug_selector(|| "rss-download".into());
+        // Lighter in-page action row aligned with the RSS content (no second grey toolbar bar).
+        let action_row = div()
+            .id("rss-action-row")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(32.0))
+            .child(add_button)
+            .child(download_button);
+        #[cfg(test)]
+        let action_row = action_row.debug_selector(|| "rss-action-row".into());
 
         let mut content = div()
             .id("rss-content")
@@ -630,7 +642,8 @@ impl Render for RssScreen {
                 "RSS",
                 Some("Matched feed items and the rules that download them."),
                 &colors,
-            ));
+            ))
+            .child(action_row);
         if let Some(message) = self.error.clone() {
             content = content.child(MessageBar::new(message).intent(MessageIntent::Error));
         }
@@ -1362,5 +1375,83 @@ mod tests {
         screen.read_with(cx, |screen, _| {
             assert!(screen.error().is_none(), "delete should succeed");
         });
+    }
+
+    #[gpui::test]
+    fn action_row_is_compact_aligned_and_runs_add_rule_and_download(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx, ITEMS);
+        runtime.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/rss/items/a/download"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        });
+        cx.update(fluent_core::Theme::init);
+        let (screen, vcx) = cx.add_window_view(|_, cx| RssScreen::new(cx));
+        screen.update(vcx, |screen, cx| screen.load(cx));
+        for _ in 0..500 {
+            vcx.run_until_parked();
+            if screen.read_with(vcx, |s, _| !s.snapshot.is_loading()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        vcx.run_until_parked();
+
+        let row = vcx
+            .debug_bounds("rss-action-row")
+            .expect("rss-action-row is painted");
+        assert!(
+            row.size.height < px(44.0),
+            "action row must be shorter than the 44px app toolbar, got {:?}",
+            row.size.height
+        );
+        assert!(
+            row.origin.x > px(0.0),
+            "action row must align with the RSS content padding, got {:?}",
+            row.origin.x
+        );
+
+        let add = vcx
+            .debug_bounds("rss-add-rule")
+            .expect("Add rule button is painted")
+            .center();
+        vcx.simulate_mouse_down(add, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(add, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        screen.read_with(vcx, |screen, _| {
+            assert!(
+                screen.editor().is_some(),
+                "Add rule button must open the rule editor"
+            );
+        });
+        screen.update(vcx, |screen, cx| {
+            screen.cancel_rule(cx);
+            screen.select("a", cx);
+        });
+        vcx.run_until_parked();
+
+        let download = vcx
+            .debug_bounds("rss-download")
+            .expect("Download button is painted")
+            .center();
+        vcx.simulate_mouse_down(download, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(download, gpui::MouseButton::Left, gpui::Modifiers::none());
+        for _ in 0..500 {
+            vcx.run_until_parked();
+            if screen.read_with(vcx, |s, _| s.downloading().is_none()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        screen.read_with(vcx, |screen, _| {
+            assert!(
+                screen.error().is_none(),
+                "Download button must post the selected item"
+            );
+        });
+        runtime.block_on(server.verify());
     }
 }

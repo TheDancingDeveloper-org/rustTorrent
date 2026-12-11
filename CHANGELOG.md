@@ -15,6 +15,12 @@ upgrade notes in each release describe what to back up and check.
   top of every screen. Commands that do not apply are disabled, Add works from any
   screen, and the filter box moved into the toolbar.
 
+### Changed
+
+- rtbit-fluent: the RSS screen's Add rule and Download buttons now sit in a compact,
+  borderless in-page action row aligned with the content instead of a second grey
+  toolbar bar.
+
 ## [0.2.0-beta.5] - 2026-11-03
 
 ### Added
