@@ -504,6 +504,35 @@ impl Client {
         }
     }
 
+    /// `POST /rss/feeds`. Adds an enabled feed; the daemon refuses a duplicate
+    /// name or a URL it will not fetch, with a message that says why.
+    pub async fn add_rss_feed(&mut self, name: &str, url: &str) -> Result<(), Error> {
+        self.authed_post_json(
+            "rss/feeds",
+            &serde_json::json!({ "name": name, "url": url, "enabled": true }),
+        )
+        .await
+    }
+
+    /// `DELETE /rss/feeds/{name}`.
+    pub async fn delete_rss_feed(&mut self, name: &str) -> Result<(), Error> {
+        let path = format!("rss/feeds/{}", urlencoding_minimal(name));
+        let none: Option<&()> = None;
+        let response = self
+            .send_json_once(reqwest::Method::DELETE, &path, none)
+            .await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_empty(
+                self.send_json_once(reqwest::Method::DELETE, &path, none)
+                    .await?,
+            )
+            .await
+        } else {
+            decode_empty(response).await
+        }
+    }
+
     /// `POST /rss/items/{id}/download`. The daemon adds the item's URL as a torrent.
     pub async fn download_rss_item(&mut self, id: &str) -> Result<(), Error> {
         let path = format!("rss/items/{}/download", urlencoding_minimal(id));

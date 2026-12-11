@@ -1,5 +1,6 @@
 //! Settings screen: six tabs (General, Connection, Speed, Folders, Seeding,
-//! Advanced) behind a sub-navigation column, bound to a [`SettingsDraft`] that mirrors
+//! Advanced, plus the app-side Web UI and Desktop) behind a horizontal tab
+//! strip, grouped into section cards, bound to a [`SettingsDraft`] that mirrors
 //! the daemon's `SettingsSnapshot`.
 //!
 //! Load and save run on the bridge's tokio runtime; the UI thread only sets a
@@ -15,13 +16,13 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use fluent_core::ThemeProvider as _;
+use fluent_core::{ColorScheme as Colors, ThemeProvider as _};
 use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{
     Button, ButtonAppearance, Field, FieldValidationState, Label, LabelSize, Switch, TextInput,
 };
 use gpui::{
-    App, AsyncApp, ClickEvent, Context, Entity, IntoElement, Render, SharedString, Task,
+    App, AsyncApp, ClickEvent, Context, Div, Entity, IntoElement, Render, SharedString, Task,
     WeakEntity, Window, div, prelude::*, px,
 };
 use rtbit_client::{
@@ -37,7 +38,7 @@ use rtbit_client::{
 };
 use rtbit_ui_core::{SettingsChanges, map_error};
 
-use crate::widgets::sidebar::{SUBNAV_WIDTH, SideItem, muted};
+use crate::widgets::sidebar::muted;
 
 use crate::bridge::{Bridge, SharedClient};
 
@@ -81,18 +82,14 @@ impl SettingsTab {
             .find(|(_, nav, _)| *nav == id)
             .map(|(tab, _, _)| *tab)
     }
-
-    fn id(self) -> &'static str {
-        Self::ALL
-            .iter()
-            .find(|(tab, _, _)| *tab == self)
-            .map_or("general", |(_, id, _)| id)
-    }
 }
 
 const PORT_ERROR: &str = "Enter a port from 1 to 65535.";
 const FOLDER_ERROR: &str = "Download folder is required.";
 const RESTART_NOTICE: &str = "Saved. Restart to apply.";
+const UNSAVED_NOTICE: &str = "Unsaved changes";
+const SAVED_STATE: &str = "All changes saved.";
+const REVERTED_NOTICE: &str = "Changes reverted.";
 
 /// The caption under an Advanced field: its caps, and what blank means.
 fn range_caption(min: u64, max: u64) -> String {
@@ -850,23 +847,54 @@ impl SettingsScreen {
         self.loading = false;
         match reply {
             Ok(snap) => {
-                let draft = SettingsDraft::from_snapshot(&snap);
-                self.incomplete_suffix = draft.incomplete_suffix;
-                self.dht = draft.dht;
-                self.lsd = draft.lsd;
-                self.upnp = draft.upnp;
-                self.encryption = draft.encryption;
-                self.pex = draft.pex;
-                self.proxy_shown = draft.proxy_shown.clone();
-                self.clear_proxy = false;
-                self.alt_enabled = draft.alt_enabled;
-                self.schedule_enabled = draft.schedule_enabled;
-                self.form.write(&draft, cx);
+                self.show_snapshot(&snap, cx);
                 self.baseline = Some(snap);
                 self.error = None;
             }
             Err(err) => self.error = Some(map_error(&err)),
         }
+        cx.notify();
+    }
+
+    /// Put a snapshot's values into the switches and inputs.
+    fn show_snapshot(&mut self, snap: &SettingsSnapshot, cx: &mut Context<Self>) {
+        let draft = SettingsDraft::from_snapshot(snap);
+        self.incomplete_suffix = draft.incomplete_suffix;
+        self.dht = draft.dht;
+        self.lsd = draft.lsd;
+        self.upnp = draft.upnp;
+        self.encryption = draft.encryption;
+        self.pex = draft.pex;
+        self.proxy_shown = draft.proxy_shown.clone();
+        self.clear_proxy = false;
+        self.alt_enabled = draft.alt_enabled;
+        self.schedule_enabled = draft.schedule_enabled;
+        self.form.write(&draft, cx);
+    }
+
+    /// `true` when the on-screen form differs from the last daemon read.
+    #[must_use]
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        self.draft_is_dirty(&self.draft(cx))
+    }
+
+    fn draft_is_dirty(&self, draft: &SettingsDraft) -> bool {
+        self.baseline
+            .as_ref()
+            .is_some_and(|base| *draft != SettingsDraft::from_snapshot(base))
+    }
+
+    /// Throw away the edits and show the last daemon read again.
+    pub fn revert(&mut self, cx: &mut Context<Self>) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(base) = self.baseline.clone() else {
+            return;
+        };
+        self.show_snapshot(&base, cx);
+        self.error = None;
+        self.notice = Some(REVERTED_NOTICE.to_owned());
         cx.notify();
     }
 
@@ -1103,306 +1131,515 @@ fn switch_row(
         .child(Label::new(label))
 }
 
+/// A Fluent section card: a subtle surface, a 1px hairline, rounded corners and
+/// a header with an optional one-line caption.
+fn card(title: &'static str, caption: Option<&'static str>, colors: &Colors) -> Div {
+    let mut header = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(Label::new(title).size(LabelSize::Subtitle));
+    if let Some(caption) = caption {
+        header = header.child(
+            Label::new(caption)
+                .size(LabelSize::Caption)
+                .color(muted(colors)),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .rounded_md()
+        .border_1()
+        .border_color(colors.stroke_neutral_subtle)
+        .bg(colors.surface)
+        .child(header)
+}
+
+/// A control with a short muted caption under it.
+fn captioned(control: impl IntoElement, caption: &'static str, colors: &Colors) -> Div {
+    div().flex().flex_col().gap_1().child(control).child(
+        Label::new(caption)
+            .size(LabelSize::Caption)
+            .color(muted(colors)),
+    )
+}
+
+/// The horizontal tab strip across the Settings header. The open tab is
+/// underlined in the accent colour.
+fn tab_strip(me: &Entity<SettingsScreen>, open: SettingsTab, colors: &Colors) -> Div {
+    let mut strip = div()
+        .id("settings-tabs")
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_1();
+    for &(tab, id, title) in SettingsTab::ALL.iter() {
+        let tab_me = me.clone();
+        let active = tab == open;
+        strip = strip.child(
+            div()
+                .flex()
+                .flex_col()
+                .pb(px(2.0))
+                .border_b_2()
+                .border_color(if active {
+                    colors.accent
+                } else {
+                    gpui::transparent_black()
+                })
+                .child(
+                    Button::new(SharedString::from(format!("settings-tab-{id}")))
+                        .label(title)
+                        .appearance(ButtonAppearance::Subtle)
+                        .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                            tab_me.update(cx, |screen, cx| screen.select_tab(id, cx));
+                        }),
+                ),
+        );
+    }
+    // `id()` makes this a stateful element; hand back a plain flex wrapper.
+    div().child(strip)
+}
+
+impl SettingsScreen {
+    /// The cards for one daemon tab.
+    #[allow(clippy::too_many_lines)]
+    fn tab_cards(
+        &self,
+        me: &Entity<Self>,
+        errors: &BTreeMap<&'static str, String>,
+        colors: &Colors,
+    ) -> Div {
+        let col = || div().flex().flex_col().gap_4();
+        match self.tab {
+            SettingsTab::General => col()
+                .child(
+                    card(
+                        "Files",
+                        Some("How unfinished downloads are written."),
+                        colors,
+                    )
+                    .child(captioned(
+                        switch_row(
+                            "incomplete-suffix",
+                            "Use .part suffix for unfinished files",
+                            self.incomplete_suffix,
+                            me,
+                            |s, v| s.incomplete_suffix = v,
+                        ),
+                        "Renamed to the real name once the file completes.",
+                        colors,
+                    )),
+                )
+                .child(
+                    card("Privacy", Some("Peers you never want to talk to."), colors).child(
+                        text_field("IP filter", &self.form.ip_filter, errors, "ip_filter")
+                            .helper_text("URL or path of a blocklist; blank turns it off."),
+                    ),
+                ),
+            SettingsTab::Connection => col()
+                .child(
+                    card(
+                        "Listening",
+                        Some("Address, port and discovery apply on the next start."),
+                        colors,
+                    )
+                    .child(
+                        text_field("Listen address", &self.form.listen_ip, errors, "listen_ip")
+                            .helper_text("Blank listens on every interface."),
+                    )
+                    .child(
+                        text_field("Listen port", &self.form.listen_port, errors, "listen_port")
+                            .helper_text("1-65535. Forward it on your router for incoming peers."),
+                    )
+                    .child(captioned(
+                        switch_row("upnp", "UPnP port forward", self.upnp, me, |s, v| {
+                            s.upnp = v;
+                        }),
+                        "Ask the router to open the listen port.",
+                        colors,
+                    ))
+                    .child(reset_button(me, self.is_busy())),
+                )
+                .child(
+                    card("Peer discovery", None, colors)
+                        .child(captioned(
+                            switch_row("dht", "DHT", self.dht, me, |s, v| s.dht = v),
+                            "Find peers without a tracker.",
+                            colors,
+                        ))
+                        .child(captioned(
+                            switch_row("lsd", "Local discovery", self.lsd, me, |s, v| {
+                                s.lsd = v;
+                            }),
+                            "Find peers on the local network.",
+                            colors,
+                        ))
+                        .child(
+                            Label::new(format!(
+                                "Peer exchange is always on (read-only{}).",
+                                if self.pex { "" } else { ", off in the daemon" }
+                            ))
+                            .size(LabelSize::Caption)
+                            .color(muted(colors)),
+                        ),
+                )
+                .child(
+                    card(
+                        "Encryption",
+                        Some("Applies to new connections at once."),
+                        colors,
+                    )
+                    .child(captioned(
+                        encryption_buttons(me, self.encryption),
+                        "Disabled sends plaintext only, prefer tries encryption and falls \
+                         back, required refuses plaintext.",
+                        colors,
+                    )),
+                )
+                .child(
+                    card(
+                        "Proxy",
+                        Some(if self.proxy_shown.is_empty() {
+                            "No proxy saved."
+                        } else {
+                            "A proxy is saved."
+                        }),
+                        colors,
+                    )
+                    .when(!self.proxy_shown.is_empty(), |card| {
+                        card.child(Label::new(format!("Saved proxy {}", self.proxy_shown)))
+                    })
+                    .child(
+                        text_field("Proxy URL", &self.form.proxy_edit, errors, "proxy_edit")
+                            .helper_text("socks5://host:port; blank keeps the saved proxy."),
+                    )
+                    .child(captioned(
+                        switch_row(
+                            "clear-proxy",
+                            "Clear proxy",
+                            self.clear_proxy,
+                            me,
+                            |s, v| s.clear_proxy = v,
+                        ),
+                        "Remove the saved proxy on Save.",
+                        colors,
+                    )),
+                ),
+            SettingsTab::Speed => col()
+                .child(
+                    card("Global limits", Some("Blank means unlimited."), colors)
+                        .child(
+                            text_field(
+                                "Download limit (B/s)",
+                                &self.form.download_bps,
+                                errors,
+                                "download_bps",
+                            )
+                            .helper_text("Bytes per second across every torrent."),
+                        )
+                        .child(
+                            text_field(
+                                "Upload limit (B/s)",
+                                &self.form.upload_bps,
+                                errors,
+                                "upload_bps",
+                            )
+                            .helper_text("Bytes per second across every torrent."),
+                        ),
+                )
+                .child(
+                    card(
+                        "Alternative limits",
+                        Some("A second pair of limits you can switch to."),
+                        colors,
+                    )
+                    .child(switch_row(
+                        "alt-enabled",
+                        "Alternative speed limits",
+                        self.alt_enabled,
+                        me,
+                        |s, v| s.alt_enabled = v,
+                    ))
+                    .child(text_field(
+                        "Alternative download (B/s)",
+                        &self.form.alt_down,
+                        errors,
+                        "alt_down",
+                    ))
+                    .child(text_field(
+                        "Alternative upload (B/s)",
+                        &self.form.alt_up,
+                        errors,
+                        "alt_up",
+                    )),
+                )
+                .child(
+                    card(
+                        "Schedule",
+                        Some("Turn the alternative limits on at set times."),
+                        colors,
+                    )
+                    .child(switch_row(
+                        "schedule-enabled",
+                        "Schedule alternative limits",
+                        self.schedule_enabled,
+                        me,
+                        |s, v| s.schedule_enabled = v,
+                    ))
+                    .child(
+                        text_field(
+                            "Schedule start (minutes)",
+                            &self.form.schedule_start,
+                            errors,
+                            "schedule_start",
+                        )
+                        .helper_text("Minutes after midnight, e.g. 480 = 08:00."),
+                    )
+                    .child(
+                        text_field(
+                            "Schedule end (minutes)",
+                            &self.form.schedule_end,
+                            errors,
+                            "schedule_end",
+                        )
+                        .helper_text("Minutes after midnight."),
+                    )
+                    .child(
+                        text_field(
+                            "Schedule days (bitmask)",
+                            &self.form.schedule_days,
+                            errors,
+                            "schedule_days",
+                        )
+                        .helper_text("Bit 0 = Monday … bit 6 = Sunday; 127 = every day."),
+                    ),
+                ),
+            SettingsTab::Folders => col().child(
+                card("Locations", Some("Where torrents are saved."), colors)
+                    .child(
+                        text_field(
+                            "Download folder",
+                            &self.form.download_folder,
+                            errors,
+                            "download_folder",
+                        )
+                        .helper_text("Required. New torrents download here."),
+                    )
+                    .child(
+                        text_field(
+                            "Completed folder",
+                            &self.form.completed_folder,
+                            errors,
+                            "completed_folder",
+                        )
+                        .helper_text("Optional. Finished torrents move here."),
+                    ),
+            ),
+            SettingsTab::Seeding => col().child(
+                card(
+                    "Seed limits",
+                    Some("Stop seeding when either limit is reached. Blank turns it off."),
+                    colors,
+                )
+                .child(
+                    text_field("Ratio limit", &self.form.ratio_limit, errors, "ratio_limit")
+                        .helper_text("Uploaded ÷ downloaded, e.g. 2.0."),
+                )
+                .child(
+                    text_field(
+                        "Seed time (minutes)",
+                        &self.form.seed_minutes,
+                        errors,
+                        "seed_minutes",
+                    )
+                    .helper_text("Minutes after the torrent completes."),
+                ),
+            ),
+            SettingsTab::Advanced => col()
+                .child(
+                    card("Timeouts", Some("Seconds; blank uses the default."), colors)
+                        .child(range_field(
+                            "Connect timeout (s)",
+                            &self.form.connect_timeout,
+                            errors,
+                            "connect_timeout",
+                            (CONNECT_TIMEOUT_SECS_MIN, CONNECT_TIMEOUT_SECS_MAX),
+                        ))
+                        .child(range_field(
+                            "Read/write timeout (s)",
+                            &self.form.read_write_timeout,
+                            errors,
+                            "read_write_timeout",
+                            (READ_WRITE_TIMEOUT_SECS_MIN, READ_WRITE_TIMEOUT_SECS_MAX),
+                        ))
+                        .child(range_field(
+                            "Keep-alive (s)",
+                            &self.form.keep_alive,
+                            errors,
+                            "keep_alive",
+                            (KEEP_ALIVE_SECS_MIN, KEEP_ALIVE_SECS_MAX),
+                        ))
+                        .child(range_field(
+                            "Magnet resolution timeout (s)",
+                            &self.form.magnet_timeout,
+                            errors,
+                            "magnet_timeout",
+                            (
+                                MAGNET_RESOLUTION_TIMEOUT_SECS_MIN,
+                                MAGNET_RESOLUTION_TIMEOUT_SECS_MAX,
+                            ),
+                        )),
+                )
+                .child(
+                    card("Limits", None, colors)
+                        .child(range_field(
+                            "Peer limit (per torrent)",
+                            &self.form.peer_limit,
+                            errors,
+                            "peer_limit",
+                            (PEER_LIMIT_MIN, PEER_LIMIT_MAX),
+                        ))
+                        .child(range_field(
+                            "Connection limit (torrent starts at once)",
+                            &self.form.init_limit,
+                            errors,
+                            "init_limit",
+                            (CONCURRENT_INIT_LIMIT_MIN, CONCURRENT_INIT_LIMIT_MAX),
+                        ))
+                        .child(range_field(
+                            "Upload slots (per torrent)",
+                            &self.form.upload_slots,
+                            errors,
+                            "upload_slots",
+                            (UPLOAD_SLOTS_MIN, UPLOAD_SLOTS_MAX),
+                        )),
+                )
+                .child(
+                    card(
+                        "Needs restart",
+                        Some("Handshake and fastresume values apply after a restart."),
+                        colors,
+                    )
+                    .child(range_field(
+                        "Concurrent handshakes",
+                        &self.form.max_handshakes,
+                        errors,
+                        "max_handshakes",
+                        (MAX_CONCURRENT_HANDSHAKES_MIN, MAX_CONCURRENT_HANDSHAKES_MAX),
+                    ))
+                    .child(range_field(
+                        "Fastresume validation (0 = skip)",
+                        &self.form.fastresume_denom,
+                        errors,
+                        "fastresume_denom",
+                        (
+                            FASTRESUME_VALIDATION_DENOM_MIN,
+                            FASTRESUME_VALIDATION_DENOM_MAX,
+                        ),
+                    )),
+                ),
+            SettingsTab::WebUi | SettingsTab::Desktop => div(),
+        }
+    }
+
+    /// The anchored bottom bar: dirty/saved state on the left, Revert and Save on the right.
+    fn action_bar(&self, dirty: bool, colors: &Colors, cx: &mut Context<Self>) -> impl IntoElement {
+        let save = cx.listener(|this, _: &ClickEvent, _window, cx| this.save(cx));
+        let revert = cx.listener(|this, _: &ClickEvent, _window, cx| this.revert(cx));
+        let status: gpui::AnyElement = if let Some(message) = &self.error {
+            MessageBar::new(message.clone())
+                .intent(MessageIntent::Error)
+                .into_any_element()
+        } else if dirty {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(8.0)).rounded_full().bg(colors.accent))
+                .child(Label::new(UNSAVED_NOTICE))
+                .into_any_element()
+        } else {
+            let text = self
+                .notice
+                .clone()
+                .unwrap_or_else(|| SAVED_STATE.to_owned());
+            Label::new(text).color(muted(colors)).into_any_element()
+        };
+        div()
+            .id("settings-actions")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_6()
+            .py_3()
+            .bg(colors.surface_dim)
+            .border_t_1()
+            .border_color(if dirty {
+                colors.accent
+            } else {
+                colors.stroke_neutral_subtle
+            })
+            .child(div().flex_1().min_w_0().child(status))
+            .child(
+                Button::new("settings-revert")
+                    .label("Revert")
+                    .appearance(ButtonAppearance::Neutral)
+                    .disabled(self.is_busy() || !dirty)
+                    .on_click(revert),
+            )
+            .child(
+                Button::new("settings-save")
+                    .label(if self.pending { "Saving…" } else { "Save" })
+                    .appearance(ButtonAppearance::Accent)
+                    .disabled(self.is_busy() || self.baseline.is_none() || !dirty)
+                    .on_click(save),
+            )
+    }
+}
+
 impl Render for SettingsScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
-        let errors = self.draft(cx).errors();
+        let draft = self.draft(cx);
+        let errors = draft.errors();
+        let dirty = self.draft_is_dirty(&draft);
         let colors = cx.theme().colors.clone();
-        let mut nav = div()
-            .id("settings-nav")
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(SUBNAV_WIDTH))
-            .h_full()
-            .py_2()
-            .gap(px(2.0))
-            .overflow_y_scroll()
-            .bg(colors.surface_dim)
-            .border_r_1()
-            .border_color(colors.stroke_neutral_subtle);
-        let mut tab_title = "";
-        for &(_, id, title) in SettingsTab::ALL.iter() {
-            let nav_me = me.clone();
-            if id == self.tab.id() {
-                tab_title = title;
-            }
-            nav = nav.child(
-                SideItem::new(SharedString::from(format!("settings-tab-{id}")), title)
-                    .active(id == self.tab.id())
-                    .on_click(move |_, _, cx| {
-                        nav_me.update(cx, |screen, cx| screen.select_tab(id, cx));
-                    })
-                    .render(cx),
-            );
-        }
-
-        let body = match self.tab {
-            SettingsTab::General => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(switch_row(
-                    "incomplete-suffix",
-                    "Use .part suffix for unfinished files",
-                    self.incomplete_suffix,
-                    &me,
-                    |s, v| s.incomplete_suffix = v,
-                ))
-                .child(text_field(
-                    "IP filter",
-                    &self.form.ip_filter,
-                    &errors,
-                    "ip_filter",
-                )),
-            SettingsTab::Connection => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(text_field(
-                    "Listen address",
-                    &self.form.listen_ip,
-                    &errors,
-                    "listen_ip",
-                ))
-                .child(text_field(
-                    "Listen port",
-                    &self.form.listen_port,
-                    &errors,
-                    "listen_port",
-                ))
-                .child(switch_row(
-                    "upnp",
-                    "UPnP port forward",
-                    self.upnp,
-                    &me,
-                    |s, v| s.upnp = v,
-                ))
-                .child(switch_row("dht", "DHT", self.dht, &me, |s, v| s.dht = v))
-                .child(switch_row(
-                    "lsd",
-                    "Local discovery",
-                    self.lsd,
-                    &me,
-                    |s, v| s.lsd = v,
-                ))
-                .child(Label::new("Encryption"))
-                .child(encryption_buttons(&me, self.encryption))
-                .child(Label::new(
-                    "Encryption: disabled sends plaintext only, prefer tries encryption \
-                     and falls back, required refuses plaintext. A change applies to \
-                     new connections only.",
-                ))
-                .child(Label::new(format!(
-                    "Peer exchange is always on (read-only{}).",
-                    if self.pex { "" } else { ", off in the daemon" }
-                )))
-                .child(Label::new(if self.proxy_shown.is_empty() {
-                    "No proxy saved.".to_owned()
-                } else {
-                    format!("Saved proxy {}", self.proxy_shown)
-                }))
-                .child(text_field(
-                    "Proxy URL",
-                    &self.form.proxy_edit,
-                    &errors,
-                    "proxy_edit",
-                ))
-                .child(switch_row(
-                    "clear-proxy",
-                    "Clear proxy",
-                    self.clear_proxy,
-                    &me,
-                    |s, v| s.clear_proxy = v,
-                ))
-                .child(Label::new(
-                    "Address, port and discovery switches apply on the next start.",
-                ))
-                .child(reset_button(&me, self.is_busy())),
-            SettingsTab::Speed => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(text_field(
-                    "Download limit (B/s)",
-                    &self.form.download_bps,
-                    &errors,
-                    "download_bps",
-                ))
-                .child(text_field(
-                    "Upload limit (B/s)",
-                    &self.form.upload_bps,
-                    &errors,
-                    "upload_bps",
-                ))
-                .child(switch_row(
-                    "alt-enabled",
-                    "Alternative speed limits",
-                    self.alt_enabled,
-                    &me,
-                    |s, v| s.alt_enabled = v,
-                ))
-                .child(text_field(
-                    "Alternative download (B/s)",
-                    &self.form.alt_down,
-                    &errors,
-                    "alt_down",
-                ))
-                .child(text_field(
-                    "Alternative upload (B/s)",
-                    &self.form.alt_up,
-                    &errors,
-                    "alt_up",
-                ))
-                .child(switch_row(
-                    "schedule-enabled",
-                    "Schedule alternative limits",
-                    self.schedule_enabled,
-                    &me,
-                    |s, v| s.schedule_enabled = v,
-                ))
-                .child(text_field(
-                    "Schedule start (minutes)",
-                    &self.form.schedule_start,
-                    &errors,
-                    "schedule_start",
-                ))
-                .child(text_field(
-                    "Schedule end (minutes)",
-                    &self.form.schedule_end,
-                    &errors,
-                    "schedule_end",
-                ))
-                .child(text_field(
-                    "Schedule days (bitmask)",
-                    &self.form.schedule_days,
-                    &errors,
-                    "schedule_days",
-                )),
-            SettingsTab::Folders => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(text_field(
-                    "Download folder",
-                    &self.form.download_folder,
-                    &errors,
-                    "download_folder",
-                ))
-                .child(text_field(
-                    "Completed folder",
-                    &self.form.completed_folder,
-                    &errors,
-                    "completed_folder",
-                )),
-            SettingsTab::Seeding => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(Label::new(
-                    "Blank turns the limit off. Seed time is minutes.",
-                ))
-                .child(text_field(
-                    "Ratio limit",
-                    &self.form.ratio_limit,
-                    &errors,
-                    "ratio_limit",
-                ))
-                .child(text_field(
-                    "Seed time (minutes)",
-                    &self.form.seed_minutes,
-                    &errors,
-                    "seed_minutes",
-                )),
-            SettingsTab::Advanced => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(Label::new("Timeouts"))
-                .child(range_field(
-                    "Connect timeout (s)",
-                    &self.form.connect_timeout,
-                    &errors,
-                    "connect_timeout",
-                    (CONNECT_TIMEOUT_SECS_MIN, CONNECT_TIMEOUT_SECS_MAX),
-                ))
-                .child(range_field(
-                    "Read/write timeout (s)",
-                    &self.form.read_write_timeout,
-                    &errors,
-                    "read_write_timeout",
-                    (READ_WRITE_TIMEOUT_SECS_MIN, READ_WRITE_TIMEOUT_SECS_MAX),
-                ))
-                .child(range_field(
-                    "Keep-alive (s)",
-                    &self.form.keep_alive,
-                    &errors,
-                    "keep_alive",
-                    (KEEP_ALIVE_SECS_MIN, KEEP_ALIVE_SECS_MAX),
-                ))
-                .child(range_field(
-                    "Magnet resolution timeout (s)",
-                    &self.form.magnet_timeout,
-                    &errors,
-                    "magnet_timeout",
-                    (
-                        MAGNET_RESOLUTION_TIMEOUT_SECS_MIN,
-                        MAGNET_RESOLUTION_TIMEOUT_SECS_MAX,
-                    ),
-                ))
-                .child(Label::new("Limits"))
-                .child(range_field(
-                    "Peer limit (per torrent)",
-                    &self.form.peer_limit,
-                    &errors,
-                    "peer_limit",
-                    (PEER_LIMIT_MIN, PEER_LIMIT_MAX),
-                ))
-                .child(range_field(
-                    "Connection limit (torrent starts at once)",
-                    &self.form.init_limit,
-                    &errors,
-                    "init_limit",
-                    (CONCURRENT_INIT_LIMIT_MIN, CONCURRENT_INIT_LIMIT_MAX),
-                ))
-                .child(range_field(
-                    "Upload slots (per torrent)",
-                    &self.form.upload_slots,
-                    &errors,
-                    "upload_slots",
-                    (UPLOAD_SLOTS_MIN, UPLOAD_SLOTS_MAX),
-                ))
-                .child(Label::new("Needs restart").size(LabelSize::Subtitle))
-                .child(range_field(
-                    "Concurrent handshakes",
-                    &self.form.max_handshakes,
-                    &errors,
-                    "max_handshakes",
-                    (MAX_CONCURRENT_HANDSHAKES_MIN, MAX_CONCURRENT_HANDSHAKES_MAX),
-                ))
-                .child(range_field(
-                    "Fastresume validation (0 = skip)",
-                    &self.form.fastresume_denom,
-                    &errors,
-                    "fastresume_denom",
-                    (
-                        FASTRESUME_VALIDATION_DENOM_MIN,
-                        FASTRESUME_VALIDATION_DENOM_MAX,
-                    ),
-                ))
-                .child(Label::new(
-                    "Handshake and fastresume values apply after a restart.",
-                )),
-            SettingsTab::WebUi | SettingsTab::Desktop => div(),
-        };
 
         let body = match self.tab {
             SettingsTab::WebUi => self.web_ui_body(&me, cx),
             SettingsTab::Desktop => self.desktop_body(&me, cx),
-            SettingsTab::Advanced => body.child(self.remote_section(cx)),
-            _ => body,
+            SettingsTab::Advanced => self.tab_cards(&me, &errors, &colors).child(
+                card(
+                    "Daemon",
+                    Some("Which rustTorrent engine this app talks to."),
+                    &colors,
+                )
+                .child(self.remote_section(cx)),
+            ),
+            _ => self.tab_cards(&me, &errors, &colors),
         };
-        // The form scrolls on its own; the Save bar stays pinned under it.
+
+        // Title and the tab strip share the header; no second nav column.
+        let header = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_2()
+            .px_6()
+            .pt_4()
+            .pb_2()
+            .border_b_1()
+            .border_color(colors.stroke_neutral_subtle)
+            .child(Label::new("Settings").size(LabelSize::Title))
+            .child(tab_strip(&me, self.tab, &colors));
+
+        // The form scrolls on its own; the action bar stays pinned under it.
         let form = div()
             .id("settings-form")
             .flex()
@@ -1412,77 +1649,23 @@ impl Render for SettingsScreen {
             .overflow_y_scroll()
             .px_6()
             .py_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .max_w(px(640.0))
-                    .child(
-                        div()
-                            .pb_2()
-                            .border_b_1()
-                            .border_color(colors.stroke_neutral_subtle)
-                            .child(Label::new(tab_title).size(LabelSize::Title)),
-                    )
-                    .child(body),
-            );
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(form);
-        if !self.tab.is_app_side() {
-            let save = cx.listener(|this, _: &ClickEvent, _window, cx| this.save(cx));
-            let mut bar = div()
-                .id("settings-actions")
-                .flex()
-                .flex_row()
-                .flex_none()
-                .items_center()
-                .gap_3()
-                .px_6()
-                .py_3()
-                .bg(colors.surface_dim)
-                .border_t_1()
-                .border_color(colors.stroke_neutral_subtle);
-            if let Some(message) = &self.error {
-                bar = bar.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(MessageBar::new(message.clone()).intent(MessageIntent::Error)),
-                );
-            } else if let Some(message) = &self.notice {
-                bar = bar.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Label::new(message.clone()).color(muted(&colors))),
-                );
-            } else {
-                bar = bar.child(div().flex_1());
-            }
-            bar = bar.child(
-                Button::new("settings-save")
-                    .label(if self.pending { "Saving…" } else { "Save" })
-                    .appearance(ButtonAppearance::Accent)
-                    .disabled(self.is_busy() || self.baseline.is_none())
-                    .on_click(save),
-            );
-            content = content.child(bar);
-        }
+            .child(div().flex().flex_col().gap_4().max_w(px(720.0)).child(body));
+        #[cfg(test)]
+        let form = form.debug_selector(|| "settings-form".into());
 
-        div()
+        let mut screen = div()
             .id("settings-screen")
             .flex()
-            .flex_row()
+            .flex_col()
             .size_full()
             .min_h_0()
-            .child(nav)
-            .child(content)
+            .min_w_0()
+            .child(header)
+            .child(form);
+        if !self.tab.is_app_side() {
+            screen = screen.child(self.action_bar(dirty, &colors, cx));
+        }
+        screen
     }
 }
 
@@ -1971,5 +2154,94 @@ mod tests {
             assert!(s.error().is_some(), "refused save must show the error bar");
             assert!(s.notice.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn edits_mark_the_form_dirty_and_revert_restores_the_snapshot(cx: &mut gpui::TestAppContext) {
+        let (runtime, server) = daemon(cx);
+        let screen = cx.new(SettingsScreen::new);
+        screen.read_with(cx, |s, cx| assert!(!s.is_dirty(cx), "nothing loaded"));
+        screen.update(cx, |screen, cx| screen.load(cx));
+        drive(cx, |cx| screen.read_with(cx, |s, _| !s.is_busy()));
+        screen.read_with(cx, |s, cx| assert!(!s.is_dirty(cx), "fresh load is clean"));
+        let ratio = screen.read_with(cx, |s, _| s.form.ratio_limit.clone());
+        ratio.update(cx, |field, cx| field.set_value("9", cx));
+        screen.update(cx, |screen, cx| {
+            screen.dht = !screen.dht;
+            cx.notify();
+        });
+        screen.read_with(cx, |s, cx| assert!(s.is_dirty(cx), "edits are dirty"));
+        screen.update(cx, |screen, cx| screen.revert(cx));
+        screen.read_with(cx, |s, cx| {
+            assert!(!s.is_dirty(cx), "revert restores the loaded snapshot");
+            assert_eq!(s.notice.as_deref(), Some(REVERTED_NOTICE));
+            let draft = s.draft(cx);
+            assert!(draft.dht);
+            assert!(
+                draft
+                    .changes(s.baseline.as_ref().unwrap())
+                    .unwrap()
+                    .is_empty()
+            );
+        });
+        let posts = runtime
+            .block_on(server.received_requests())
+            .unwrap()
+            .iter()
+            .filter(|req| req.method.as_str() == "POST" && req.url.path() != "/auth/login")
+            .count();
+        assert_eq!(posts, 0, "revert never posts");
+    }
+
+    #[gpui::test]
+    fn a_save_leaves_the_form_clean(cx: &mut gpui::TestAppContext) {
+        let (_runtime, _server) = daemon(cx);
+        let screen = cx.new(SettingsScreen::new);
+        screen.update(cx, |screen, cx| screen.load(cx));
+        drive(cx, |cx| screen.read_with(cx, |s, _| !s.is_busy()));
+        let ratio = screen.read_with(cx, |s, _| s.form.ratio_limit.clone());
+        ratio.update(cx, |field, cx| field.set_value("3.5", cx));
+        screen.read_with(cx, |s, cx| assert!(s.is_dirty(cx)));
+        screen.update(cx, |screen, cx| screen.save(cx));
+        drive(cx, |cx| {
+            screen.read_with(cx, |s, _| !s.is_busy() && s.notice.is_some())
+        });
+        // The fixture daemon still returns the old ratio, so the reload puts the
+        // form back on the daemon's values: clean, not dirty.
+        screen.read_with(cx, |s, cx| assert!(!s.is_dirty(cx)));
+    }
+
+    #[gpui::test]
+    fn every_tab_is_selectable_and_unknown_ids_are_ignored(cx: &mut gpui::TestAppContext) {
+        let screen = cx.new(SettingsScreen::new);
+        for &(tab, id, _) in SettingsTab::ALL.iter() {
+            if tab == SettingsTab::WebUi {
+                continue; // resets the app-side form, covered in desktop_settings
+            }
+            screen.update(cx, |screen, cx| screen.select_tab(id, cx));
+            screen.read_with(cx, |s, _| assert_eq!(s.tab(), tab));
+        }
+        screen.update(cx, |screen, cx| screen.select_tab("nope", cx));
+        screen.read_with(cx, |s, _| assert_eq!(s.tab(), SettingsTab::Desktop));
+    }
+
+    /// The tab strip sits over the form: no second nav column beside the shell's.
+    #[gpui::test]
+    fn the_form_starts_at_the_left_edge_under_a_tab_strip(cx: &mut gpui::TestAppContext) {
+        cx.update(fluent_core::Theme::init);
+        let (_screen, vcx) = cx.add_window_view(|_, cx| SettingsScreen::new(cx));
+        vcx.run_until_parked();
+        let form = vcx
+            .debug_bounds("settings-form")
+            .expect("settings form is painted");
+        assert!(
+            form.origin.x < px(1.0),
+            "the form must not sit behind a sub-nav column, got x = {:?}",
+            form.origin.x
+        );
+        assert!(
+            form.origin.y > px(40.0),
+            "the header and tab strip sit above it"
+        );
     }
 }
