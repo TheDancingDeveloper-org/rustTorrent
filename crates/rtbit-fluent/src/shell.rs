@@ -2,8 +2,8 @@
 
 use fluent_app::WindowTitle;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, ExternalPaths, IntoElement, Render,
-    SharedString, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, DragMoveEvent, Entity, ExternalPaths, IntoElement,
+    Render, SharedString, Subscription, Window, div, prelude::*, px,
 };
 use rtbit_ui_core::{Connection, Screen, Snapshot, StatusFilter};
 
@@ -23,7 +23,9 @@ use crate::screens::main_screen::{MainCommand, MainEvent};
 use crate::screens::rss::RssScreen;
 use crate::screens::settings::{SettingsEvent, SettingsScreen};
 use crate::widgets::app_toolbar::{self, Command, Entry, Slot};
-use crate::widgets::sidebar::{SIDEBAR_WIDTH, SideItem, muted, strip};
+use crate::widgets::sidebar::{
+    SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, SideItem, muted, strip,
+};
 use crate::widgets::status_bar::StatusBar;
 use crate::window_state::WindowState;
 
@@ -61,9 +63,25 @@ const NAV: [(&str, &str, Screen); 3] = [
 fn nav_icon(id: &str) -> &'static str {
     match id {
         "torrents" => "icons/download.svg",
-        "rss" => "icons/bell.svg",
+        "rss" => "icons/rss.svg",
         _ => "icons/settings.svg",
     }
+}
+
+/// What the sidebar splitter carries while it is dragged. It draws nothing under the
+/// pointer; the sidebar itself follows the drag.
+#[derive(Clone, Copy)]
+struct SidebarDrag;
+
+impl Render for SidebarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// A sidebar width the user may drag to, clamped to sensible bounds.
+fn clamp_sidebar_width(width: f32) -> f32 {
+    width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
 }
 
 /// Width of the filter box at the right end of the toolbar.
@@ -162,6 +180,10 @@ pub struct Shell {
     restore_screen: Option<Screen>,
     /// Where the current screen is remembered; `None` keeps nothing (tests).
     state_path: Option<std::path::PathBuf>,
+    /// Width of the left sidebar, set by dragging its splitter.
+    sidebar_width: f32,
+    /// The sidebar is folded away (View > Sidebar or the toolbar's first button).
+    sidebar_collapsed: bool,
 }
 
 impl Shell {
@@ -234,6 +256,8 @@ impl Shell {
             menu_ctx,
             restore_screen: None,
             state_path: None,
+            sidebar_width: SIDEBAR_WIDTH,
+            sidebar_collapsed: false,
         }
     }
 
@@ -636,6 +660,7 @@ impl Shell {
             Command::Refresh => self
                 .main
                 .update(cx, |m, cx| m.run(MainCommand::Refresh, cx)),
+            Command::ToggleSidebar => self.toggle_sidebar(cx),
             Command::ShowTorrents => self.select_screen("torrents", cx),
             Command::ShowRss => self.select_screen("rss", cx),
             Command::ShowSettings | Command::OpenSettings => self.select_screen("settings", cx),
@@ -674,8 +699,33 @@ impl Shell {
         });
     }
 
-    /// The app toolbar: command buttons on the left, the filter box on the right.
-    fn app_toolbar(&self, ctx: app_toolbar::Context, cx: &mut Context<Self>) -> AnyElement {
+    /// The sidebar's current width and whether it is collapsed.
+    #[must_use]
+    pub fn sidebar_layout(&self) -> (f32, bool) {
+        (self.sidebar_width, self.sidebar_collapsed)
+    }
+
+    /// Set the sidebar width, clamped between its minimum and maximum.
+    pub fn set_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let width = clamp_sidebar_width(width);
+        if (width - self.sidebar_width).abs() > f32::EPSILON {
+            self.sidebar_width = width;
+            cx.notify();
+        }
+    }
+
+    /// Collapse the sidebar, or expand it back to its last width.
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
+    /// The app toolbar: command buttons on the left, the filter box on the right. `None`
+    /// before sign-in, where none of its commands apply.
+    fn app_toolbar(&self, ctx: app_toolbar::Context, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !app_toolbar::toolbar_visible(ctx) {
+            return None;
+        }
         let colors = cx.theme().colors.clone();
         let weak = cx.weak_entity();
         let items = app_toolbar::TOOLBAR.iter().map(|slot| match *slot {
@@ -688,7 +738,7 @@ impl Shell {
             )
             .disabled(!command.enabled(ctx)),
         });
-        let strip = strip("app-toolbar", &colors);
+        let strip = strip("app-toolbar", &colors).h(px(app_toolbar::TOOLBAR_HEIGHT));
         #[cfg(test)]
         let strip = strip.debug_selector(|| "app-toolbar".into());
         strip
@@ -705,6 +755,7 @@ impl Shell {
                     .child(self.main.read(cx).filter_box())
             }))
             .into_any_element()
+            .into()
     }
 
     /// Whether the RSS screen has received a snapshot from the daemon.
@@ -886,15 +937,41 @@ impl Shell {
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(SIDEBAR_WIDTH))
+            .w(px(self.sidebar_width))
             .h_full()
             .bg(colors.surface_dim)
-            .border_r_1()
-            .border_color(colors.stroke_neutral_subtle)
             .child(list);
         #[cfg(test)]
         let sidebar = sidebar.debug_selector(|| "sidebar".into());
         sidebar.into_any_element()
+    }
+
+    /// The 1px rule between the sidebar and the content. A wider transparent grip over it
+    /// takes the drag; the row it sits in resizes the sidebar on the drag move.
+    fn sidebar_splitter(cx: &App) -> AnyElement {
+        let colors = &cx.theme().colors;
+        let line = colors.stroke_neutral_subtle;
+        let hover = colors.accent;
+        div()
+            .id("sidebar-splitter")
+            .relative()
+            .flex_none()
+            .w(px(1.0))
+            .h_full()
+            .bg(line)
+            .child(
+                div()
+                    .id("sidebar-splitter-grip")
+                    .absolute()
+                    .top_0()
+                    .left(px(-3.0))
+                    .w(px(7.0))
+                    .h_full()
+                    .cursor_col_resize()
+                    .hover(move |style| style.bg(hover.opacity(0.4)))
+                    .on_drag(SidebarDrag, |drag, _, _, cx| cx.new(|_| *drag)),
+            )
+            .into_any_element()
     }
 
     fn banner(id: &'static str, text: String, cx: &App) -> impl IntoElement {
@@ -917,7 +994,8 @@ impl Render for Shell {
         self.sync_menus(command_ctx, cx);
         let toolbar = self.app_toolbar(command_ctx, cx);
         let signed_in = !matches!(self.screen, Screen::Connect | Screen::Setup);
-        let sidebar = signed_in.then(|| self.sidebar(cx));
+        let sidebar = (signed_in && !self.sidebar_collapsed)
+            .then(|| [self.sidebar(cx), Self::sidebar_splitter(cx)]);
         let local_banner = self
             .local_banner(cx)
             .map(|text| Self::banner("local-daemon-banner", text, cx));
@@ -956,14 +1034,21 @@ impl Render for Shell {
             .min_h_0()
             .bg(colors.surface)
             .text_color(colors.on_neutral)
-            .child(toolbar)
+            .children(toolbar)
             .child(
                 div()
+                    .id("shell-panes")
                     .flex()
                     .flex_row()
                     .flex_1()
                     .min_h_0()
-                    .children(sidebar)
+                    .on_drag_move(cx.listener(
+                        |shell, event: &DragMoveEvent<SidebarDrag>, _, cx| {
+                            let width = event.event.position.x - event.bounds.left();
+                            shell.set_sidebar_width(f32::from(width), cx);
+                        },
+                    ))
+                    .children(sidebar.into_iter().flatten())
                     .child(
                         div()
                             .flex()
@@ -1378,7 +1463,7 @@ mod tests {
         mount_detail_routes(&runtime, &server, 3);
         let main = shell.read_with(cx, |s, _| s.main.clone());
         let (_root, vcx) = cx.add_window_view(|_, cx| {
-            fluent_app::workspace(cx)
+            crate::workspace(cx)
                 .content(shell.clone().into())
                 .status_bar(status.into())
         });
@@ -1766,7 +1851,7 @@ mod tests {
         let menu_bar = shell.read_with(cx, |s, _| s.menu_bar());
         let shell_view = shell.clone();
         let (_root, vcx) = cx.add_window_view(|_, cx| {
-            fluent_app::workspace(cx)
+            crate::workspace(cx)
                 .menu_bar(menu_bar)
                 .content(shell_view.into())
                 .status_bar(status.into())
@@ -2233,5 +2318,168 @@ mod tests {
                 "{command:?} must not leave Connect"
             );
         }
+    }
+
+    #[gpui::test]
+    fn the_toolbar_is_compact_once_signed_in_and_absent_on_connect(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        let bar = vcx
+            .debug_bounds("app-toolbar")
+            .expect("signed in: the toolbar is painted");
+        assert!(
+            bar.size.height <= px(36.0),
+            "toolbar is {:?} tall",
+            bar.size.height
+        );
+        shell.update(vcx, |s, cx| {
+            s.on_connect_event(ConnectEvent::SignedOut, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(shell.read_with(vcx, |s, _| s.screen()), Screen::Connect);
+        assert!(
+            vcx.debug_bounds("app-toolbar").is_none(),
+            "no toolbar on the Connect screen"
+        );
+    }
+
+    #[gpui::test]
+    fn the_status_bar_is_slim_in_the_window(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (_shell, vcx) = shell_window(cx, &runtime);
+        let bar = vcx.debug_bounds("status-bar").expect("status bar painted");
+        assert!(bar.size.height <= px(28.0), "status bar {:?}", bar.size);
+    }
+
+    #[gpui::test]
+    fn the_torrent_table_runs_to_the_status_bar_with_no_footer_or_inset(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (_shell, vcx) = shell_window(cx, &runtime);
+        let table = vcx.debug_bounds("torrent-table-area").unwrap();
+        let sidebar = vcx.debug_bounds("sidebar").unwrap();
+        let status = vcx.debug_bounds("status-bar").unwrap();
+        // No shortcut strip between the table and the status bar.
+        assert!(
+            (status.origin.y - table.bottom()).abs() <= px(1.0),
+            "table bottom {:?}, status top {:?}",
+            table.bottom(),
+            status.origin.y
+        );
+        // Flush against the 1px splitter: no inset padding around the table.
+        assert!(
+            (table.origin.x - (sidebar.right() + px(1.0))).abs() <= px(1.0),
+            "table left {:?}, sidebar right {:?}",
+            table.origin.x,
+            sidebar.right()
+        );
+    }
+
+    #[gpui::test]
+    fn the_sidebar_resizes_within_bounds_and_collapses(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        shell.update(vcx, |s, cx| s.set_sidebar_width(300.0, cx));
+        vcx.run_until_parked();
+        let sidebar = vcx.debug_bounds("sidebar").unwrap();
+        assert_eq!(sidebar.size.width, px(300.0));
+        shell.update(vcx, |s, cx| s.set_sidebar_width(10.0, cx));
+        assert_eq!(
+            shell.read_with(vcx, |s, _| s.sidebar_layout().0),
+            SIDEBAR_MIN_WIDTH
+        );
+        shell.update(vcx, |s, cx| s.set_sidebar_width(5000.0, cx));
+        assert_eq!(
+            shell.read_with(vcx, |s, _| s.sidebar_layout().0),
+            SIDEBAR_MAX_WIDTH
+        );
+
+        shell.update(vcx, |s, cx| s.run_command(Command::ToggleSidebar, cx));
+        vcx.run_until_parked();
+        assert!(shell.read_with(vcx, |s, _| s.sidebar_layout().1));
+        assert!(vcx.debug_bounds("sidebar").is_none(), "collapsed");
+        let table = vcx.debug_bounds("torrent-table-area").unwrap();
+        assert_eq!(
+            table.origin.x,
+            px(0.0),
+            "table fills the window when collapsed"
+        );
+
+        shell.update(vcx, |s, cx| s.run_command(Command::ToggleSidebar, cx));
+        vcx.run_until_parked();
+        let sidebar = vcx.debug_bounds("sidebar").expect("expanded again");
+        assert_eq!(sidebar.size.width, px(SIDEBAR_MAX_WIDTH), "keeps its width");
+    }
+
+    #[gpui::test]
+    fn dragging_the_splitter_resizes_the_sidebar(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        let sidebar = vcx.debug_bounds("sidebar").unwrap();
+        let y = sidebar.origin.y + px(200.0);
+        let start = gpui::point(sidebar.right(), y);
+        let end = gpui::point(sidebar.origin.x + px(320.0), y);
+        vcx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_move(
+            gpui::point(start.x + px(20.0), y),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        vcx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        let width = shell.read_with(vcx, |s, _| s.sidebar_layout().0);
+        assert!((width - 320.0).abs() <= 2.0, "dragged to {width}");
+    }
+
+    /// Every icon the window chrome uses resolves to its own bundled glyph, not the
+    /// generic fallback square.
+    #[test]
+    fn every_chrome_icon_is_a_specific_builtin() {
+        use gpui::AssetSource as _;
+        let assets = fluent_app::FluentAssets::new(None);
+        let generic = assets.load("icons/not-a-real-icon.svg").unwrap().unwrap();
+        let mut icons: Vec<&str> = NAV.iter().map(|(id, _, _)| nav_icon(id)).collect();
+        icons.extend(app_toolbar::TOOLBAR.iter().filter_map(|slot| match slot {
+            app_toolbar::Slot::Command(c) => c.icon(),
+            app_toolbar::Slot::Separator => None,
+        }));
+        icons.extend(
+            [
+                StatusFilter::All,
+                StatusFilter::Live,
+                StatusFilter::Paused,
+                StatusFilter::Error,
+                StatusFilter::Initializing,
+            ]
+            .map(crate::screens::main_screen::status_icon),
+        );
+        icons.extend([
+            crate::APP_ICON,
+            "icons/download.svg",
+            "icons/upload.svg",
+            "icons/signal.svg",
+        ]);
+        for icon in &icons {
+            let bytes = assets.load(icon).unwrap().unwrap();
+            assert_ne!(bytes, generic, "{icon} is not bundled");
+        }
+        // Distinct glyphs where they used to clash.
+        assert_eq!(nav_icon("rss"), "icons/rss.svg");
+        assert_eq!(
+            crate::screens::main_screen::status_icon(StatusFilter::Error),
+            "icons/error.svg"
+        );
+        assert_eq!(
+            crate::screens::main_screen::status_icon(StatusFilter::Initializing),
+            "icons/sync.svg"
+        );
+        let rss = assets.load(nav_icon("rss")).unwrap().unwrap();
+        let error = assets.load("icons/error.svg").unwrap().unwrap();
+        assert_ne!(rss, error, "RSS and Error no longer share a glyph");
     }
 }
