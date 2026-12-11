@@ -1,7 +1,7 @@
 //! rustTorrent native client on the fluent-gpui (Fluent 2) design system.
 //!
 //! Opens the `FluentApp` window: a `Workspace` with the Fluent title bar, the
-//! modal host, the shell (sidebar and screen routing) and the status bar.
+//! modal host, the menu bar, the shell (toolbar, sidebar and screen routing) and the status bar.
 
 use fluent_app::{FluentApp, WindowTitle};
 use gpui::{App, AppContext, Bounds, px, size};
@@ -89,8 +89,10 @@ pub fn run() {
             // `fluent_app::workspace` wires the frameless window's title bar (drag area,
             // caption buttons, connection status) and the `ModalHost` that renders
             // `ConfirmModal` and the other dialogs pushed on the `ModalStack`.
+            let menu_bar = shell.read(cx).menu_bar();
             let root = cx.new(|cx| {
                 fluent_app::workspace(cx)
+                    .menu_bar(menu_bar)
                     .content(shell.clone().into())
                     .status_bar(status.into())
             });

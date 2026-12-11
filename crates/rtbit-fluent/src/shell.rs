@@ -8,7 +8,10 @@ use gpui::{
 use rtbit_ui_core::{Connection, Screen, Snapshot, StatusFilter};
 
 use fluent_core::ThemeProvider as _;
-use fluent_layout::{MessageBar, MessageIntent, Toast, ToastStack};
+use fluent_layout::{
+    ContextMenuItem, MenuBar, MenuItemDef, MessageBar, MessageDialog, MessageIntent, ModalSize,
+    Toast, ToastStack, Toolbar, ToolbarItem,
+};
 use fluent_primitives::{Button, ButtonAppearance, Divider, Label, LabelSize};
 
 use crate::app_settings::SettingsStore;
@@ -16,10 +19,11 @@ use crate::daemon::DaemonNotice;
 use crate::local::{LocalDaemon, LocalEvent, LocalPhase};
 use crate::screens::MainScreen;
 use crate::screens::connect::{ConnectEvent, ConnectScreen};
-use crate::screens::main_screen::MainEvent;
+use crate::screens::main_screen::{MainCommand, MainEvent};
 use crate::screens::rss::RssScreen;
 use crate::screens::settings::{SettingsEvent, SettingsScreen};
-use crate::widgets::sidebar::{SIDEBAR_WIDTH, SideItem, muted};
+use crate::widgets::app_toolbar::{self, Command, Entry, Slot};
+use crate::widgets::sidebar::{SIDEBAR_WIDTH, SideItem, muted, strip};
 use crate::widgets::status_bar::StatusBar;
 use crate::window_state::WindowState;
 
@@ -60,6 +64,53 @@ fn nav_icon(id: &str) -> &'static str {
         "rss" => "icons/bell.svg",
         _ => "icons/settings.svg",
     }
+}
+
+/// Width of the filter box at the right end of the toolbar.
+const FILTER_WIDTH: f32 = 280.0;
+
+/// A click handler that runs `command` on the shell.
+fn run_on(
+    shell: &gpui::WeakEntity<Shell>,
+    command: Command,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static {
+    let shell = shell.clone();
+    move |_, _, cx| {
+        let _ = shell.update(cx, |shell, cx| shell.run_command(command, cx));
+    }
+}
+
+/// The menu bar's items for `ctx`, one list per top-level menu.
+fn menu_items(
+    ctx: app_toolbar::Context,
+    shell: &gpui::WeakEntity<Shell>,
+) -> Vec<(&'static str, Vec<ContextMenuItem>)> {
+    app_toolbar::MENUS
+        .iter()
+        .map(|(label, entries)| {
+            let items = entries
+                .iter()
+                .map(|entry| match *entry {
+                    Entry::Separator => MenuItemDef::separator(),
+                    Entry::Item(command) => {
+                        let item = MenuItemDef::action(command.label(), run_on(shell, command));
+                        let item = match command.shortcut() {
+                            Some(shortcut) => item.shortcut(shortcut),
+                            None => item,
+                        };
+                        item.disabled(!command.enabled(ctx))
+                    }
+                    Entry::Radio(command) => MenuItemDef::radio(
+                        command.label(),
+                        command.screen() == Some(ctx.screen),
+                        run_on(shell, command),
+                    )
+                    .disabled(!command.enabled(ctx)),
+                })
+                .collect();
+            (*label, items)
+        })
+        .collect()
 }
 
 /// Width of the sign-in / engine card on the pre-login screens.
@@ -103,6 +154,10 @@ pub struct Shell {
     lost_retry_secs: Option<u64>,
     _connect_events: Subscription,
     _main_events: Subscription,
+    _main_observer: Subscription,
+    menu_bar: Entity<MenuBar>,
+    /// What the menu bar's items were last built for.
+    menu_ctx: app_toolbar::Context,
     /// Screen to open on after the next successful sign-in, from the last session.
     restore_screen: Option<Screen>,
     /// Where the current screen is remembered; `None` keeps nothing (tests).
@@ -145,6 +200,19 @@ impl Shell {
                 shell.on_main_event(*event, cx);
             },
         );
+        let main_observer = cx.observe(&main, |_, _, cx| cx.notify());
+        let menu_ctx = app_toolbar::Context {
+            screen: Screen::Connect,
+            has_selection: false,
+        };
+        let weak = cx.weak_entity();
+        let menu_bar = cx.new(|cx| {
+            let mut bar = MenuBar::new(cx);
+            for (label, items) in menu_items(menu_ctx, &weak) {
+                bar = bar.menu(label, items);
+            }
+            bar
+        });
         Self {
             route: Route::Remote,
             local: None,
@@ -161,6 +229,9 @@ impl Shell {
             lost_retry_secs: None,
             _connect_events: connect_events,
             _main_events: main_events,
+            _main_observer: main_observer,
+            menu_bar,
+            menu_ctx,
             restore_screen: None,
             state_path: None,
         }
@@ -522,6 +593,118 @@ impl Shell {
         cx.notify();
     }
 
+    /// The menu bar, for `Workspace::menu_bar`.
+    #[must_use]
+    pub fn menu_bar(&self) -> Entity<MenuBar> {
+        self.menu_bar.clone()
+    }
+
+    /// What decides which commands are enabled right now.
+    fn command_context(&self, cx: &App) -> app_toolbar::Context {
+        app_toolbar::Context {
+            screen: self.screen,
+            has_selection: self.screen == Screen::Main && self.main.read(cx).has_selection(),
+        }
+    }
+
+    /// Run a menu or toolbar command. Each one goes to the handler its shortcut or context
+    /// menu uses; a command that does not apply in the current context is ignored.
+    pub fn run_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        if !command.enabled(self.command_context(cx)) {
+            return;
+        }
+        match command {
+            Command::AddFile | Command::AddMagnet => {
+                // The dialog is mounted in the main screen, so go there first.
+                if self.screen != Screen::Main {
+                    self.show(Screen::Main, cx);
+                }
+                self.main.update(cx, |main, cx| {
+                    if command == Command::AddMagnet {
+                        main.add_magnet(cx);
+                    } else {
+                        main.run(MainCommand::Add, cx);
+                    }
+                });
+            }
+            Command::Start => self.main.update(cx, |m, cx| m.run(MainCommand::Start, cx)),
+            Command::Pause => self.main.update(cx, |m, cx| m.run(MainCommand::Pause, cx)),
+            Command::Delete => self.main.update(cx, |m, cx| m.run(MainCommand::Delete, cx)),
+            Command::SelectAll => self
+                .main
+                .update(cx, |m, cx| m.run(MainCommand::SelectAll, cx)),
+            Command::Refresh => self
+                .main
+                .update(cx, |m, cx| m.run(MainCommand::Refresh, cx)),
+            Command::ShowTorrents => self.select_screen("torrents", cx),
+            Command::ShowRss => self.select_screen("rss", cx),
+            Command::ShowSettings | Command::OpenSettings => self.select_screen("settings", cx),
+            Command::DesktopSettings => {
+                self.select_screen("settings", cx);
+                self.settings
+                    .update(cx, |settings, cx| settings.select_tab("desktop", cx));
+            }
+            Command::About => {
+                MessageDialog::new(
+                    "About rustTorrent",
+                    format!("rustTorrent {}", env!("CARGO_PKG_VERSION")),
+                )
+                .dismiss_label("Close")
+                .show(ModalSize::Fit, cx);
+            }
+            Command::Exit => cx.quit(),
+        }
+        cx.notify();
+    }
+
+    /// Rebuild the menu bar's items when what they depend on changed.
+    fn sync_menus(&mut self, ctx: app_toolbar::Context, cx: &mut Context<Self>) {
+        if ctx == self.menu_ctx {
+            return;
+        }
+        self.menu_ctx = ctx;
+        let weak = cx.weak_entity();
+        self.menu_bar.update(cx, |bar, cx| {
+            for (def, (_, items)) in bar.menus.iter_mut().zip(menu_items(ctx, &weak)) {
+                def.items = items;
+            }
+            cx.notify();
+        });
+    }
+
+    /// The app toolbar: command buttons on the left, the filter box on the right.
+    fn app_toolbar(&self, ctx: app_toolbar::Context, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let weak = cx.weak_entity();
+        let items = app_toolbar::TOOLBAR.iter().map(|slot| match *slot {
+            Slot::Separator => ToolbarItem::separator(),
+            Slot::Command(command) => ToolbarItem::action_with_icon(
+                format!("toolbar-{}", command.label().to_lowercase()),
+                command.label(),
+                command.icon().unwrap_or_default(),
+                run_on(&weak, command),
+            )
+            .disabled(!command.enabled(ctx)),
+        });
+        let strip = strip("app-toolbar", &colors);
+        #[cfg(test)]
+        let strip = strip.debug_selector(|| "app-toolbar".into());
+        strip
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Toolbar::new().id("app-toolbar-items").items(items)),
+            )
+            .children(app_toolbar::filter_visible(ctx).then(|| {
+                div()
+                    .w(px(FILTER_WIDTH))
+                    .flex_none()
+                    .child(self.main.read(cx).filter_box())
+            }))
+            .into_any_element()
+    }
+
     /// The screen currently shown.
     #[must_use]
     pub fn screen(&self) -> Screen {
@@ -705,6 +888,9 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let command_ctx = self.command_context(cx);
+        self.sync_menus(command_ctx, cx);
+        let toolbar = self.app_toolbar(command_ctx, cx);
         let signed_in = !matches!(self.screen, Screen::Connect | Screen::Setup);
         let sidebar = signed_in.then(|| self.sidebar(cx));
         let local_banner = self
@@ -740,22 +926,30 @@ impl Render for Shell {
                 window.refresh();
             }))
             .flex()
-            .flex_row()
+            .flex_col()
             .size_full()
             .min_h_0()
             .bg(colors.surface)
             .text_color(colors.on_neutral)
-            .children(sidebar)
+            .child(toolbar)
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .flex_1()
-                    .min_w_0()
                     .min_h_0()
-                    .children(local_banner)
-                    .children(lost_banner)
-                    .child(self.body(cx)),
+                    .children(sidebar)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .children(local_banner)
+                            .children(lost_banner)
+                            .child(self.body(cx)),
+                    ),
             )
     }
 }
@@ -765,6 +959,8 @@ mod tests {
     use std::time::Duration;
 
     use gpui::TestAppContext;
+
+    use crate::widgets::app_toolbar::{self, Command, Entry};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1526,5 +1722,209 @@ mod tests {
         assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Connect);
         let phase = local.read_with(cx, |l, _| l.phase().clone());
         assert!(phase.hint().unwrap().contains("keychain"));
+    }
+
+    /// A window around the shell, as `run` builds it, with the menu bar mounted.
+    fn shell_window<'a>(
+        cx: &'a mut TestAppContext,
+        runtime: &tokio::runtime::Runtime,
+    ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
+        cx.update(|app| {
+            fluent_core::Theme::init(app);
+            fluent_layout::ModalStack::init(app);
+            fluent_layout::ToastStack::init(app);
+            fluent_primitives::install_focus_keybindings(app);
+            crate::screens::main_screen::bind_keys(app);
+        });
+        let (shell, status, _server) = signed_in(cx, runtime);
+        let menu_bar = shell.read_with(cx, |s, _| s.menu_bar());
+        let shell_view = shell.clone();
+        let (_root, vcx) = cx.add_window_view(|_, cx| {
+            fluent_app::workspace(cx)
+                .menu_bar(menu_bar)
+                .content(shell_view.into())
+                .status_bar(status.into())
+        });
+        let main = shell.read_with(vcx, |s, _| s.main.clone());
+        drive_window(vcx, |cx| main.read_with(cx, |m, _| m.torrent_count() > 0));
+        (shell, vcx)
+    }
+
+    /// Every command that opens or changes something, as a `(command, outcome)` probe.
+    fn enabled_commands(shell: &Entity<Shell>, cx: &mut gpui::VisualTestContext) -> Vec<Command> {
+        let ctx = shell.read_with(cx, |s, cx| s.command_context(cx));
+        app_toolbar::MENUS
+            .iter()
+            .flat_map(|(_, entries)| entries.iter())
+            .filter_map(|entry| match entry {
+                Entry::Item(c) | Entry::Radio(c) => Some(*c),
+                Entry::Separator => None,
+            })
+            .filter(|c| c.enabled(ctx))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn the_connect_screen_enables_only_exit_view_and_about(cx: &mut TestAppContext) {
+        cx.update(fluent_core::Theme::init);
+        let (shell, _status) = shell(cx);
+        let ctx = shell.read_with(cx, |s, cx| s.command_context(cx));
+        assert_eq!(ctx.screen, Screen::Connect);
+        for command in [
+            Command::AddFile,
+            Command::AddMagnet,
+            Command::Start,
+            Command::Pause,
+            Command::Delete,
+            Command::SelectAll,
+            Command::Refresh,
+            Command::OpenSettings,
+            Command::DesktopSettings,
+        ] {
+            assert!(!command.enabled(ctx), "{command:?} while disconnected");
+        }
+        // A disabled command is ignored: nothing navigates and no dialog opens.
+        shell.update(cx, |s, cx| s.run_command(Command::AddFile, cx));
+        assert_eq!(shell.read_with(cx, |s, _| s.screen()), Screen::Connect);
+        let main = shell.read_with(cx, |s, _| s.main.clone());
+        assert!(!main.read_with(cx, |m, _| m.add_open()));
+    }
+
+    #[gpui::test]
+    fn signed_in_enablement_follows_screen_and_selection(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        let main = shell.read_with(vcx, |s, _| s.main.clone());
+        shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+        let rows = |c: &mut gpui::VisualTestContext| enabled_commands(&shell, c);
+        // Torrents, nothing selected: no row commands.
+        assert!(!rows(vcx).contains(&Command::Delete));
+        assert!(rows(vcx).contains(&Command::SelectAll));
+        // Select a row: the row commands turn on.
+        main.update(vcx, |m, cx| m.open_detail_for_test("3", cx));
+        for command in [Command::Start, Command::Pause, Command::Delete] {
+            assert!(rows(vcx).contains(&command), "{command:?} with a selection");
+        }
+        // Off the Torrents screen the selection no longer counts.
+        for id in ["rss", "settings"] {
+            shell.update(vcx, |s, cx| s.select_screen(id, cx));
+            let enabled = rows(vcx);
+            for command in [
+                Command::Start,
+                Command::Pause,
+                Command::Delete,
+                Command::SelectAll,
+                Command::Refresh,
+            ] {
+                assert!(!enabled.contains(&command), "{command:?} on {id}");
+            }
+            assert!(enabled.contains(&Command::AddFile));
+        }
+    }
+
+    #[gpui::test]
+    fn add_from_another_screen_switches_to_torrents_and_opens_the_dialog(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for command in [Command::AddFile, Command::AddMagnet] {
+            let (shell, vcx) = shell_window(cx, &runtime);
+            shell.update(vcx, |s, cx| s.select_screen("settings", cx));
+            shell.update(vcx, |s, cx| s.run_command(command, cx));
+            assert_eq!(shell.read_with(vcx, |s, _| s.screen()), Screen::Main);
+            let main = shell.read_with(vcx, |s, _| s.main.clone());
+            assert!(main.read_with(vcx, |m, _| m.add_open()), "{command:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn view_and_tools_commands_switch_screens(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        for (command, screen) in [
+            (Command::ShowRss, Screen::Rss),
+            (Command::OpenSettings, Screen::Settings),
+            (Command::ShowTorrents, Screen::Main),
+            (Command::ShowSettings, Screen::Settings),
+        ] {
+            shell.update(vcx, |s, cx| s.run_command(command, cx));
+            assert_eq!(
+                shell.read_with(vcx, |s, _| s.screen()),
+                screen,
+                "{command:?}"
+            );
+        }
+        shell.update(vcx, |s, cx| s.run_command(Command::ShowTorrents, cx));
+        shell.update(vcx, |s, cx| s.run_command(Command::DesktopSettings, cx));
+        assert_eq!(shell.read_with(vcx, |s, _| s.screen()), Screen::Settings);
+        let tab = shell.read_with(vcx, |s, cx| s.settings.read(cx).tab());
+        assert_eq!(tab, crate::screens::settings::SettingsTab::Desktop);
+    }
+
+    #[gpui::test]
+    fn about_opens_a_modal_with_the_version(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        assert!(vcx.update(|_, cx| fluent_layout::ModalStack::is_empty(cx)));
+        shell.update(vcx, |s, cx| s.run_command(Command::About, cx));
+        assert!(!vcx.update(|_, cx| fluent_layout::ModalStack::is_empty(cx)));
+    }
+
+    #[gpui::test]
+    fn the_menu_bar_follows_the_current_screen(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        let bar = shell.read_with(vcx, |s, _| s.menu_bar());
+        let labels: Vec<_> = bar.read_with(vcx, |b, _| {
+            b.menus.iter().map(|m| m.label.to_string()).collect()
+        });
+        assert_eq!(labels, ["&File", "&Edit", "&View", "&Tools", "&Help"]);
+        for (id, selected) in [("rss", Screen::Rss), ("torrents", Screen::Main)] {
+            shell.update(vcx, |s, cx| s.select_screen(id, cx));
+            vcx.run_until_parked();
+            let ctx = shell.read_with(vcx, |s, cx| s.command_context(cx));
+            assert_eq!(ctx.screen, selected);
+            assert_eq!(
+                shell.read_with(vcx, |s, _| s.menu_ctx.screen),
+                selected,
+                "menu items rebuilt for the new screen"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn one_toolbar_along_the_top_and_none_in_the_main_screen(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (_shell, vcx) = shell_window(cx, &runtime);
+        assert!(
+            vcx.debug_bounds("app-toolbar").is_some(),
+            "the shell paints the app toolbar"
+        );
+        // The main screen on its own paints no toolbar of its own.
+        let status = vcx.new(|_| StatusBar::new());
+        let (_main, mvcx) = vcx.add_window_view(|_, cx| MainScreen::new(status, cx));
+        mvcx.run_until_parked();
+        assert!(mvcx.debug_bounds("app-toolbar").is_none());
+        assert!(mvcx.debug_bounds("torrent-toolbar").is_none());
+    }
+
+    /// Ctrl+F reaches the filter box the shell's toolbar paints for the main screen.
+    #[gpui::test]
+    fn ctrl_f_focuses_the_toolbar_filter_box(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("ctrl-f");
+        let main = shell.read_with(vcx, |s, _| s.main.clone());
+        let filter = main.read_with(vcx, |m, _| m.filter_box());
+        let focused =
+            vcx.update(|window, cx| gpui::Focusable::focus_handle(&filter, cx).is_focused(window));
+        assert!(focused, "Ctrl+F must focus the filter box");
     }
 }

@@ -9,6 +9,12 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+### Added
+
+- rtbit-fluent: a menu bar (File, Edit, View, Tools, Help) and an icon toolbar along the
+  top of every screen. Commands that do not apply are disabled, Add works from any
+  screen, and the filter box moved into the toolbar.
+
 ## [0.2.0-beta.5] - 2026-11-03
 
 ### Added
