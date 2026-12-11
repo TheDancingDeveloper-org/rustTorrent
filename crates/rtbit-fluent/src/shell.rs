@@ -1765,7 +1765,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_connect_screen_enables_only_exit_view_and_about(cx: &mut TestAppContext) {
+    fn the_connect_screen_enables_only_exit_and_about(cx: &mut TestAppContext) {
         cx.update(fluent_core::Theme::init);
         let (shell, _status) = shell(cx);
         let ctx = shell.read_with(cx, |s, cx| s.command_context(cx));
@@ -1780,6 +1780,9 @@ mod tests {
             Command::Refresh,
             Command::OpenSettings,
             Command::DesktopSettings,
+            Command::ShowTorrents,
+            Command::ShowRss,
+            Command::ShowSettings,
         ] {
             assert!(!command.enabled(ctx), "{command:?} while disconnected");
         }
@@ -1926,5 +1929,27 @@ mod tests {
         let focused =
             vcx.update(|window, cx| gpui::Focusable::focus_handle(&filter, cx).is_focused(window));
         assert!(focused, "Ctrl+F must focus the filter box");
+    }
+
+    /// View > Settings (and the other screen commands) must not leave the Connect screen,
+    /// whatever the menu's disabled flag says.
+    #[gpui::test]
+    fn view_commands_on_connect_leave_the_shell_on_connect(cx: &mut TestAppContext) {
+        cx.update(fluent_core::Theme::init);
+        let (shell, _status) = shell(cx);
+        for command in [
+            Command::ShowSettings,
+            Command::ShowRss,
+            Command::ShowTorrents,
+            Command::OpenSettings,
+            Command::DesktopSettings,
+        ] {
+            shell.update(cx, |s, cx| s.run_command(command, cx));
+            assert_eq!(
+                shell.read_with(cx, |s, _| s.screen()),
+                Screen::Connect,
+                "{command:?} must not leave Connect"
+            );
+        }
     }
 }

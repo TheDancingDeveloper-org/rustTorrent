@@ -101,12 +101,14 @@ impl Command {
     pub fn enabled(self, ctx: Context) -> bool {
         match self {
             // Always available, signed in or not.
-            Self::Exit | Self::About | Self::ShowTorrents | Self::ShowRss | Self::ShowSettings => {
-                true
-            }
-            Self::AddFile | Self::AddMagnet | Self::OpenSettings | Self::DesktopSettings => {
-                ctx.connected()
-            }
+            Self::Exit | Self::About => true,
+            Self::AddFile
+            | Self::AddMagnet
+            | Self::OpenSettings
+            | Self::DesktopSettings
+            | Self::ShowTorrents
+            | Self::ShowRss
+            | Self::ShowSettings => ctx.connected(),
             Self::SelectAll | Self::Refresh => ctx.connected() && ctx.on_torrents(),
             Self::Start | Self::Pause | Self::Delete => {
                 ctx.connected() && ctx.on_torrents() && ctx.has_selection
@@ -251,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_only_exit_about_and_view_are_enabled() {
+    fn disconnected_only_exit_and_about_are_enabled() {
         let all = [
             Command::AddFile,
             Command::AddMagnet,
@@ -275,17 +277,7 @@ mod tests {
                     has_selection,
                 };
                 let enabled: Vec<_> = all.into_iter().filter(|c| c.enabled(ctx)).collect();
-                assert_eq!(
-                    enabled,
-                    [
-                        Command::Exit,
-                        Command::ShowTorrents,
-                        Command::ShowRss,
-                        Command::ShowSettings,
-                        Command::About
-                    ],
-                    "{ctx:?}"
-                );
+                assert_eq!(enabled, [Command::Exit, Command::About], "{ctx:?}");
                 assert!(!filter_visible(ctx));
             }
         }
