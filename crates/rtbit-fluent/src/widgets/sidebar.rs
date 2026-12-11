@@ -14,6 +14,10 @@ use gpui::{
 
 /// Width of the shell's left sidebar.
 pub const SIDEBAR_WIDTH: f32 = 220.0;
+/// Narrowest the sidebar can be dragged to.
+pub const SIDEBAR_MIN_WIDTH: f32 = 160.0;
+/// Widest the sidebar can be dragged to.
+pub const SIDEBAR_MAX_WIDTH: f32 = 420.0;
 /// Width of a screen's own sub-navigation (Settings).
 pub const SUBNAV_WIDTH: f32 = 200.0;
 

@@ -29,6 +29,15 @@ pub const WINDOW_TITLE: &str = "rustTorrent";
 pub const WINDOW_SIZE: (f32, f32) = (1280.0, 800.0);
 /// Smallest window the layout (sidebar, toolbar, table) stays usable at.
 pub const WINDOW_MIN_SIZE: (f32, f32) = (860.0, 560.0);
+/// The app icon at the leading edge of the title bar.
+pub const APP_ICON: &str = "icons/logo.svg";
+
+/// `fluent_app::workspace` (title bar following `WindowTitle`, modal host) with the app
+/// icon in the title bar.
+pub fn workspace(cx: &mut gpui::Context<fluent_layout::Workspace>) -> fluent_layout::Workspace {
+    let bar = cx.new(|cx| fluent_app::TitleBar::from_window_title(cx).icon(APP_ICON));
+    fluent_app::workspace(cx).title_bar(bar.into())
+}
 
 /// Open the rustTorrent window: frameless `FluentApp` with the fluent title bar.
 pub fn run() {
@@ -91,7 +100,7 @@ pub fn run() {
             // `ConfirmModal` and the other dialogs pushed on the `ModalStack`.
             let menu_bar = shell.read(cx).menu_bar();
             let root = cx.new(|cx| {
-                fluent_app::workspace(cx)
+                workspace(cx)
                     .menu_bar(menu_bar)
                     .content(shell.clone().into())
                     .status_bar(status.into())

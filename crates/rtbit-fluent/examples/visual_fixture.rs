@@ -343,7 +343,7 @@ fn main() {
 
         let menu_bar = shell.read(cx).menu_bar();
         let root = cx.new(|cx| {
-            fluent_app::workspace(cx)
+            rtbit_fluent::workspace(cx)
                 .menu_bar(menu_bar)
                 .content(shell.clone().into())
                 .status_bar(status.into())

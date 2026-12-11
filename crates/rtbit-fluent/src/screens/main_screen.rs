@@ -92,9 +92,6 @@ pub const KEY_CONTEXT: &str = "MainScreen";
 /// stay with a focused text field.
 const OUTSIDE_TEXT_INPUT: &str = "MainScreen && !TextInput";
 
-/// One line listing the shortcuts, shown under the table.
-pub const SHORTCUT_HELP: &str = "Ctrl+O add · Ctrl+V paste magnet · Space pause/resume · Delete remove · Ctrl+A select all · Ctrl+F filter · F5 refresh · Shift+F10 menu";
-
 /// Height of the bottom detail pane.
 const DETAIL_HEIGHT: f32 = 260.0;
 
@@ -1430,6 +1427,7 @@ impl MainScreen {
         let resize_me = me.clone();
         let mut table = DataTable::new()
             .id("torrent-table")
+            .borderless(true)
             .fill_height(true)
             .empty_message(NO_TORRENTS)
             .columns(columns)
@@ -1643,13 +1641,13 @@ fn state_tone(torrent: &Torrent) -> StateTone {
     }
 }
 
-fn status_icon(status: StatusFilter) -> &'static str {
+pub(crate) fn status_icon(status: StatusFilter) -> &'static str {
     match status {
         StatusFilter::All => "icons/list_tree.svg",
         StatusFilter::Live => "icons/download.svg",
         StatusFilter::Paused => "icons/pause.svg",
-        StatusFilter::Error => "icons/bell.svg",
-        StatusFilter::Initializing => "icons/spinner.svg",
+        StatusFilter::Error => "icons/error.svg",
+        StatusFilter::Initializing => "icons/sync.svg",
     }
 }
 
@@ -1743,7 +1741,6 @@ impl Render for MainScreen {
         }
 
         let me = cx.entity();
-        let colors = cx.theme().colors.clone();
         let components = &cx.theme().components;
         let (header_height, row_height) = (
             px(components.content_tab_strip_height),
@@ -1850,7 +1847,6 @@ impl Render for MainScreen {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p_2()
             .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
                 if screen.handle_table_key(event, cx) {
                     cx.stop_propagation();
@@ -1887,21 +1883,6 @@ impl Render for MainScreen {
         if self.detail_open {
             root = root.child(self.detail_split(cx));
         }
-        root = root.child(
-            div()
-                .id("shortcut-help")
-                .flex_none()
-                .px_3()
-                .py_1()
-                .border_t_1()
-                .border_color(colors.stroke_neutral_subtle)
-                .child(
-                    Label::new(SHORTCUT_HELP)
-                        .size(LabelSize::Caption)
-                        .color(muted(&colors))
-                        .truncate(),
-                ),
-        );
         if let Some(menu) = &self.menu {
             root = root.child(menu.clone());
         }

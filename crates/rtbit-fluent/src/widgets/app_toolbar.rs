@@ -23,6 +23,8 @@ pub enum Command {
     OpenSettings,
     Refresh,
     DesktopSettings,
+    /// Collapse or expand the left sidebar (View menu and the toolbar's first button).
+    ToggleSidebar,
     About,
 }
 
@@ -65,14 +67,19 @@ impl Command {
             Self::ShowSettings | Self::OpenSettings => "Settings",
             Self::Refresh => "Refresh",
             Self::DesktopSettings => "Desktop settings",
+            Self::ToggleSidebar => "Sidebar",
             Self::About => "About rustTorrent",
         }
     }
 
-    /// The toolbar button's text: the menu label without its trailing ellipsis.
+    /// The toolbar button's short text. The full menu label stays the accessible name.
     #[must_use]
     pub fn toolbar_label(self) -> &'static str {
-        self.label().trim_end_matches('…')
+        match self {
+            Self::AddFile => "Add",
+            Self::AddMagnet => "Magnet",
+            _ => self.label().trim_end_matches('…'),
+        }
     }
 
     /// Fluent SVG icon for the toolbar; `None` for menu-only commands.
@@ -80,12 +87,12 @@ impl Command {
     pub fn icon(self) -> Option<&'static str> {
         match self {
             Self::AddFile => Some("icons/add.svg"),
-            // fluent-app bundles no link icon; paste suits a magnet link taken from the clipboard.
-            Self::AddMagnet => Some("icons/paste.svg"),
+            Self::AddMagnet => Some("icons/link.svg"),
             Self::Start => Some("icons/play.svg"),
             Self::Pause => Some("icons/pause.svg"),
             Self::Delete => Some("icons/dismiss.svg"),
             Self::OpenSettings => Some("icons/settings.svg"),
+            Self::ToggleSidebar => Some("icons/panel_open.svg"),
             _ => None,
         }
     }
@@ -112,6 +119,7 @@ impl Command {
             | Self::AddMagnet
             | Self::OpenSettings
             | Self::DesktopSettings
+            | Self::ToggleSidebar
             | Self::ShowTorrents
             | Self::ShowRss
             | Self::ShowSettings => ctx.connected(),
@@ -167,6 +175,7 @@ pub const MENUS: [(&str, &[Entry]); 5] = [
             Entry::Radio(Command::ShowRss),
             Entry::Radio(Command::ShowSettings),
             Entry::Separator,
+            Entry::Item(Command::ToggleSidebar),
             Entry::Item(Command::Refresh),
         ],
     ),
@@ -193,8 +202,17 @@ impl Command {
     }
 }
 
+/// Height of the compact desktop toolbar strip along the top of the window.
+pub const TOOLBAR_HEIGHT: f32 = 34.0;
+const _: () = assert!(
+    TOOLBAR_HEIGHT <= 36.0,
+    "WI-5478: keep the strip at most 36px"
+);
+
 /// The toolbar layout.
-pub const TOOLBAR: [Slot; 9] = [
+pub const TOOLBAR: [Slot; 11] = [
+    Slot::Command(Command::ToggleSidebar),
+    Slot::Separator,
     Slot::Command(Command::AddFile),
     Slot::Command(Command::AddMagnet),
     Slot::Separator,
@@ -205,6 +223,12 @@ pub const TOOLBAR: [Slot; 9] = [
     Slot::Separator,
     Slot::Command(Command::OpenSettings),
 ];
+
+/// Whether the toolbar is shown at all: the pre-login screens have nothing it can run.
+#[must_use]
+pub fn toolbar_visible(ctx: Context) -> bool {
+    ctx.connected()
+}
 
 /// Whether the filter box is shown (it filters the torrent table only).
 #[must_use]
@@ -274,6 +298,7 @@ mod tests {
             Command::OpenSettings,
             Command::Refresh,
             Command::DesktopSettings,
+            Command::ToggleSidebar,
             Command::About,
         ];
         for screen in [Screen::Connect, Screen::Setup] {
@@ -285,6 +310,7 @@ mod tests {
                 let enabled: Vec<_> = all.into_iter().filter(|c| c.enabled(ctx)).collect();
                 assert_eq!(enabled, [Command::Exit, Command::About], "{ctx:?}");
                 assert!(!filter_visible(ctx));
+                assert!(!toolbar_visible(ctx), "no toolbar before sign-in");
             }
         }
     }
@@ -314,7 +340,7 @@ mod tests {
                 Slot::Separator => None,
             })
             .collect();
-        assert_eq!(commands.len(), 6);
+        assert_eq!(commands.len(), 7);
         for command in commands {
             let label = command.toolbar_label();
             assert!(!label.trim().is_empty(), "{command:?}");
@@ -323,7 +349,27 @@ mod tests {
                 "{command:?}: no ellipsis on a button"
             );
             assert!(command.icon().is_some(), "{command:?} needs an icon");
+            assert!(
+                label.chars().count() <= 8,
+                "{command:?}: keep {label:?} short"
+            );
         }
+    }
+
+    #[test]
+    fn the_toolbar_is_compact_and_shows_on_every_signed_in_screen() {
+        for screen in SCREENS {
+            let ctx = Context {
+                screen,
+                has_selection: false,
+            };
+            assert_eq!(toolbar_visible(ctx), ctx.connected(), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn add_magnet_uses_the_link_icon() {
+        assert_eq!(Command::AddMagnet.icon(), Some("icons/link.svg"));
     }
 
     /// An icon the asset source does not bundle falls back to a generic filled square.
@@ -346,6 +392,7 @@ mod tests {
             Command::OpenSettings,
             Command::Refresh,
             Command::DesktopSettings,
+            Command::ToggleSidebar,
             Command::About,
         ];
         for command in commands {
