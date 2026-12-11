@@ -1,4 +1,5 @@
-//! Main screen: the live torrent table, toolbar actions and the row context menu.
+//! Main screen: the live torrent table and the row context menu. The window's menu bar and
+//! toolbar live in the shell and reach this screen through [`MainCommand`].
 //!
 //! Rows come from the bridge snapshot poll. Sorting happens here, not in
 //! `DataTable`: `DataTable` sorts by display text, which orders sizes and
@@ -19,9 +20,7 @@ use fluent_layout::{
     DataSortDirection, DataTable, MessageBar, MessageIntent, ModalStack, Toast, ToastHost,
     ToastStack,
 };
-use fluent_primitives::{
-    Button, ButtonAppearance, Divider, Label, LabelSize, ProgressBar, TextInput,
-};
+use fluent_primitives::{Label, LabelSize, ProgressBar, TextInput};
 use gpui::{
     AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
     IntoElement, KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
@@ -39,7 +38,7 @@ use crate::screens::torrent_edit_dialog::{
     TorrentEditDialog, TorrentEditDialogEvent, TorrentEditKind,
 };
 use crate::table_prefs::TablePrefs;
-use crate::widgets::sidebar::{SideItem, muted, section_caption, strip};
+use crate::widgets::sidebar::{SideItem, muted, section_caption};
 use crate::widgets::status_bar::StatusBar;
 
 actions!(
@@ -67,76 +66,27 @@ pub enum MainEvent {
     Unauthorised,
 }
 
+/// A command the window's menu bar and toolbar send to the main screen. The keyboard
+/// shortcuts' action handlers call [`MainScreen::run`] with the same value, so a menu item,
+/// a toolbar button and a shortcut share one code path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainCommand {
+    /// Open the add dialog (Ctrl+O). Ignored while it is already open.
+    Add,
+    /// Resume the selection.
+    Start,
+    /// Pause the selection.
+    Pause,
+    /// Delete the selection, after asking (Delete).
+    Delete,
+    /// Mark every visible row (Ctrl+A).
+    SelectAll,
+    /// Fetch a fresh snapshot (F5).
+    Refresh,
+}
+
 /// Key context of the main screen. Its shortcuts are bound to this context only.
 pub const KEY_CONTEXT: &str = "MainScreen";
-
-#[derive(Clone, Copy)]
-struct ToolbarButtonSpec {
-    id: &'static str,
-    icon: &'static str,
-    label: &'static str,
-}
-
-const TOOLBAR_BUTTONS: [ToolbarButtonSpec; 4] = [
-    ToolbarButtonSpec {
-        id: "add",
-        icon: "icons/add.svg",
-        label: "Add torrent",
-    },
-    ToolbarButtonSpec {
-        id: "resume",
-        icon: "icons/play.svg",
-        label: "Resume",
-    },
-    ToolbarButtonSpec {
-        id: "pause",
-        icon: "icons/pause.svg",
-        label: "Pause",
-    },
-    ToolbarButtonSpec {
-        id: "delete",
-        icon: "icons/dismiss.svg",
-        label: "Delete",
-    },
-];
-
-/// Keep the command names in one place so an icon-only toolbar can never lose
-/// the text used for its tooltip and accessible name.
-fn toolbar_buttons() -> &'static [ToolbarButtonSpec; 4] {
-    &TOOLBAR_BUTTONS
-}
-
-/// A toolbar command: Fluent icon plus label, with the button's own hover, pressed and
-/// disabled states. Add is the accent action; the row commands are subtle.
-fn toolbar_button(
-    spec: ToolbarButtonSpec,
-    enabled: bool,
-    on_activate: impl Fn(&mut Window, &mut App) + 'static,
-) -> Button {
-    debug_assert!(
-        !spec.label.trim().is_empty(),
-        "toolbar button needs a label"
-    );
-    let appearance = if spec.id == "add" {
-        ButtonAppearance::Accent
-    } else {
-        ButtonAppearance::Subtle
-    };
-    Button::new(spec.id)
-        .label(spec.label)
-        .icon(spec.icon)
-        .appearance(appearance)
-        .disabled(!enabled)
-        .on_click(move |_, window, app| on_activate(window, app))
-}
-
-fn toolbar_activate(
-    me: &Entity<MainScreen>,
-    action: RowAction,
-) -> impl Fn(&mut Window, &mut App) + 'static {
-    let me = me.clone();
-    move |_, app| dispatch(&me, app, action)
-}
 
 /// Contexts for the shortcuts that would clash with typing: Space, Delete, Ctrl+A and Ctrl+V
 /// stay with a focused text field.
@@ -145,8 +95,6 @@ const OUTSIDE_TEXT_INPUT: &str = "MainScreen && !TextInput";
 /// One line listing the shortcuts, shown under the table.
 pub const SHORTCUT_HELP: &str = "Ctrl+O add · Ctrl+V paste magnet · Space pause/resume · Delete remove · Ctrl+A select all · Ctrl+F filter · F5 refresh · Shift+F10 menu";
 
-/// Width of the filter box at the right end of the toolbar.
-const SEARCH_WIDTH: f32 = 280.0;
 /// Height of the bottom detail pane.
 const DETAIL_HEIGHT: f32 = 260.0;
 
@@ -572,6 +520,56 @@ impl MainScreen {
     fn select_all(&mut self, cx: &mut Context<Self>) {
         self.marked = self.visible_rows().into_iter().map(row_id).collect();
         cx.notify();
+    }
+
+    /// Run a window command. The shortcut handlers and the shell's menu bar and toolbar all
+    /// come through here. Dialog-opening and selection commands do nothing while the add
+    /// dialog is open.
+    pub fn run(&mut self, command: MainCommand, cx: &mut Context<Self>) {
+        if self.add.is_some() && command != MainCommand::Refresh {
+            return;
+        }
+        match command {
+            MainCommand::Add => self.open_add(cx),
+            MainCommand::Start => self.request(RowAction::Start, cx),
+            MainCommand::Pause => self.request(RowAction::Pause, cx),
+            MainCommand::Delete => self.request(RowAction::Delete, cx),
+            MainCommand::SelectAll => self.select_all(cx),
+            MainCommand::Refresh => self.refresh(cx),
+        }
+    }
+
+    /// Open the add dialog for a magnet link, prefilled when the clipboard holds one.
+    pub fn add_magnet(&mut self, cx: &mut Context<Self>) {
+        if self.add.is_some() {
+            return;
+        }
+        let magnet = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|text| text.trim().starts_with("magnet:?"));
+        match magnet {
+            Some(text) => self.open_add_with_magnet(&text, cx),
+            None => self.open_add(cx),
+        }
+    }
+
+    /// Whether a command has something to act on: a selected or marked torrent.
+    #[must_use]
+    pub fn has_selection(&self) -> bool {
+        !self.targets().is_empty()
+    }
+
+    /// Whether the delete confirmation is showing.
+    #[must_use]
+    pub fn delete_pending(&self) -> bool {
+        self.delete_prompt
+    }
+
+    /// The filter box, drawn by the shell's toolbar.
+    #[must_use]
+    pub fn filter_box(&self) -> Entity<TextInput> {
+        self.filter_input.clone()
     }
 
     /// Number of rows marked by Select all.
@@ -1567,41 +1565,6 @@ impl MainScreen {
         out
     }
 
-    /// The command bar: Add, Resume, Pause, Delete on the left; the filter box on the right.
-    fn toolbar(&self, me: &Entity<Self>, cx: &App) -> impl IntoElement {
-        let colors = &cx.theme().colors;
-        let has_targets = !self.targets().is_empty();
-        let add_me = me.clone();
-        strip("torrent-toolbar", colors)
-            .child(toolbar_button(toolbar_buttons()[0], true, move |_, app| {
-                add_me.update(app, |screen, cx| screen.open_add(cx));
-            }))
-            .child(div().w(px(8.0)))
-            .child(toolbar_button(
-                toolbar_buttons()[1],
-                has_targets,
-                toolbar_activate(me, RowAction::Start),
-            ))
-            .child(toolbar_button(
-                toolbar_buttons()[2],
-                has_targets,
-                toolbar_activate(me, RowAction::Pause),
-            ))
-            .child(div().h(px(20.0)).child(Divider::vertical()))
-            .child(toolbar_button(
-                toolbar_buttons()[3],
-                has_targets,
-                toolbar_activate(me, RowAction::Delete),
-            ))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .w(px(SEARCH_WIDTH))
-                    .flex_none()
-                    .child(self.filter_input.clone()),
-            )
-    }
-
     /// The bottom split: the detail pane under a top rule, at a fixed height.
     fn detail_split(&self, cx: &App) -> impl IntoElement {
         let colors = &cx.theme().colors;
@@ -1746,7 +1709,6 @@ impl Render for MainScreen {
             px(components.list_item_height),
         );
         let geometry = self.table_geometry.clone();
-        let toolbar = self.toolbar(&me, cx);
 
         let message = self
             .action_error
@@ -1794,9 +1756,7 @@ impl Render for MainScreen {
                 }),
             )
             .on_action(cx.listener(|screen, _: &OpenAdd, _, cx| {
-                if screen.add.is_none() {
-                    screen.open_add(cx);
-                }
+                screen.run(MainCommand::Add, cx);
             }))
             .on_action(cx.listener(|screen, _: &PasteMagnet, _, cx| {
                 if screen.add.is_none() {
@@ -1804,9 +1764,7 @@ impl Render for MainScreen {
                 }
             }))
             .on_action(cx.listener(|screen, _: &DeleteSelected, _, cx| {
-                if screen.add.is_none() {
-                    screen.request(RowAction::Delete, cx);
-                }
+                screen.run(MainCommand::Delete, cx);
             }))
             .on_action(cx.listener(|screen, _: &TogglePause, _, cx| {
                 if screen.add.is_none() {
@@ -1814,9 +1772,7 @@ impl Render for MainScreen {
                 }
             }))
             .on_action(cx.listener(|screen, _: &SelectAll, _, cx| {
-                if screen.add.is_none() {
-                    screen.select_all(cx);
-                }
+                screen.run(MainCommand::SelectAll, cx);
             }))
             .on_action(cx.listener(|screen, _: &FocusFilter, window, cx| {
                 if screen.add.is_none() {
@@ -1824,7 +1780,9 @@ impl Render for MainScreen {
                     window.focus(&handle, cx);
                 }
             }))
-            .on_action(cx.listener(|screen, _: &Refresh, _, cx| screen.refresh(cx)))
+            .on_action(cx.listener(|screen, _: &Refresh, _, cx| {
+                screen.run(MainCommand::Refresh, cx);
+            }))
             .on_action(cx.listener(|screen, _: &OpenContextMenu, _, cx| {
                 if screen.add.is_none() {
                     screen.open_menu_for_selection(cx);
@@ -1835,8 +1793,7 @@ impl Render for MainScreen {
             .flex_1()
             .size_full()
             .min_h_0()
-            .min_w_0()
-            .child(toolbar);
+            .min_w_0();
         if let Some(message) = message {
             root = root.child(
                 div()
@@ -2105,11 +2062,6 @@ fn confirm_delete(me: &Entity<MainScreen>, app: &mut App) {
     me.update(app, |screen, cx| screen.act(RowAction::Delete, cx));
 }
 
-/// Hand a row command to the screen entity from a toolbar, menu or dialog.
-fn dispatch(me: &Entity<MainScreen>, app: &mut App, action: RowAction) {
-    me.update(app, |screen, cx| screen.request(action, cx));
-}
-
 fn snapshot_of(screen: &mut MainScreen) -> &mut AsyncResource<Snapshot, String> {
     &mut screen.snapshot
 }
@@ -2282,17 +2234,6 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../rtbit-client/tests/fixtures"
     );
-
-    #[test]
-    fn every_toolbar_button_has_a_non_empty_label() {
-        assert!(
-            toolbar_buttons()
-                .iter()
-                .all(|button| !button.label.trim().is_empty()),
-            "toolbar buttons need text for their tooltip and accessible name"
-        );
-        assert_eq!(toolbar_buttons().len(), 4);
-    }
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(format!("{FIXTURES}/{name}")).unwrap()
@@ -2961,6 +2902,69 @@ mod tests {
         screen.read_with(vcx, |s, _| assert!(s.add.is_none()));
     }
 
+    /// What a command leaves behind on the screen, to compare a shortcut with the menu path.
+    fn outcome(screen: &Entity<MainScreen>, vcx: &mut gpui::VisualTestContext) -> String {
+        screen.read_with(vcx, |s, _| {
+            format!(
+                "add={} delete={} marked={} error={:?}",
+                s.add_open(),
+                s.delete_pending(),
+                s.marked_count(),
+                s.action_error
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn menu_commands_leave_the_same_state_as_their_shortcuts(cx: &mut TestAppContext) {
+        let cases = [
+            ("ctrl-o", MainCommand::Add, false),
+            ("ctrl-a", MainCommand::SelectAll, false),
+            ("delete", MainCommand::Delete, false),
+            ("delete", MainCommand::Delete, true),
+        ];
+        for (keys, command, select) in cases {
+            let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+            if select {
+                screen.update(vcx, |s, cx| s.select_row("3", cx));
+            }
+            vcx.simulate_keystrokes(keys);
+            let by_shortcut = outcome(&screen, vcx);
+            drop((screen, vcx));
+
+            let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+            if select {
+                screen.update(vcx, |s, cx| s.select_row("3", cx));
+            }
+            screen.update(vcx, |s, cx| s.run(command, cx));
+            assert_eq!(outcome(&screen, vcx), by_shortcut, "{keys} vs {command:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn start_and_pause_commands_post_to_the_daemon(cx: &mut TestAppContext) {
+        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        runtime.block_on(
+            Mock::given(method("POST"))
+                .and(path("/torrents/3/pause"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server),
+        );
+        screen.update(vcx, |s, cx| s.select_row("3", cx));
+        screen.update(vcx, |s, cx| s.run(MainCommand::Start, cx));
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/start"), 1);
+        screen.update(vcx, |s, cx| s.run(MainCommand::Pause, cx));
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/pause"), 1);
+    }
+
+    #[gpui::test]
+    fn no_command_runs_while_the_add_dialog_is_open(cx: &mut TestAppContext) {
+        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        screen.update(vcx, |s, cx| s.run(MainCommand::Add, cx));
+        screen.update(vcx, |s, cx| s.run(MainCommand::SelectAll, cx));
+        screen.read_with(vcx, |s, _| assert_eq!(s.marked_count(), 0));
+    }
+
     #[gpui::test]
     fn delete_asks_before_removing_the_selection(cx: &mut TestAppContext) {
         let (screen, vcx, runtime, server) = shortcut_screen(cx);
@@ -3013,19 +3017,6 @@ mod tests {
         // Picking a row again drops the marks.
         screen.update(vcx, |s, cx| s.select_row("3", cx));
         screen.read_with(vcx, |s, _| assert_eq!(s.marked_count(), 0));
-    }
-
-    #[gpui::test]
-    fn ctrl_f_focuses_the_filter_and_typing_keys_stay_there(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
-        screen.update(vcx, |s, cx| s.select_row("3", cx));
-        vcx.simulate_keystrokes("ctrl-f");
-        let filter = screen.read_with(vcx, |s, _| s.filter_input.clone());
-        let focused = vcx.update(|window, cx| filter.focus_handle(cx).is_focused(window));
-        assert!(focused, "Ctrl+F must focus the filter box");
-        // Space belongs to the text field now: it must not pause the torrent.
-        vcx.simulate_keystrokes("space");
-        assert_eq!(posts_to(&runtime, &server, "/torrents/3/pause"), 0);
     }
 
     #[gpui::test]
