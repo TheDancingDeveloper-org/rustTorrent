@@ -707,6 +707,27 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Whether the RSS screen has received a snapshot from the daemon.
+    #[must_use]
+    pub fn rss_loaded(&self, cx: &App) -> bool {
+        self.rss.read(cx).snapshot().is_some()
+    }
+
+    /// Number of RSS items in the loaded snapshot, or 0 if not yet loaded.
+    #[must_use]
+    pub fn rss_item_count(&self, cx: &App) -> usize {
+        self.rss
+            .read(cx)
+            .snapshot()
+            .map_or(0, |snapshot| snapshot.items.len())
+    }
+
+    /// Whether the Settings screen is idle after loading from the daemon.
+    #[must_use]
+    pub fn settings_ready(&self, cx: &App) -> bool {
+        !self.settings.read(cx).is_busy()
+    }
+
     /// The screen currently shown.
     #[must_use]
     pub fn screen(&self) -> Screen {
@@ -860,7 +881,7 @@ impl Shell {
                 .child(div().px_2().my_2().child(Divider::horizontal()))
                 .children(sections);
         }
-        div()
+        let sidebar = div()
             .id("sidebar")
             .flex()
             .flex_col()
@@ -870,8 +891,10 @@ impl Shell {
             .bg(colors.surface_dim)
             .border_r_1()
             .border_color(colors.stroke_neutral_subtle)
-            .child(list)
-            .into_any_element()
+            .child(list);
+        #[cfg(test)]
+        let sidebar = sidebar.debug_selector(|| "sidebar".into());
+        sidebar.into_any_element()
     }
 
     fn banner(id: &'static str, text: String, cx: &App) -> impl IntoElement {
@@ -2116,7 +2139,62 @@ mod tests {
         shell.update(vcx, |s, cx| s.run_command(Command::Refresh, cx));
         vcx.run_until_parked();
         let after_cmd = request_count(&runtime, &server, "GET", "/torrents");
-        assert!(after_cmd > after_f5, "Command::Refresh should fetch /torrents");
+        assert!(
+            after_cmd > after_f5,
+            "Command::Refresh should fetch /torrents"
+        );
+    }
+
+    /// Visual geometry gate (in-process, WI-5464): title bar + menu bar sit above the
+    /// app toolbar, the sidebar has non-zero width on signed-in screens, and the
+    /// populated torrent table has non-zero rows and area.
+    #[gpui::test]
+    fn visual_geometry_gate_titlebar_sidebar_toolbar_and_rows_are_non_zero(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (shell, vcx) = shell_window(cx, &runtime);
+        shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+        vcx.run_until_parked();
+
+        let app_bar = vcx
+            .debug_bounds("app-toolbar")
+            .expect("app-toolbar must be painted");
+        // Title bar + menu bar sit above app-toolbar inside fluent_app::workspace.
+        assert!(
+            app_bar.origin.y >= px(32.0),
+            "expected title bar + menu bar above app-toolbar, got y={:?}",
+            app_bar.origin.y
+        );
+        assert!(
+            app_bar.size.height > px(0.0) && app_bar.size.width > px(200.0),
+            "app-toolbar must have non-zero size, got {:?}",
+            app_bar.size
+        );
+
+        let sidebar = vcx
+            .debug_bounds("sidebar")
+            .expect("sidebar must be painted on signed-in screens");
+        assert!(
+            sidebar.size.width >= px(SIDEBAR_WIDTH - 1.0) && sidebar.size.height > px(100.0),
+            "sidebar must be visible, got {:?}",
+            sidebar.size
+        );
+
+        let table = vcx
+            .debug_bounds("torrent-table-area")
+            .expect("torrent-table-area must be painted");
+        assert!(
+            table.size.width > px(200.0) && table.size.height > px(100.0),
+            "torrent table area must be non-zero, got {:?}",
+            table.size
+        );
+        let main = shell.read_with(vcx, |s, _| s.main.clone());
+        assert!(
+            main.read_with(vcx, |m, _| m.torrent_count()) > 0,
+            "populated fixture must have non-zero torrent rows"
+        );
     }
 
     /// Ctrl+F reaches the filter box the shell's toolbar paints for the main screen.
