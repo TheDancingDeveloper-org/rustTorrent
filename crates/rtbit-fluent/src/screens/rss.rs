@@ -1,5 +1,6 @@
-//! RSS screen: the feed item list, a Download action for the selected item,
-//! an empty state, and an error bar when a call fails.
+//! RSS screen: feed management (add, refresh, delete), the feed item list
+//! sized to its rows, a Download action for the selected item, the rules, an
+//! empty state, and an error bar when a call fails.
 //!
 //! Loads and downloads run on the bridge's tokio runtime. The UI thread only
 //! marks the request pending and awaits the reply in a gpui task.
@@ -86,6 +87,35 @@ pub fn validate_rule(draft: &RuleDraft) -> Result<RssRuleBody, &'static str> {
     })
 }
 
+/// Client-side feed checks: both fields are required and the URL must be
+/// http(s). The daemon still refuses a URL it will not fetch.
+pub fn validate_feed(name: &str, url: &str) -> Result<(String, String), &'static str> {
+    let name = name.trim();
+    let url = url.trim();
+    if name.is_empty() || url.is_empty() {
+        return Err("Feed name and URL are required.");
+    }
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("Feed URL must start with http:// or https://.");
+    }
+    Ok((name.to_owned(), url.to_owned()))
+}
+
+/// Rows the Items table shows before it scrolls.
+pub const ITEMS_VISIBLE_ROWS: usize = 12;
+/// Body row height of the table (the theme's list item height).
+const ITEMS_ROW_HEIGHT: f32 = 32.0;
+
+/// The Items table's body cap: `None` (size to the rows) up to
+/// [`ITEMS_VISIBLE_ROWS`], then a fixed height that scrolls. No empty box
+/// below a short list.
+#[must_use]
+pub fn items_body_height(rows: usize) -> Option<f32> {
+    #[allow(clippy::cast_precision_loss)]
+    (rows > ITEMS_VISIBLE_ROWS).then_some(ITEMS_VISIBLE_ROWS as f32 * ITEMS_ROW_HEIGHT)
+}
+
 /// The RSS screen. The shell builds one when the RSS nav entry opens.
 pub struct RssScreen {
     snapshot: AsyncResource<RssSnapshot, String>,
@@ -100,6 +130,11 @@ pub struct RssScreen {
     name_input: Entity<TextInput>,
     regex_input: Entity<TextInput>,
     category_input: Entity<TextInput>,
+    /// The Add feed fields.
+    feed_name_input: Entity<TextInput>,
+    feed_url_input: Entity<TextInput>,
+    /// A feed add or delete in flight.
+    feed_busy: bool,
     /// A rule save or delete in flight.
     rule_busy: bool,
     /// Matched episodes of the rule open in the editor, and their load state.
@@ -113,6 +148,7 @@ pub struct RssScreen {
     _download: Option<Task<()>>,
     _rule: Option<Task<()>>,
     _episodes: Option<Task<()>>,
+    _feed: Option<Task<()>>,
 }
 
 impl RssScreen {
@@ -121,6 +157,9 @@ impl RssScreen {
         let name_input = cx.new(|_| TextInput::new().placeholder("Rule name"));
         let regex_input = cx.new(|_| TextInput::new().placeholder("Match regex"));
         let category_input = cx.new(|_| TextInput::new().placeholder("Category (optional)"));
+        let feed_name_input = cx.new(|_| TextInput::new().placeholder("Feed name"));
+        let feed_url_input =
+            cx.new(|_| TextInput::new().placeholder("https://example.com/feed.xml"));
         Self {
             snapshot: AsyncResource::default(),
             selected: None,
@@ -130,6 +169,9 @@ impl RssScreen {
             name_input,
             regex_input,
             category_input,
+            feed_name_input,
+            feed_url_input,
+            feed_busy: false,
             rule_busy: false,
             episodes: Vec::new(),
             episodes_loading: false,
@@ -141,6 +183,7 @@ impl RssScreen {
             _download: None,
             _rule: None,
             _episodes: None,
+            _feed: None,
         }
     }
 
@@ -405,6 +448,94 @@ impl RssScreen {
         cx.notify();
     }
 
+    /// `true` while a feed add or delete is in flight.
+    #[must_use]
+    pub fn feed_busy(&self) -> bool {
+        self.feed_busy
+    }
+
+    /// Add the feed typed into the Add feed fields, then reload.
+    pub fn add_feed(&mut self, cx: &mut Context<Self>) {
+        if self.feed_busy {
+            return;
+        }
+        let name = self.feed_name_input.read(cx).text().to_owned();
+        let url = self.feed_url_input.read(cx).text().to_owned();
+        let (name, url) = match validate_feed(&name, &url) {
+            Ok(pair) => pair,
+            Err(message) => {
+                self.error = Some(message.to_owned());
+                cx.notify();
+                return;
+            }
+        };
+        self.feed_busy = true;
+        self.error = None;
+        cx.notify();
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.add_rss_feed(&name, &url).await
+        });
+        self._feed = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let reply = match rx.await {
+                    Ok(reply) => reply,
+                    Err(_) => Err(Error::Unreachable("request cancelled".to_owned())),
+                };
+                let _ = this.update(cx, |this, cx| this.finish_feed(reply, true, cx));
+            }),
+        );
+    }
+
+    /// Delete one feed by name, then reload.
+    pub fn delete_feed(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.feed_busy {
+            return;
+        }
+        self.feed_busy = true;
+        self.error = None;
+        cx.notify();
+        let name = name.to_owned();
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.delete_rss_feed(&name).await
+        });
+        self._feed = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let reply = match rx.await {
+                    Ok(reply) => reply,
+                    Err(_) => Err(Error::Unreachable("request cancelled".to_owned())),
+                };
+                let _ = this.update(cx, |this, cx| this.finish_feed(reply, false, cx));
+            }),
+        );
+    }
+
+    fn finish_feed(&mut self, reply: Result<(), Error>, added: bool, cx: &mut Context<Self>) {
+        self.feed_busy = false;
+        match reply {
+            Ok(()) => {
+                if added {
+                    self.feed_name_input
+                        .update(cx, |input, cx| input.set_value("", cx));
+                    self.feed_url_input
+                        .update(cx, |input, cx| input.set_value("", cx));
+                }
+                self._load = Some(Self::start_load(self, cx));
+            }
+            Err(err) => self.error = Some(map_error(&err)),
+        }
+        cx.notify();
+    }
+
+    /// Re-read feeds, items and rules. The daemon polls feeds on its own
+    /// schedule; this shows what it has fetched since the last read.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.load(cx);
+        cx.notify();
+    }
+
     /// The item id the user selected, if it is still in the list.
     #[must_use]
     pub fn selected(&self) -> Option<&str> {
@@ -614,6 +745,17 @@ impl Render for RssScreen {
         );
         #[cfg(test)]
         let download_button = download_button.debug_selector(|| "rss-download".into());
+        let refresh = cx.listener(|this, _: &ClickEvent, _window, cx| this.refresh(cx));
+        let refresh_button = div().child(
+            Button::new("rss-refresh")
+                .label("Refresh feeds")
+                .icon("icons/arrow_sync.svg")
+                .appearance(ButtonAppearance::Subtle)
+                .disabled(self.snapshot.is_loading())
+                .on_click(refresh),
+        );
+        #[cfg(test)]
+        let refresh_button = refresh_button.debug_selector(|| "rss-refresh".into());
         // Lighter in-page action row aligned with the RSS content (no second grey toolbar bar).
         let action_row = div()
             .id("rss-action-row")
@@ -624,7 +766,8 @@ impl Render for RssScreen {
             .gap_2()
             .h(px(32.0))
             .child(add_button)
-            .child(download_button);
+            .child(download_button)
+            .child(refresh_button);
         #[cfg(test)]
         let action_row = action_row.debug_selector(|| "rss-action-row".into());
 
@@ -640,7 +783,7 @@ impl Render for RssScreen {
             .py_4()
             .child(heading(
                 "RSS",
-                Some("Matched feed items and the rules that download them."),
+                Some("Feeds, their items and the rules that download them."),
                 &colors,
             ))
             .child(action_row);
@@ -659,6 +802,7 @@ impl Render for RssScreen {
                     .unwrap_or_else(|| "RSS is not loaded.".to_owned()),
             ),
             Some(snapshot) => {
+                let body_height = items_body_height(snapshot.items.len());
                 let rows = snapshot.items.iter().map(|item| {
                     DataRow::new(
                         item.id.clone(),
@@ -677,18 +821,25 @@ impl Render for RssScreen {
                         DataColumn::new("status", "Status").width(120.0),
                     ])
                     .rows(rows)
-                    .max_body_height(300.0)
                     .empty_message("No RSS items yet.")
                     .on_row_select(move |id: SharedString, _window, cx| {
                         me.update(cx, |screen, cx| screen.select(&id, cx));
                     });
+                let table = match body_height {
+                    Some(height) => table.max_body_height(height),
+                    None => table,
+                };
                 match self.selected.as_deref() {
                     Some(id) => table.selected(id.to_owned()),
                     None => table,
                 }
             }
         };
+        let table = div().flex_none().child(table);
+        #[cfg(test)]
+        let table = table.debug_selector(|| "rss-items".into());
         content = content
+            .child(self.render_feeds(cx))
             .child(Label::new("Items").size(LabelSize::Subtitle))
             .child(table)
             .child(self.render_rules(cx));
@@ -907,6 +1058,107 @@ impl RssScreen {
 }
 
 impl RssScreen {
+    /// The feed list with a Delete per feed, and the Add feed row.
+    fn render_feeds(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let radius = px(cx.theme().radii.md);
+        let mut section = div()
+            .id("rss-feeds")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(Label::new("Feeds").size(LabelSize::Subtitle));
+        if self.snapshot().is_some_and(|s| s.feeds.is_empty()) {
+            section = section.child(
+                Label::new("No feeds yet. Add one below to start collecting items.")
+                    .color(muted(&colors)),
+            );
+        }
+        if let Some(snapshot) = self.snapshot() {
+            for feed in &snapshot.feeds {
+                let name = feed.name.clone();
+                let delete = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    this.delete_feed(&name, cx);
+                });
+                section = section.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py_2()
+                        .rounded(radius)
+                        .bg(colors.surface_dim)
+                        .border_1()
+                        .border_color(colors.stroke_neutral_subtle)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Label::new(feed.name.clone()).truncate())
+                                .child(
+                                    Label::new(feed.url.clone())
+                                        .size(LabelSize::Caption)
+                                        .color(muted(&colors))
+                                        .truncate(),
+                                ),
+                        )
+                        .when(!feed.enabled, |row| {
+                            row.child(
+                                Label::new("Off")
+                                    .size(LabelSize::Caption)
+                                    .color(muted(&colors)),
+                            )
+                        })
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "rss-feed-delete-{}",
+                                feed.name
+                            )))
+                            .label("Delete")
+                            .appearance(ButtonAppearance::Subtle)
+                            .disabled(self.feed_busy)
+                            .on_click(delete),
+                        ),
+                );
+            }
+        }
+        let add = cx.listener(|this, _: &ClickEvent, _window, cx| this.add_feed(cx));
+        let add_feed = div().child(
+            Button::new("rss-add-feed")
+                .label(if self.feed_busy {
+                    "Adding…"
+                } else {
+                    "Add feed"
+                })
+                .icon("icons/add.svg")
+                .appearance(ButtonAppearance::Neutral)
+                .disabled(self.feed_busy)
+                .on_click(add),
+        );
+        #[cfg(test)]
+        let add_feed = add_feed.debug_selector(|| "rss-add-feed".into());
+        section.child(
+            div()
+                .id("rss-add-feed-row")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(180.0))
+                        .flex_none()
+                        .child(self.feed_name_input.clone()),
+                )
+                .child(div().flex_1().min_w_0().child(self.feed_url_input.clone()))
+                .child(add_feed),
+        )
+    }
+
     /// The matched-episode history of the rule open in the editor.
     fn render_episodes(&self) -> impl IntoElement {
         let mut section = div()
@@ -1453,5 +1705,194 @@ mod tests {
             );
         });
         runtime.block_on(server.verify());
+    }
+
+    #[test]
+    fn validate_feed_requires_a_name_and_an_http_url() {
+        assert!(validate_feed("", "https://a/x.xml").is_err());
+        assert!(validate_feed("A", "  ").is_err());
+        assert!(validate_feed("A", "ftp://a/x.xml").is_err());
+        assert_eq!(
+            validate_feed(" A ", " HTTPS://a/x.xml "),
+            Ok(("A".to_owned(), "HTTPS://a/x.xml".to_owned()))
+        );
+    }
+
+    #[test]
+    fn short_item_lists_size_to_their_rows() {
+        assert_eq!(items_body_height(0), None);
+        assert_eq!(items_body_height(2), None);
+        assert_eq!(items_body_height(ITEMS_VISIBLE_ROWS), None);
+        assert_eq!(
+            items_body_height(ITEMS_VISIBLE_ROWS + 1),
+            Some(ITEMS_VISIBLE_ROWS as f32 * ITEMS_ROW_HEIGHT)
+        );
+    }
+
+    fn feed_posts(runtime: &tokio::runtime::Runtime, server: &MockServer) -> Vec<String> {
+        runtime
+            .block_on(server.received_requests())
+            .unwrap()
+            .into_iter()
+            .filter(|req| req.url.path().starts_with("/rss/feeds") && req.method.as_str() != "GET")
+            .map(|req| format!("{} {}", req.method, req.url.path()))
+            .collect()
+    }
+
+    #[gpui::test]
+    fn add_feed_posts_the_feed_clears_the_fields_and_reloads(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx, ITEMS);
+        runtime.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/rss/feeds"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        });
+        let screen = loaded(cx);
+        let (name, url) = screen.read_with(cx, |s, _| {
+            (s.feed_name_input.clone(), s.feed_url_input.clone())
+        });
+        name.update(cx, |input, cx| input.set_value("News", cx));
+        url.update(cx, |input, cx| {
+            input.set_value("https://news.example/rss", cx)
+        });
+        screen.update(cx, |screen, cx| screen.add_feed(cx));
+        drive(cx, |cx| {
+            screen.read_with(cx, |s, _| !s.feed_busy() && !s.snapshot.is_loading())
+        });
+        screen.read_with(cx, |s, cx| {
+            assert!(s.error().is_none(), "{:?}", s.error());
+            assert!(s.feed_name_input.read(cx).text().is_empty());
+            assert!(s.feed_url_input.read(cx).text().is_empty());
+        });
+        let body: serde_json::Value = serde_json::from_slice(
+            &runtime
+                .block_on(server.received_requests())
+                .unwrap()
+                .into_iter()
+                .find(|req| req.method.as_str() == "POST" && req.url.path() == "/rss/feeds")
+                .unwrap()
+                .body,
+        )
+        .unwrap();
+        assert_eq!(body["name"], "News");
+        assert_eq!(body["url"], "https://news.example/rss");
+        assert_eq!(body["enabled"], true);
+        runtime.block_on(server.verify());
+    }
+
+    #[gpui::test]
+    fn an_invalid_feed_is_refused_before_any_request(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx, ITEMS);
+        let screen = loaded(cx);
+        let url = screen.read_with(cx, |s, _| s.feed_url_input.clone());
+        url.update(cx, |input, cx| input.set_value("https://x/rss", cx));
+        screen.update(cx, |screen, cx| screen.add_feed(cx));
+        screen.read_with(cx, |s, _| {
+            assert_eq!(s.error(), Some("Feed name and URL are required."));
+            assert!(!s.feed_busy());
+        });
+        assert!(feed_posts(&runtime, &server).is_empty());
+    }
+
+    #[gpui::test]
+    fn delete_feed_removes_it_and_reloads(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx, ITEMS);
+        runtime.block_on(async {
+            Mock::given(method("DELETE"))
+                .and(path("/rss/feeds/Show"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        });
+        let screen = loaded(cx);
+        screen.update(cx, |screen, cx| screen.delete_feed("Show", cx));
+        drive(cx, |cx| screen.read_with(cx, |s, _| !s.feed_busy()));
+        screen.read_with(cx, |s, _| assert!(s.error().is_none(), "{:?}", s.error()));
+        assert_eq!(feed_posts(&runtime, &server), ["DELETE /rss/feeds/Show"]);
+        runtime.block_on(server.verify());
+    }
+
+    #[gpui::test]
+    fn a_refused_feed_delete_shows_the_error(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx, ITEMS);
+        runtime.block_on(async {
+            Mock::given(method("DELETE"))
+                .and(path("/rss/feeds/Show"))
+                .respond_with(ResponseTemplate::new(500))
+                .mount(&server)
+                .await;
+        });
+        let screen = loaded(cx);
+        screen.update(cx, |screen, cx| screen.delete_feed("Show", cx));
+        drive(cx, |cx| screen.read_with(cx, |s, _| !s.feed_busy()));
+        screen.read_with(cx, |s, _| assert!(s.error().is_some()));
+    }
+
+    #[gpui::test]
+    fn refresh_rereads_feeds_items_and_rules(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx, ITEMS);
+        let screen = loaded(cx);
+        let gets = |runtime: &tokio::runtime::Runtime| {
+            runtime
+                .block_on(server.received_requests())
+                .unwrap()
+                .iter()
+                .filter(|req| req.method.as_str() == "GET" && req.url.path() == "/rss/feeds")
+                .count()
+        };
+        let before = gets(&runtime);
+        screen.update(cx, |screen, cx| screen.refresh(cx));
+        drive(cx, |cx| {
+            screen.read_with(cx, |s, _| !s.snapshot.is_loading())
+        });
+        assert_eq!(gets(&runtime), before + 1);
+        screen.read_with(cx, |s, _| {
+            assert_eq!(s.snapshot().unwrap().feeds.len(), 1);
+            assert_eq!(s.snapshot().unwrap().items.len(), 3);
+        });
+    }
+
+    /// Two items: the table hugs its rows, so the Rules heading sits right under it.
+    #[gpui::test]
+    fn a_short_item_list_leaves_no_empty_box(cx: &mut TestAppContext) {
+        let (_runtime, _server) = daemon(
+            cx,
+            r#"[
+            {"id":"a","feed_name":"Show","title":"One","url":"magnet:?xt=urn:btih:aa","downloaded":false},
+            {"id":"b","feed_name":"Show","title":"Two","url":"magnet:?xt=urn:btih:bb","downloaded":false}
+        ]"#,
+        );
+        cx.update(fluent_core::Theme::init);
+        let (screen, vcx) = cx.add_window_view(|_, cx| RssScreen::new(cx));
+        screen.update(vcx, |screen, cx| screen.load(cx));
+        for _ in 0..500 {
+            vcx.run_until_parked();
+            if screen.read_with(vcx, |s, _| !s.snapshot.is_loading()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        vcx.run_until_parked();
+        let table = vcx
+            .debug_bounds("rss-items")
+            .expect("items table is painted");
+        // Header + two 32px rows, well under the old fixed 300px body.
+        assert!(
+            table.size.height < px(160.0),
+            "two items must not leave an empty box, got {:?}",
+            table.size.height
+        );
+        assert!(
+            vcx.debug_bounds("rss-add-feed").is_some(),
+            "Add feed is shown"
+        );
+        assert!(
+            vcx.debug_bounds("rss-refresh").is_some(),
+            "Refresh is shown"
+        );
     }
 }
