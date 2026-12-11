@@ -1726,11 +1726,12 @@ mod tests {
         assert!(phase.hint().unwrap().contains("keychain"));
     }
 
-    /// A window around the shell, as `run` builds it, with the menu bar mounted.
-    fn shell_window<'a>(
+    /// A window around the shell, as `run` builds it, with the menu bar mounted and
+    /// the backing mock daemon returned so tests can assert HTTP requests.
+    fn shell_window_with_server<'a>(
         cx: &'a mut TestAppContext,
         runtime: &tokio::runtime::Runtime,
-    ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext, MockServer) {
         cx.update(|app| {
             fluent_core::Theme::init(app);
             fluent_layout::ModalStack::init(app);
@@ -1738,7 +1739,7 @@ mod tests {
             fluent_primitives::install_focus_keybindings(app);
             crate::screens::main_screen::bind_keys(app);
         });
-        let (shell, status, _server) = signed_in(cx, runtime);
+        let (shell, status, server) = signed_in(cx, runtime);
         let menu_bar = shell.read_with(cx, |s, _| s.menu_bar());
         let shell_view = shell.clone();
         let (_root, vcx) = cx.add_window_view(|_, cx| {
@@ -1749,6 +1750,15 @@ mod tests {
         });
         let main = shell.read_with(vcx, |s, _| s.main.clone());
         drive_window(vcx, |cx| main.read_with(cx, |m, _| m.torrent_count() > 0));
+        (shell, vcx, server)
+    }
+
+    /// A window around the shell, as `run` builds it, with the menu bar mounted.
+    fn shell_window<'a>(
+        cx: &'a mut TestAppContext,
+        runtime: &tokio::runtime::Runtime,
+    ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
+        let (shell, vcx, _server) = shell_window_with_server(cx, runtime);
         (shell, vcx)
     }
 
@@ -1904,17 +1914,209 @@ mod tests {
     fn one_toolbar_along_the_top_and_none_in_the_main_screen(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (_shell, vcx) = shell_window(cx, &runtime);
+        let (shell, vcx) = shell_window(cx, &runtime);
+        shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+        vcx.run_until_parked();
+        let app_bar = vcx
+            .debug_bounds("app-toolbar")
+            .expect("the shell paints the app toolbar");
+        let shell_table = vcx
+            .debug_bounds("torrent-table-area")
+            .expect("the main screen paints the torrent table area");
+        // No second toolbar sits between the shell's app toolbar and the torrent table.
+        let gap = (shell_table.origin.y - app_bar.bottom()).abs();
         assert!(
-            vcx.debug_bounds("app-toolbar").is_some(),
-            "the shell paints the app toolbar"
+            gap <= px(1.0),
+            "expected torrent table directly below app-toolbar (app_bar.bottom={:?}, table.top={:?})",
+            app_bar.bottom(),
+            shell_table.origin.y
         );
-        // The main screen on its own paints no toolbar of its own.
+
+        // Standalone MainScreen paints its torrent table flush at the top (y = 0);
+        // any toolbar strip added inside MainScreen pushes torrent-table-area down.
         let status = vcx.new(|_| StatusBar::new());
         let (_main, mvcx) = vcx.add_window_view(|_, cx| MainScreen::new(status, cx));
         mvcx.run_until_parked();
         assert!(mvcx.debug_bounds("app-toolbar").is_none());
-        assert!(mvcx.debug_bounds("torrent-toolbar").is_none());
+        let standalone_table = mvcx
+            .debug_bounds("torrent-table-area")
+            .expect("standalone MainScreen paints torrent-table-area");
+        assert_eq!(
+            standalone_table.origin.y,
+            px(0.0),
+            "MainScreen must not paint a toolbar above torrent-table-area"
+        );
+    }
+
+    #[gpui::test]
+    fn add_magnet_command_and_ctrl_v_reach_the_same_dialog(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+
+        let (shell, vcx) = shell_window(cx, &runtime);
+        shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+        vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(magnet.into())));
+        vcx.run_until_parked();
+        shell.update(vcx, |s, cx| s.run_command(Command::AddMagnet, cx));
+        let main = shell.read_with(vcx, |s, _| s.main.clone());
+        let by_command = main.read_with(vcx, |m, cx| (m.add_open(), m.add_magnet_text(cx)));
+        drop((main, shell, vcx));
+
+        let (shell, vcx) = shell_window(cx, &runtime);
+        shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+        vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(magnet.into())));
+        vcx.run_until_parked();
+        // Focus the torrent table so the MainScreen keybinding context handles Ctrl+V.
+        let table = vcx
+            .debug_bounds("torrent-table-area")
+            .expect("torrent table painted")
+            .center();
+        vcx.simulate_mouse_down(table, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(table, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_keystrokes("ctrl-v");
+        let main = shell.read_with(vcx, |s, _| s.main.clone());
+        let by_shortcut = main.read_with(vcx, |m, cx| (m.add_open(), m.add_magnet_text(cx)));
+
+        assert_eq!(by_command, (true, Some(magnet.to_owned())));
+        assert_eq!(by_command, by_shortcut);
+    }
+
+    fn request_count(
+        runtime: &tokio::runtime::Runtime,
+        server: &MockServer,
+        verb: &str,
+        route: &str,
+    ) -> usize {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        runtime
+            .block_on(server.received_requests())
+            .unwrap()
+            .iter()
+            .filter(|req| req.method.as_str() == verb && req.url.path() == route)
+            .count()
+    }
+
+    fn mount_action_routes(runtime: &tokio::runtime::Runtime, server: &MockServer) {
+        for route in ["/torrents/3/start", "/torrents/3/pause"] {
+            runtime.block_on(
+                Mock::given(method("POST"))
+                    .and(path(route))
+                    .respond_with(ResponseTemplate::new(200))
+                    .mount(server),
+            );
+        }
+    }
+
+    fn focus_torrents_table(vcx: &mut gpui::VisualTestContext) {
+        vcx.run_until_parked();
+        let at = vcx
+            .debug_bounds("torrent-table-area")
+            .expect("torrent table painted")
+            .center();
+        vcx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    /// Every command driven through `Shell::run_command` reaches the same outcome as its
+    /// keyboard shortcut: Add, SelectAll, Delete, Start, Pause, and Refresh.
+    #[gpui::test]
+    fn shell_commands_match_shortcuts_for_add_select_delete_start_pause_and_refresh(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        // 1. State-only commands: AddFile (ctrl-o), SelectAll (ctrl-a), Delete (delete).
+        for (keys, command, select) in [
+            ("ctrl-o", Command::AddFile, false),
+            ("ctrl-a", Command::SelectAll, false),
+            ("delete", Command::Delete, true),
+        ] {
+            let (shell, vcx, _server) = shell_window_with_server(cx, &runtime);
+            shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+            let main = shell.read_with(vcx, |s, _| s.main.clone());
+            focus_torrents_table(vcx);
+            if select {
+                main.update(vcx, |m, cx| m.open_detail_for_test("3", cx));
+            }
+            vcx.simulate_keystrokes(keys);
+            let by_shortcut = main.read_with(vcx, |m, _| {
+                (m.add_open(), m.delete_pending(), m.marked_count())
+            });
+            drop((main, shell, vcx));
+
+            let (shell, vcx, _server) = shell_window_with_server(cx, &runtime);
+            shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+            let main = shell.read_with(vcx, |s, _| s.main.clone());
+            if select {
+                main.update(vcx, |m, cx| m.open_detail_for_test("3", cx));
+            }
+            shell.update(vcx, |s, cx| s.run_command(command, cx));
+            let by_command = main.read_with(vcx, |m, _| {
+                (m.add_open(), m.delete_pending(), m.marked_count())
+            });
+            assert_eq!(by_command, by_shortcut, "{keys} vs {command:?}");
+            drop((main, shell, vcx));
+        }
+
+        // 2. Start (paused + space vs Command::Start) and Pause (live + space vs Command::Pause).
+        for (initial_state, command, route) in [
+            (
+                rtbit_client::TorrentState::Paused,
+                Command::Start,
+                "/torrents/3/start",
+            ),
+            (
+                rtbit_client::TorrentState::Live,
+                Command::Pause,
+                "/torrents/3/pause",
+            ),
+        ] {
+            let (shell, vcx, server) = shell_window_with_server(cx, &runtime);
+            mount_action_routes(&runtime, &server);
+            shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+            let main = shell.read_with(vcx, |s, _| s.main.clone());
+            focus_torrents_table(vcx);
+            main.update(vcx, |m, cx| {
+                m.set_first_torrent_state_for_test(initial_state);
+                m.open_detail_for_test("3", cx);
+            });
+            vcx.simulate_keystrokes("space");
+            vcx.run_until_parked();
+            let shortcut_posts = request_count(&runtime, &server, "POST", route);
+            drop((main, shell, vcx, server));
+
+            let (shell, vcx, server) = shell_window_with_server(cx, &runtime);
+            mount_action_routes(&runtime, &server);
+            shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+            let main = shell.read_with(vcx, |s, _| s.main.clone());
+            main.update(vcx, |m, cx| {
+                m.set_first_torrent_state_for_test(initial_state);
+                m.open_detail_for_test("3", cx);
+            });
+            shell.update(vcx, |s, cx| s.run_command(command, cx));
+            vcx.run_until_parked();
+            let command_posts = request_count(&runtime, &server, "POST", route);
+            assert_eq!(shortcut_posts, 1, "space should POST {route}");
+            assert_eq!(command_posts, 1, "{command:?} should POST {route}");
+            drop((main, shell, vcx, server));
+        }
+
+        // 3. Refresh (f5 vs Command::Refresh) both trigger a GET /torrents fetch.
+        let (shell, vcx, server) = shell_window_with_server(cx, &runtime);
+        shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
+        focus_torrents_table(vcx);
+        let before = request_count(&runtime, &server, "GET", "/torrents");
+        vcx.simulate_keystrokes("f5");
+        vcx.run_until_parked();
+        let after_f5 = request_count(&runtime, &server, "GET", "/torrents");
+        assert!(after_f5 > before, "F5 should fetch /torrents");
+        shell.update(vcx, |s, cx| s.run_command(Command::Refresh, cx));
+        vcx.run_until_parked();
+        let after_cmd = request_count(&runtime, &server, "GET", "/torrents");
+        assert!(after_cmd > after_f5, "Command::Refresh should fetch /torrents");
     }
 
     /// Ctrl+F reaches the filter box the shell's toolbar paints for the main screen.
