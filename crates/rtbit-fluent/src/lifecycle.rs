@@ -288,4 +288,43 @@ mod tests {
         cx.foreground_executor().block_test(stop);
         assert_eq!(fake.state().stops, 1);
     }
+
+    /// File > Exit goes through `lifecycle::quit`, like the tray's Quit: the engine is stopped
+    /// once and a second Exit does nothing.
+    #[gpui::test]
+    fn the_exit_command_quits_through_the_lifecycle_and_stops_the_engine(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(SettingsStore::default()));
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let status = cx.new(|_| StatusBar::new());
+        let main = cx.new(|cx| MainScreen::new(status.clone(), cx));
+        let shell = cx.new(|cx| Shell::new(status.clone(), main, cx));
+        let local = cx.new(|_| fake.daemon(dir.path()));
+        shell.update(cx, |s, cx| s.attach_local(local, false, cx));
+        let root = cx.new(fluent_layout::Workspace::new);
+        cx.update(|cx| {
+            cx.set_global(Lifecycle {
+                shell: shell.clone(),
+                root,
+                tray: None,
+                save_window: Rc::new(|_, _| {}),
+                quitting: false,
+                _tray_poll: None,
+            });
+        });
+        assert_eq!(fake.state().stops, 0);
+
+        shell.update(cx, |s, cx| {
+            s.run_command(crate::widgets::app_toolbar::Command::Exit, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.global::<Lifecycle>().quitting));
+        assert_eq!(fake.state().stops, 1, "Exit must stop the managed engine");
+
+        shell.update(cx, |s, cx| {
+            s.run_command(crate::widgets::app_toolbar::Command::Exit, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.state().stops, 1, "a second Exit does nothing");
+    }
 }
