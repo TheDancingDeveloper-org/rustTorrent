@@ -384,19 +384,24 @@ impl MainScreen {
         );
     }
 
-    /// Open the add dialog with the clipboard's magnet link filled in. Does nothing when the
-    /// clipboard holds anything else.
-    fn paste_magnet(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            return;
-        };
-        let magnet = text.trim();
-        if !magnet.starts_with("magnet:?") {
+    /// Read a trimmed magnet link from the clipboard, if one is present.
+    fn clipboard_magnet(cx: &gpui::App) -> Option<String> {
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .map(|text| text.trim().to_owned())
+            .filter(|text| text.starts_with("magnet:?"))
+    }
+
+    /// Single route for both File > Add magnet link… (`require_clipboard = false`) and
+    /// the Ctrl+V shortcut (`require_clipboard = true`).
+    fn open_magnet_add(&mut self, require_clipboard: bool, cx: &mut Context<Self>) {
+        if self.add.is_some() {
             return;
         }
-        self.open_add(cx);
-        if let Some(dialog) = &self.add {
-            dialog.update(cx, |dialog, cx| dialog.prefill_magnet(magnet, cx));
+        match Self::clipboard_magnet(cx) {
+            Some(magnet) => self.open_add_with_magnet(&magnet, cx),
+            None if !require_clipboard => self.open_add(cx),
+            None => {}
         }
     }
 
@@ -541,16 +546,26 @@ impl MainScreen {
 
     /// Open the add dialog for a magnet link, prefilled when the clipboard holds one.
     pub fn add_magnet(&mut self, cx: &mut Context<Self>) {
-        if self.add.is_some() {
-            return;
-        }
-        let magnet = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .filter(|text| text.trim().starts_with("magnet:?"));
-        match magnet {
-            Some(text) => self.open_add_with_magnet(&text, cx),
-            None => self.open_add(cx),
+        self.open_magnet_add(false, cx);
+    }
+
+    /// The magnet text currently in the open add dialog, if any.
+    #[cfg(test)]
+    pub(crate) fn add_magnet_text(&self, cx: &gpui::App) -> Option<String> {
+        self.add
+            .as_ref()
+            .map(|dialog| dialog.read(cx).magnet_text(cx))
+    }
+
+    /// Override the first torrent's state in the cached snapshot, for shell command tests.
+    #[cfg(test)]
+    pub(crate) fn set_first_torrent_state_for_test(&mut self, state: TorrentState) {
+        if let Some(snapshot) = self.snapshot.value().cloned() {
+            let mut snapshot = snapshot;
+            if let Some(first) = snapshot.torrents.torrents.first_mut() {
+                first.stats.get_or_insert_with(Default::default).state = Some(state);
+            }
+            self.snapshot = AsyncResource::ready(snapshot);
         }
     }
 
@@ -1759,9 +1774,7 @@ impl Render for MainScreen {
                 screen.run(MainCommand::Add, cx);
             }))
             .on_action(cx.listener(|screen, _: &PasteMagnet, _, cx| {
-                if screen.add.is_none() {
-                    screen.paste_magnet(cx);
-                }
+                screen.open_magnet_add(true, cx);
             }))
             .on_action(cx.listener(|screen, _: &DeleteSelected, _, cx| {
                 screen.run(MainCommand::Delete, cx);
@@ -1802,48 +1815,49 @@ impl Render for MainScreen {
                     .child(MessageBar::new(message).intent(MessageIntent::Error)),
             );
         }
-        root = root.child(
-            div()
-                .id("torrent-table-area")
-                .tab_index(0)
-                .relative()
-                .key_context("TorrentTable")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .p_2()
-                .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
-                    if screen.handle_table_key(event, cx) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .child(
-                    // The canvas shares the table's box exactly (no padding between them),
-                    // so the keyboard-opened menu lands on the selected row.
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            canvas(
-                                move |bounds, _, _| {
-                                    geometry.set(TableGeometry {
-                                        bounds,
-                                        header_height,
-                                        row_height,
-                                    });
-                                },
-                                |_, (), _, _| {},
-                            )
-                            .absolute()
-                            .size_full(),
+        let table_area = div()
+            .id("torrent-table-area")
+            .tab_index(0)
+            .relative()
+            .key_context("TorrentTable")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p_2()
+            .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
+                if screen.handle_table_key(event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                // The canvas shares the table's box exactly (no padding between them),
+                // so the keyboard-opened menu lands on the selected row.
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                geometry.set(TableGeometry {
+                                    bounds,
+                                    header_height,
+                                    row_height,
+                                });
+                            },
+                            |_, (), _, _| {},
                         )
-                        .child(self.table(&me)),
-                ),
-        );
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(self.table(&me)),
+            );
+        #[cfg(test)]
+        let table_area = table_area.debug_selector(|| "torrent-table-area".into());
+        root = root.child(table_area);
         if self.detail_open {
             root = root.child(self.detail_split(cx));
         }
