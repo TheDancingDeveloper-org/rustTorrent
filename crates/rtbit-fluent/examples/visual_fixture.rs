@@ -7,7 +7,6 @@
 //! and touches `--ready-file` once the screen is painted.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use fluent_app::{FluentApp, WindowTitle};
@@ -279,19 +278,18 @@ fn main() {
         return;
     };
 
-    let runtime = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let server = runtime.block_on(start_fixture_daemon(opts.screen == "main-empty"));
-    let client = runtime.block_on(async {
-        let mut client = rtbit_client::Client::new(server.uri()).expect("fixture client");
-        client
-            .login("admin", "secret")
-            .await
-            .expect("fixture login");
-        client
-    });
-    let bridge = Bridge::from_parts(runtime.clone(), client);
-    // Keep the mock server alive for the lifetime of the GPUI app process.
-    let _server_guard = Box::leak(Box::new(server));
+    let bridge = Bridge::new(&server.uri()).expect("fixture bridge");
+    let login =
+        bridge.call(|client| async move { client.lock().await.login("admin", "secret").await });
+    bridge
+        .runtime()
+        .block_on(login)
+        .expect("login call")
+        .expect("fixture login");
+    // Keep the mock server and its runtime alive for the lifetime of the GPUI app process.
+    let _server_guard = Box::leak(Box::new((runtime, server)));
 
     let mut app = FluentApp::new(WINDOW_TITLE)
         .window_size(WINDOW_SIZE.0, WINDOW_SIZE.1)
@@ -357,21 +355,17 @@ fn main() {
         cx.spawn(async move |cx: &mut AsyncApp| {
             // Wait until the target screen's fixture data finishes loading.
             for _ in 0..200 {
-                let loaded = cx
-                    .update(|cx| match wait_screen.as_str() {
-                        "connect" => true,
-                        "main-empty" | "main-populated" | "detail" | "add-dialog" => {
-                            wait_main.read(cx).is_loaded()
-                        }
-                        "settings" => {
-                            wait_main.read(cx).is_loaded() && wait_shell.read(cx).settings_ready(cx)
-                        }
-                        "rss" => {
-                            wait_main.read(cx).is_loaded() && wait_shell.read(cx).rss_loaded(cx)
-                        }
-                        _ => true,
-                    })
-                    .unwrap_or(false);
+                let loaded = cx.update(|cx| match wait_screen.as_str() {
+                    "connect" => true,
+                    "main-empty" | "main-populated" | "detail" | "add-dialog" => {
+                        wait_main.read(cx).is_loaded()
+                    }
+                    "settings" => {
+                        wait_main.read(cx).is_loaded() && wait_shell.read(cx).settings_ready(cx)
+                    }
+                    "rss" => wait_main.read(cx).is_loaded() && wait_shell.read(cx).rss_loaded(cx),
+                    _ => true,
+                });
                 if loaded {
                     break;
                 }
@@ -381,14 +375,14 @@ fn main() {
             }
 
             if wait_screen == "detail" {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     wait_main.update(cx, |m, cx| m.select_and_open_detail("3", cx));
                 });
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
             } else if wait_screen == "add-dialog" {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     wait_shell.update(cx, |s, cx| s.run_command(Command::AddFile, cx));
                 });
                 cx.background_executor()
@@ -400,37 +394,35 @@ fn main() {
                     .await;
             }
 
-            let metrics = cx
-                .update(|cx| {
-                    let (win_w, win_h) = cx
-                        .windows()
-                        .into_iter()
-                        .next()
-                        .and_then(|handle| {
-                            handle
-                                .update(cx, |_, window, _| {
-                                    let b = window.bounds();
-                                    (f32::from(b.size.width), f32::from(b.size.height))
-                                })
-                                .ok()
-                        })
-                        .unwrap_or(WINDOW_SIZE);
-                    let current = wait_shell.read(cx).screen();
-                    let signed_in = !matches!(current, Screen::Connect | Screen::Setup);
-                    serde_json::json!({
-                        "screen": wait_screen,
-                        "window_width": win_w,
-                        "window_height": win_h,
-                        "title_bar_present": true,
-                        "sidebar_visible": signed_in,
-                        "toolbar_present": true,
-                        "torrent_count": wait_main.read(cx).torrent_count(),
-                        "rss_item_count": wait_shell.read(cx).rss_item_count(cx),
-                        "detail_open": wait_main.read(cx).detail_open(),
-                        "add_open": wait_main.read(cx).add_open(),
+            let metrics = cx.update(|cx| {
+                let (win_w, win_h) = cx
+                    .windows()
+                    .into_iter()
+                    .next()
+                    .and_then(|handle| {
+                        handle
+                            .update(cx, |_, window, _| {
+                                let b = window.bounds();
+                                (f32::from(b.size.width), f32::from(b.size.height))
+                            })
+                            .ok()
                     })
+                    .unwrap_or(WINDOW_SIZE);
+                let current = wait_shell.read(cx).screen();
+                let signed_in = !matches!(current, Screen::Connect | Screen::Setup);
+                serde_json::json!({
+                    "screen": wait_screen,
+                    "window_width": win_w,
+                    "window_height": win_h,
+                    "title_bar_present": true,
+                    "sidebar_visible": signed_in,
+                    "toolbar_present": true,
+                    "torrent_count": wait_main.read(cx).torrent_count(),
+                    "rss_item_count": wait_shell.read(cx).rss_item_count(cx),
+                    "detail_open": wait_main.read(cx).detail_open(),
+                    "add_open": wait_main.read(cx).add_open(),
                 })
-                .expect("collect metrics");
+            });
 
             if let Some(path) = &metrics_file {
                 std::fs::write(path, serde_json::to_string_pretty(&metrics).unwrap())
