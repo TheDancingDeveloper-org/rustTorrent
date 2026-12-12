@@ -82,6 +82,30 @@ Woodpecker runs all three layers on pushes, pull requests, tags, and manual
 builds. Failed GUI runs retain a screenshot and Playwright trace in the job
 workspace for diagnosis.
 
+## API end-to-end tests
+
+`crates/rtbit/tests/api_e2e/` boots real `rtbit` server processes driven
+entirely via the HTTP API. Each test uses an in-process stub HTTP tracker to
+connect a seeder and a downloader on `127.0.0.1`.
+
+| Test | What it covers |
+|---|---|
+| `download_extract_forget_delete` | Multi-file download, completed-folder move, auto-extract, category CRUD, forget (files kept) and delete (files removed) |
+| `sigkill_mid_download_resumes` | Throttled download, `SIGKILL`, restart with `--fastresume`, resume to 100%, SHA256 verification |
+| `rss_feed_rule_auto_download` | Local RSS feed server, add feed + filter rule via API, automatic download on rule match, episode history |
+
+The tests are `#[ignore]` so they are skipped on PR pushes and run only in
+the merge queue (`cargo nextest run --run-ignored only`). Run them locally:
+
+```sh
+cargo nextest run -p rtbit --test api_e2e --run-ignored only --no-default-features --features default-tls
+```
+
+The harness (`harness.rs`) provides `Daemon` (lifecycle), `StubTracker`
+(minimal HTTP tracker), `StaticHttpServer` (RSS/torrent serving),
+`create_torrent_file` (bencode with SHA1 piece hashing), and
+`create_test_payload` (deterministic data with known SHA256).
+
 ## WebUI API v2 compatibility: client replay and differential testing
 
 Beyond the shape checks in `qbit_parity.rs`, two layers test the compat API the
