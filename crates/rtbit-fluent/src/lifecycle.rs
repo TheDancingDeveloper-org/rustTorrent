@@ -188,7 +188,7 @@ pub fn show_window(cx: &mut App) {
         size(px(crate::WINDOW_SIZE.0), px(crate::WINDOW_SIZE.1)),
         cx,
     );
-    let opened = cx.open_window(
+    let open_task = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -205,9 +205,12 @@ pub fn show_window(cx: &mut App) {
             cx.new(|cx| ReopenedRoot::new(cx, chromed))
         },
     );
-    if opened.is_ok() {
-        cx.activate(true);
-    }
+    cx.spawn(async move |cx| {
+        if open_task.await.is_ok() {
+            cx.update(|cx| cx.activate(true));
+        }
+    })
+    .detach();
 }
 
 /// The root of a window opened from the tray: what fluent-app's own (private) root does —
