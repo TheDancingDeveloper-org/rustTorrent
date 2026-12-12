@@ -451,6 +451,7 @@ impl Session {
             let mut persisted_proxy: Option<String> = None;
             let mut pending_network: Option<NetworkSettings> = None;
             let mut saved_advanced = AdvancedSettings::default();
+            let mut restored_on_complete = OnCompleteHook::default();
             if let Some(p) = persistence.as_ref() {
                 match p.load_session_settings().await {
                     Ok(settings) => {
@@ -469,6 +470,9 @@ impl Session {
                         persisted_proxy = settings.proxy_url;
                         pending_network = settings.network;
                         saved_advanced = settings.advanced.unwrap_or_default().sanitized();
+                        if let Some(hook) = settings.on_complete {
+                            restored_on_complete = hook;
+                        }
                     }
                     Err(e) => warn!("error loading session settings from persistence: {e:#}"),
                 }
@@ -813,7 +817,7 @@ impl Session {
                 category_manager,
                 tag_manager,
                 completed_folder: RwLock::new(resolved_completed_folder),
-                on_complete: RwLock::new(OnCompleteHook::default()),
+                on_complete: RwLock::new(restored_on_complete),
                 max_active_downloads: AtomicUsize::new(max_active_downloads),
                 max_active_seeds: AtomicUsize::new(max_active_seeds),
                 min_free_disk_space: std::sync::atomic::AtomicU64::new(scheduler::DEFAULT_MIN_FREE_DISK_SPACE),
@@ -2083,6 +2087,8 @@ impl Session {
         let proxy_url = self.proxy_url.read().clone();
         let network = *self.pending_network.read();
         let advanced = Some(*self.saved_advanced.read()).filter(|a| !a.is_empty());
+        let hook = self.on_complete_hook();
+        let on_complete = if hook.is_enabled() { Some(hook) } else { None };
         persistence
             .store_session_settings(&SessionSettings {
                 output_folder: Some(self.output_folder()),
@@ -2094,6 +2100,7 @@ impl Session {
                 proxy_url,
                 network,
                 advanced,
+                on_complete,
             })
             .await
     }

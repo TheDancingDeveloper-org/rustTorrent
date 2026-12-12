@@ -27,6 +27,8 @@ pub struct ConfigFile {
     pub indexarr: Option<IndexarrSection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logging: Option<LoggingSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_complete: Option<OnCompleteSection>,
 }
 
 #[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +95,19 @@ pub struct LoggingSection {
     pub level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+}
+
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnCompleteSection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_extract: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_to_subfolder: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
 }
 
 /// Reads and parses the file. Unknown keys are errors, so a typo cannot pass silently.
@@ -252,6 +267,7 @@ pub fn dump(opts: &Opts) -> ConfigFile {
                 .map(|value| value.get_name().to_owned()),
             file: opts.log_file.clone(),
         }),
+        on_complete: None,
     }
 }
 

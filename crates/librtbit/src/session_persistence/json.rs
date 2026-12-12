@@ -592,6 +592,7 @@ mod tests {
                 recheck_read_mibps: Some(50),
                 ..Default::default()
             }),
+            on_complete: None,
         };
 
         store.store_session_settings(&settings).await.unwrap();

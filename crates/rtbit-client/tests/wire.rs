@@ -414,6 +414,7 @@ async fn settings_reads_the_five_tabs_and_posts_only_the_changed_section() {
         ("/speed/alt", "alt.json"),
         ("/speed/schedule", "schedule.json"),
         ("/torrents/seed_limits", "seed.json"),
+        ("/session/on_complete", "on_complete.json"),
     ] {
         Mock::given(method("GET"))
             .and(path(route))
@@ -446,6 +447,11 @@ async fn settings_reads_the_five_tabs_and_posts_only_the_changed_section() {
     );
     assert_eq!(snap.folders.download_folder, "/data/in");
     assert_eq!(snap.seed_limits.ratio_limit, Some(2.0));
+    assert!(snap.on_complete.auto_extract);
+    assert_eq!(
+        snap.on_complete.webhook_url.as_deref(),
+        Some("http://localhost:9000/hook")
+    );
     // The masked proxy is not posted back. Only the changed seed limit is.
     client
         .set_seed_limits(&rtbit_client::SeedLimits {
@@ -1178,6 +1184,50 @@ async fn categories_list_reads_limits_and_save_posts_only_set_limits() {
         .save_category(&limits.into_body("tv", None))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn on_complete_round_trips_through_get_and_post() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/session/on_complete"))
+        .and(header("authorization", "Bearer access-1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(fixture("on_complete.json"), "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let saved = rtbit_client::OnCompleteConfig {
+        auto_extract: false,
+        extract_to_subfolder: true,
+        command: None,
+        webhook_url: Some("https://hooks.example/done".into()),
+    };
+    Mock::given(method("POST"))
+        .and(path("/session/on_complete"))
+        .and(header("authorization", "Bearer access-1"))
+        .and(body_json(serde_json::to_value(&saved).unwrap()))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut client = logged_in(&server).await;
+    let got = client.on_complete().await.unwrap();
+    assert!(got.auto_extract);
+    assert!(!got.extract_to_subfolder);
+    assert_eq!(
+        got.command.as_deref(),
+        Some("notify-send \"$RTBIT_TORRENT_NAME done\"")
+    );
+    assert_eq!(
+        got.webhook_url.as_deref(),
+        Some("http://localhost:9000/hook")
+    );
+    client.set_on_complete(&saved).await.unwrap();
+    server.verify().await;
 }
 
 #[tokio::test]

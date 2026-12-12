@@ -20,6 +20,7 @@ use crate::{
     AddTorrent, AddTorrentOptions,
     bitv_factory::BitVFactory,
     category::TorrentCategory,
+    session::OnCompleteHook,
     session::PolicyFlags,
     session::ShareLimits,
     session::TorrentId,
@@ -58,6 +59,9 @@ pub struct SessionSettings {
     /// means every knob is at its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advanced: Option<AdvancedSettings>,
+    /// On-complete hook: auto-extract, command and webhook. Absent means disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_complete: Option<OnCompleteHook>,
 }
 
 // Bounds and defaults for the Advanced knobs. The HTTP handlers re-export the

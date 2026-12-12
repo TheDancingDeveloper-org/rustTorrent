@@ -369,6 +369,7 @@ impl Client {
             alt: self.authed_get("speed/alt").await?,
             schedule: self.authed_get("speed/schedule").await?,
             seed_limits: self.authed_get("torrents/seed_limits").await?,
+            on_complete: self.authed_get("session/on_complete").await?,
         })
     }
 
@@ -422,6 +423,19 @@ impl Client {
     /// `POST /session/folders`.
     pub async fn set_folders(&mut self, body: &crate::types::FoldersConfig) -> Result<(), Error> {
         self.authed_post_json("session/folders", body).await
+    }
+
+    /// `GET /session/on_complete`.
+    pub async fn on_complete(&mut self) -> Result<crate::types::OnCompleteConfig, Error> {
+        self.authed_get("session/on_complete").await
+    }
+
+    /// `POST /session/on_complete`.
+    pub async fn set_on_complete(
+        &mut self,
+        body: &crate::types::OnCompleteConfig,
+    ) -> Result<(), Error> {
+        self.authed_post_json("session/on_complete", body).await
     }
 
     /// `POST /torrents/limits`.

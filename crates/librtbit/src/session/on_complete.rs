@@ -6,7 +6,7 @@
 
 use std::{path::PathBuf, time::Duration};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::{Session, TorrentId};
@@ -17,20 +17,31 @@ const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the on-complete command may run before it is killed.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Configuration for the on-complete hook. Both fields are optional; the hook
-/// is inert when neither is set.
-#[derive(Debug, Clone, Default)]
+/// Configuration for the on-complete hook. All fields are optional; the hook
+/// is inert when nothing is set.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OnCompleteHook {
+    /// Extract `.zip`, `.tar`, `.tar.gz` and `.tgz` archives found in the
+    /// torrent's output folder after download completes. Default `false`.
+    #[serde(default)]
+    pub auto_extract: bool,
+    /// When `auto_extract` is on, place extracted files in a subfolder named
+    /// after the archive (without the extension) instead of directly in the
+    /// output folder. Default `false`.
+    #[serde(default)]
+    pub extract_to_subfolder: bool,
     /// Shell command run with `sh -c`. It receives the `RTBIT_*` variables from
     /// [`CompletedTorrent::env`] in its environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// URL that receives a JSON body (see [`CompletedTorrent`]) via POST.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_url: Option<String>,
 }
 
 impl OnCompleteHook {
     pub fn is_enabled(&self) -> bool {
-        self.command.is_some() || self.webhook_url.is_some()
+        self.auto_extract || self.command.is_some() || self.webhook_url.is_some()
     }
 }
 
@@ -95,7 +106,21 @@ impl CompletedTorrent {
 }
 
 /// Run every configured action for one completed torrent. Errors are logged.
+///
+/// Order: extraction first (so downstream scripts see extracted files), then
+/// the user's command, then the webhook.
 pub(crate) async fn run(hook: OnCompleteHook, client: reqwest::Client, event: CompletedTorrent) {
+    if hook.auto_extract {
+        let count = crate::extract::extract_archives_in_folder(
+            event.output_folder.clone(),
+            hook.extract_to_subfolder,
+        )
+        .await;
+        if count > 0 {
+            info!(id = event.id, count, "auto-extract finished");
+        }
+    }
+
     if let Some(command) = hook.command {
         run_command(&command, &event.env(), event.id, COMMAND_TIMEOUT).await;
     }
@@ -218,7 +243,7 @@ mod tests {
                 "printf '%s|%s' \"$RTBIT_INFO_HASH\" \"$RTBIT_TORRENT_NAME\" > '{}'",
                 out.display()
             )),
-            webhook_url: None,
+            ..Default::default()
         };
         run(hook, reqwest::Client::new(), sample(Some("Movie"))).await;
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "aabbcc|Movie");
