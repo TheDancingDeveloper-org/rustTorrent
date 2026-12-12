@@ -2591,9 +2591,7 @@ impl Session {
         if let Some(target) = target_dir {
             let current = handle.output_folder();
             let subfolder = handle
-                .with_metadata(|m| {
-                    self.get_default_subfolder_for_torrent(&m.info, None)
-                })
+                .with_metadata(|m| self.get_default_subfolder_for_torrent(&m.info, None))
                 .ok()
                 .and_then(|r| r.ok())
                 .flatten();
@@ -2603,7 +2601,7 @@ impl Session {
             {
                 warn!(
                     ?e,
-                    "category relocation failed; category updated, location unchanged"
+                    "category relocation failed; reverting category"
                 );
                 *handle.shared().category.write() = old_category;
                 return Err(e.context("failed to relocate torrent to category save_path"));
@@ -3017,7 +3015,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn add_torrent_uses_category_save_path_when_folder_opts_unset() {
         use crate::{
-            AddTorrent, AddTorrentOptions, SessionOptions, create_torrent, CreateTorrentOptions,
+            AddTorrent, AddTorrentOptions, CreateTorrentOptions, SessionOptions, create_torrent,
             spawn_utils::BlockingSpawner,
         };
 
@@ -3077,7 +3075,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn add_torrent_ignores_category_save_path_when_output_folder_set() {
         use crate::{
-            AddTorrent, AddTorrentOptions, SessionOptions, create_torrent, CreateTorrentOptions,
+            AddTorrent, AddTorrentOptions, CreateTorrentOptions, SessionOptions, create_torrent,
             spawn_utils::BlockingSpawner,
         };
 
@@ -3137,11 +3135,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn set_category_relocates_to_new_category_save_path() {
-        use crate::{
-            AddTorrent, AddTorrentOptions, SessionOptions, create_torrent,
-            CreateTorrentOptions, spawn_utils::BlockingSpawner,
-        };
         use super::TorrentIdOrHash;
+        use crate::{
+            AddTorrent, AddTorrentOptions, CreateTorrentOptions, SessionOptions, create_torrent,
+            spawn_utils::BlockingSpawner,
+        };
 
         let data_dir = tempfile::TempDir::with_prefix("cat_reloc_data").unwrap();
         std::fs::write(data_dir.path().join("file.bin"), b"hello world").unwrap();
@@ -3195,10 +3193,11 @@ mod tests {
         // Wait for async init to complete (Initializing -> Paused).
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let is_paused = handle.with_state(|s| {
-                    matches!(s, crate::ManagedTorrentState::Paused(_))
-                });
-                if is_paused { break; }
+                let is_paused =
+                    handle.with_state(|s| matches!(s, crate::ManagedTorrentState::Paused(_)));
+                if is_paused {
+                    break;
+                }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
@@ -3219,11 +3218,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn set_category_without_save_path_does_not_relocate() {
-        use crate::{
-            AddTorrent, AddTorrentOptions, SessionOptions, create_torrent,
-            CreateTorrentOptions, spawn_utils::BlockingSpawner,
-        };
         use super::TorrentIdOrHash;
+        use crate::{
+            AddTorrent, AddTorrentOptions, CreateTorrentOptions, SessionOptions, create_torrent,
+            spawn_utils::BlockingSpawner,
+        };
 
         let data_dir = tempfile::TempDir::with_prefix("cat_noreloc_data").unwrap();
         std::fs::write(data_dir.path().join("file.bin"), b"hello world").unwrap();
