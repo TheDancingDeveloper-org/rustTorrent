@@ -781,7 +781,7 @@ pub struct SeedLimits {
     pub time_limit_secs: Option<u64>,
 }
 
-/// Everything the five settings tabs read, in one round trip.
+/// Everything the settings tabs read, in one round trip.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SettingsSnapshot {
     pub downloads: DownloadsConfig,
@@ -794,6 +794,7 @@ pub struct SettingsSnapshot {
     pub alt: AltSpeedStatus,
     pub schedule: AltSpeedSchedule,
     pub seed_limits: SeedLimits,
+    pub on_complete: OnCompleteConfig,
 }
 
 /// `GET /rss/feeds`. Unknown fields are ignored.
@@ -976,4 +977,16 @@ impl CategoryLimits {
             inactive_seeding_time_limit: self.inactive_minutes.map(|m| m * 60),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct OnCompleteConfig {
+    #[serde(default)]
+    pub auto_extract: bool,
+    #[serde(default)]
+    pub extract_to_subfolder: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
 }

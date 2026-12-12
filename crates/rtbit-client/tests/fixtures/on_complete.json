@@ -1,0 +1,6 @@
+{
+  "auto_extract": true,
+  "extract_to_subfolder": false,
+  "command": "notify-send \"$RTBIT_TORRENT_NAME done\"",
+  "webhook_url": "http://localhost:9000/hook"
+}

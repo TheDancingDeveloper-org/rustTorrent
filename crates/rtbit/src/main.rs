@@ -458,6 +458,9 @@ struct Opts {
     /// API key sent to Indexarr. Used with --indexarr-enabled.
     #[arg(long = "indexarr-api-key", env = "RTBIT_INDEXARR_API_KEY")]
     indexarr_api_key: Option<String>,
+
+    #[arg(skip)]
+    on_complete_config: Option<config_file::OnCompleteSection>,
 }
 
 /// Resolve the Indexarr browsing URL from the parsed options.
@@ -801,6 +804,7 @@ fn main() -> anyhow::Result<()> {
 
     if let Some(path) = opts.config.clone() {
         let file = config_file::load(&path)?;
+        opts.on_complete_config = file.on_complete.clone();
         config_file::apply(&mut opts, &matches, &file)?;
     }
 
@@ -1271,6 +1275,23 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                         .await
                         .context("error initializing rtbit session")?;
                 spawn_stats_printer(session.clone());
+
+                if let Some(ref oc) = opts.on_complete_config {
+                    let mut hook = session.on_complete_hook();
+                    if let Some(v) = oc.auto_extract {
+                        hook.auto_extract = v;
+                    }
+                    if let Some(v) = oc.extract_to_subfolder {
+                        hook.extract_to_subfolder = v;
+                    }
+                    if oc.command.is_some() {
+                        hook.command = oc.command.clone();
+                    }
+                    if oc.webhook_url.is_some() {
+                        hook.webhook_url = oc.webhook_url.clone();
+                    }
+                    session.set_on_complete_hook(hook);
+                }
 
                 if let Some(watch_folder) = start_opts.watch_folder.as_ref() {
                     session.watch_folder(Path::new(watch_folder));

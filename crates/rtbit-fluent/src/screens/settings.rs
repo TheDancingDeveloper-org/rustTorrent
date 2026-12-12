@@ -32,7 +32,7 @@ use rtbit_client::{
     FASTRESUME_VALIDATION_DENOM_MIN, FoldersConfig, IpFilterConfig, KEEP_ALIVE_SECS_MAX,
     KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX, MAGNET_RESOLUTION_TIMEOUT_SECS_MIN,
     MAX_CONCURRENT_HANDSHAKES_MAX, MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings,
-    PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, READ_WRITE_TIMEOUT_SECS_MAX,
+    OnCompleteConfig, PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, READ_WRITE_TIMEOUT_SECS_MAX,
     READ_WRITE_TIMEOUT_SECS_MIN, RateLimits, SeedLimits, SettingsSnapshot, UPLOAD_SLOTS_MAX,
     UPLOAD_SLOTS_MIN,
 };
@@ -137,6 +137,10 @@ pub struct SettingsDraft {
     pub schedule_days: String,
     pub ratio_limit: String,
     pub seed_minutes: String,
+    pub auto_extract: bool,
+    pub extract_to_subfolder: bool,
+    pub on_complete_command: String,
+    pub on_complete_webhook: String,
 }
 
 impl SettingsDraft {
@@ -186,6 +190,10 @@ impl SettingsDraft {
                 .time_limit_secs
                 .map(|secs| (secs / 60).to_string())
                 .unwrap_or_default(),
+            auto_extract: snap.on_complete.auto_extract,
+            extract_to_subfolder: snap.on_complete.extract_to_subfolder,
+            on_complete_command: snap.on_complete.command.clone().unwrap_or_default(),
+            on_complete_webhook: snap.on_complete.webhook_url.clone().unwrap_or_default(),
         }
     }
 
@@ -467,6 +475,16 @@ impl SettingsDraft {
         if seed != base.seed_limits {
             out.seed_limits = Some(seed);
         }
+
+        let on_complete = OnCompleteConfig {
+            auto_extract: self.auto_extract,
+            extract_to_subfolder: self.extract_to_subfolder,
+            command: non_empty(&self.on_complete_command),
+            webhook_url: non_empty(&self.on_complete_webhook),
+        };
+        if on_complete != base.on_complete {
+            out.on_complete = Some(on_complete);
+        }
         Ok(out)
     }
 }
@@ -629,6 +647,8 @@ struct Form {
     schedule_days: Entity<TextInput>,
     ratio_limit: Entity<TextInput>,
     seed_minutes: Entity<TextInput>,
+    on_complete_command: Entity<TextInput>,
+    on_complete_webhook: Entity<TextInput>,
 }
 
 impl Form {
@@ -659,12 +679,14 @@ impl Form {
             schedule_days: input(),
             ratio_limit: input(),
             seed_minutes: input(),
+            on_complete_command: input(),
+            on_complete_webhook: input(),
         }
     }
 
     /// Copy a draft into the inputs (a load).
     fn write(&self, draft: &SettingsDraft, cx: &mut Context<SettingsScreen>) {
-        let pairs: [(&Entity<TextInput>, &str); 24] = [
+        let pairs: [(&Entity<TextInput>, &str); 26] = [
             (&self.connect_timeout, &draft.connect_timeout),
             (&self.read_write_timeout, &draft.read_write_timeout),
             (&self.keep_alive, &draft.keep_alive),
@@ -689,6 +711,8 @@ impl Form {
             (&self.ratio_limit, &draft.ratio_limit),
             (&self.seed_minutes, &draft.seed_minutes),
             (&self.proxy_edit, &draft.proxy_edit),
+            (&self.on_complete_command, &draft.on_complete_command),
+            (&self.on_complete_webhook, &draft.on_complete_webhook),
         ];
         for (entity, value) in pairs {
             entity.update(cx, |field, cx| field.set_value(value, cx));
@@ -725,6 +749,8 @@ pub struct SettingsScreen {
     clear_proxy: bool,
     /// Peer exchange is shown read-only; the daemon decides whether it is on.
     pex: bool,
+    auto_extract: bool,
+    extract_to_subfolder: bool,
     /// The last daemon read. A save diffs against it.
     baseline: Option<SettingsSnapshot>,
     loading: bool,
@@ -750,6 +776,8 @@ impl SettingsScreen {
             proxy_shown: String::new(),
             clear_proxy: false,
             pex: false,
+            auto_extract: false,
+            extract_to_subfolder: false,
             alt_enabled: false,
             schedule_enabled: false,
             baseline: None,
@@ -818,6 +846,10 @@ impl SettingsScreen {
             schedule_days: text(&self.form.schedule_days),
             ratio_limit: text(&self.form.ratio_limit),
             seed_minutes: text(&self.form.seed_minutes),
+            auto_extract: self.auto_extract,
+            extract_to_subfolder: self.extract_to_subfolder,
+            on_complete_command: text(&self.form.on_complete_command),
+            on_complete_webhook: text(&self.form.on_complete_webhook),
         }
     }
 
@@ -867,6 +899,8 @@ impl SettingsScreen {
         self.pex = draft.pex;
         self.proxy_shown = draft.proxy_shown.clone();
         self.clear_proxy = false;
+        self.auto_extract = draft.auto_extract;
+        self.extract_to_subfolder = draft.extract_to_subfolder;
         self.alt_enabled = draft.alt_enabled;
         self.schedule_enabled = draft.schedule_enabled;
         self.form.write(&draft, cx);
@@ -1046,6 +1080,9 @@ async fn post_changes(client: &mut Client, changes: &SettingsChanges) -> Result<
     }
     if let Some(body) = &changes.seed_limits {
         client.set_seed_limits(body).await?;
+    }
+    if let Some(body) = &changes.on_complete {
+        client.set_on_complete(body).await?;
     }
     Ok(restart_required)
 }
@@ -1233,6 +1270,58 @@ impl SettingsScreen {
                         "Renamed to the real name once the file completes.",
                         colors,
                     )),
+                )
+                .child(
+                    card(
+                        "On completion",
+                        Some("Actions when a torrent finishes downloading."),
+                        colors,
+                    )
+                    .child(captioned(
+                        switch_row(
+                            "auto-extract",
+                            "Extract archives automatically",
+                            self.auto_extract,
+                            me,
+                            |s, v| s.auto_extract = v,
+                        ),
+                        "Extracts .zip, .tar, .tar.gz and .tgz files after download.",
+                        colors,
+                    ))
+                    .child(captioned(
+                        switch_row(
+                            "extract-subfolder",
+                            "Extract to subfolder",
+                            self.extract_to_subfolder,
+                            me,
+                            |s, v| s.extract_to_subfolder = v,
+                        ),
+                        "Places extracted files in a folder named after the archive.",
+                        colors,
+                    ))
+                    .child(
+                        text_field(
+                            "Command",
+                            &self.form.on_complete_command,
+                            errors,
+                            "on_complete_command",
+                        )
+                        .helper_text(
+                            "Shell command run after each torrent completes. \
+                             Receives RTBIT_TORRENT_NAME and other env vars.",
+                        ),
+                    )
+                    .child(
+                        text_field(
+                            "Webhook URL",
+                            &self.form.on_complete_webhook,
+                            errors,
+                            "on_complete_webhook",
+                        )
+                        .helper_text(
+                            "URL that receives a JSON POST with the completed torrent's details.",
+                        ),
+                    ),
                 )
                 .child(
                     card("Privacy", Some("Peers you never want to talk to."), colors).child(
@@ -1952,6 +2041,7 @@ mod tests {
                 ("/session/proxy", "proxy.json"),
                 ("/session/ip-filter", "ip-filter.json"),
                 ("/session/folders", "folders.json"),
+                ("/session/on_complete", "on_complete.json"),
                 ("/torrents/limits", "limits.json"),
                 ("/speed/alt", "alt.json"),
                 ("/speed/schedule", "schedule.json"),

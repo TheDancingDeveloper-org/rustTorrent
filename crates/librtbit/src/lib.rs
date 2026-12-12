@@ -51,6 +51,7 @@ mod chunk_tracker;
 mod create_torrent_file;
 mod dht_utils;
 mod error;
+mod extract;
 pub mod file_info;
 mod file_ops;
 #[cfg(feature = "http-api")]
@@ -108,7 +109,8 @@ pub use listen::{ListenerMode, ListenerOptions};
 pub use peer_connection::PeerConnectionOptions;
 pub use session::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, EncryptionMode, ListOnlyResponse,
-    SUPPORTED_SCHEMES, SavedNetworkStatus, Session, SessionOptions, SessionPersistenceConfig,
+    OnCompleteHook, SUPPORTED_SCHEMES, SavedNetworkStatus, Session, SessionOptions,
+    SessionPersistenceConfig,
 };
 pub use stream_connect::ConnectionOptions;
 pub use torrent_state::{

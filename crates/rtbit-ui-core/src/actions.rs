@@ -3,7 +3,7 @@
 
 use rtbit_client::{
     AdvancedConfig, AltSpeedConfig, AltSpeedSchedule, DownloadsConfig, FoldersConfig,
-    IpFilterConfig, NetworkSettings, ProxyConfig, RateLimits, SeedLimits,
+    IpFilterConfig, NetworkSettings, OnCompleteConfig, ProxyConfig, RateLimits, SeedLimits,
 };
 
 /// A torrent the user wants the daemon to add.
@@ -63,6 +63,7 @@ pub struct SettingsChanges {
     pub alt_config: Option<AltSpeedConfig>,
     pub schedule: Option<AltSpeedSchedule>,
     pub seed_limits: Option<SeedLimits>,
+    pub on_complete: Option<OnCompleteConfig>,
 }
 
 impl SettingsChanges {
@@ -78,6 +79,7 @@ impl SettingsChanges {
             && self.alt_config.is_none()
             && self.schedule.is_none()
             && self.seed_limits.is_none()
+            && self.on_complete.is_none()
     }
 }
 

@@ -129,6 +129,9 @@ walkdir = "2"
 arc-swap = "1.9"
 intervaltree = "0.2"
 async-compression = { version = "0.4", features = ["tokio", "gzip"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
 librqbit-utp = { version = "0.7", features = ["export-metrics"] }
 axum-extra = { version = "0.12", features = ["query"] }
 librqbit-dualstack-sockets = { version = "0.7", features = ["axum"] }

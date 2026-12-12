@@ -9,6 +9,7 @@ use crate::{
     ApiError, WithStatusError,
     api::{EmptyJsonResponse, Result},
     limits::LimitsConfig,
+    session::OnCompleteHook,
     session_persistence::AdvancedSettings,
 };
 
@@ -748,6 +749,35 @@ pub async fn h_set_ip_filter(
         )
             .into_response(),
     }
+}
+
+// --- On-complete hook (auto-extract, command, webhook) ---
+
+pub async fn h_get_on_complete(State(state): State<ApiState>) -> Result<impl IntoResponse> {
+    Ok(Json(state.api.session().on_complete_hook()))
+}
+
+pub async fn h_set_on_complete(
+    State(state): State<ApiState>,
+    Json(body): Json<OnCompleteHook>,
+) -> axum::response::Response {
+    if let Some(url) = body.webhook_url.as_deref() {
+        let url = url.trim();
+        if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
+            return ApiError::from((
+                StatusCode::BAD_REQUEST,
+                "webhook_url must use http:// or https://",
+            ))
+            .into_response();
+        }
+    }
+    let session = state.api.session();
+    session.set_on_complete_hook(body);
+    if let Err(err) = session.persist_session_settings().await {
+        tracing::warn!("could not save on_complete settings: {err:#}");
+        return ApiError::from(err).into_response();
+    }
+    Json(EmptyJsonResponse {}).into_response()
 }
 
 #[cfg(test)]
