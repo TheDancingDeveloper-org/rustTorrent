@@ -916,6 +916,7 @@ impl Api {
     ) -> Result<EmptyJsonResponse> {
         self.session
             .set_torrent_category(idx, category)
+            .await
             .context("error setting torrent category")?;
         // Persist the torrent metadata to save the category
         let handle = self.mgr_handle(idx)?;

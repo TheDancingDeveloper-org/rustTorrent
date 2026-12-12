@@ -1402,6 +1402,12 @@ impl Session {
 
         let default_output_folder =
             expand_folder_template(&self.output_folder.read().clone(), opts.category.as_deref());
+        let category_save_path = opts
+            .category
+            .as_deref()
+            .and_then(|name| self.category_manager.get(name))
+            .and_then(|cat| cat.save_path)
+            .map(|p| expand_folder_template(&p, opts.category.as_deref()));
         let root_from_name = opts.output_folder_root_from_name && opts.output_folder.is_some();
         let mut output_folder_root = opts
             .output_folder_root
@@ -1412,10 +1418,13 @@ impl Session {
             opts.sub_folder,
             output_folder_root.as_ref(),
         ) {
-            (None, None, None) => default_output_folder.join(
-                self.get_default_subfolder_for_torrent(&metadata.info, name.as_deref())?
-                    .unwrap_or_default(),
-            ),
+            (None, None, None) => {
+                let base = category_save_path.unwrap_or(default_output_folder);
+                base.join(
+                    self.get_default_subfolder_for_torrent(&metadata.info, name.as_deref())?
+                        .unwrap_or_default(),
+                )
+            }
             (Some(o), None, None) => {
                 expand_folder_template(&PathBuf::from(o), opts.category.as_deref())
             }
@@ -2563,13 +2572,43 @@ impl Session {
         &self.category_manager
     }
 
-    pub fn set_torrent_category(
-        &self,
+    pub async fn set_torrent_category(
+        self: &Arc<Self>,
         id: TorrentIdOrHash,
         category: Option<String>,
     ) -> anyhow::Result<()> {
         let handle = self.get(id).context("torrent not found")?;
+        let old_category = handle.shared().category.read().clone();
+
+        let target_dir = category
+            .as_deref()
+            .and_then(|name| self.category_manager.get(name))
+            .and_then(|cat| cat.save_path)
+            .map(|p| expand_folder_template(&p, category.as_deref()));
+
         *handle.shared().category.write() = category;
+
+        if let Some(target) = target_dir {
+            let current = handle.output_folder();
+            let subfolder = handle
+                .with_metadata(|m| {
+                    self.get_default_subfolder_for_torrent(&m.info, None)
+                })
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten();
+            let dest = target.join(subfolder.unwrap_or_default());
+            if current != dest
+                && let Err(e) = self.set_location(&handle, dest).await
+            {
+                warn!(
+                    ?e,
+                    "category relocation failed; category updated, location unchanged"
+                );
+                *handle.shared().category.write() = old_category;
+                return Err(e.context("failed to relocate torrent to category save_path"));
+            }
+        }
         Ok(())
     }
 
@@ -2973,6 +3012,272 @@ mod tests {
         assert_eq!(run_five(&session).await, 1);
         session.set_concurrent_init_limit(4);
         assert_eq!(run_five(&session).await, 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn add_torrent_uses_category_save_path_when_folder_opts_unset() {
+        use crate::{
+            AddTorrent, AddTorrentOptions, SessionOptions, create_torrent, CreateTorrentOptions,
+            spawn_utils::BlockingSpawner,
+        };
+
+        let data_dir = tempfile::TempDir::with_prefix("cat_data").unwrap();
+        std::fs::write(data_dir.path().join("file.bin"), b"hello").unwrap();
+        let torrent = create_torrent(
+            data_dir.path(),
+            CreateTorrentOptions::default(),
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap();
+
+        let download_dir = tempfile::TempDir::with_prefix("cat_dl").unwrap();
+        let cat_path = download_dir.path().join("movies");
+        let session = super::Session::new_with_opts(
+            download_dir.path().to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        session
+            .categories()
+            .create(
+                "movies".to_string(),
+                Some(cat_path.clone()),
+                Default::default(),
+            )
+            .unwrap();
+
+        let resp = session
+            .add_torrent(
+                AddTorrent::TorrentFileBytes(torrent.as_bytes().unwrap()),
+                Some(AddTorrentOptions {
+                    category: Some("movies".to_string()),
+                    paused: true,
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        let handle = resp.into_handle().unwrap();
+        assert!(
+            handle.output_folder().starts_with(&cat_path),
+            "expected output under {cat_path:?}, got {:?}",
+            handle.output_folder()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn add_torrent_ignores_category_save_path_when_output_folder_set() {
+        use crate::{
+            AddTorrent, AddTorrentOptions, SessionOptions, create_torrent, CreateTorrentOptions,
+            spawn_utils::BlockingSpawner,
+        };
+
+        let data_dir = tempfile::TempDir::with_prefix("cat_data2").unwrap();
+        std::fs::write(data_dir.path().join("file.bin"), b"hello").unwrap();
+        let torrent = create_torrent(
+            data_dir.path(),
+            CreateTorrentOptions::default(),
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap();
+
+        let download_dir = tempfile::TempDir::with_prefix("cat_dl2").unwrap();
+        let explicit = download_dir.path().join("explicit");
+        let session = super::Session::new_with_opts(
+            download_dir.path().to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        session
+            .categories()
+            .create(
+                "movies".to_string(),
+                Some(download_dir.path().join("movies")),
+                Default::default(),
+            )
+            .unwrap();
+
+        let resp = session
+            .add_torrent(
+                AddTorrent::TorrentFileBytes(torrent.as_bytes().unwrap()),
+                Some(AddTorrentOptions {
+                    category: Some("movies".to_string()),
+                    output_folder: Some(explicit.to_str().unwrap().to_string()),
+                    paused: true,
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        let handle = resp.into_handle().unwrap();
+        assert_eq!(
+            handle.output_folder(),
+            explicit,
+            "explicit output_folder should win over category save_path"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn set_category_relocates_to_new_category_save_path() {
+        use crate::{
+            AddTorrent, AddTorrentOptions, SessionOptions, create_torrent,
+            CreateTorrentOptions, spawn_utils::BlockingSpawner,
+        };
+        use super::TorrentIdOrHash;
+
+        let data_dir = tempfile::TempDir::with_prefix("cat_reloc_data").unwrap();
+        std::fs::write(data_dir.path().join("file.bin"), b"hello world").unwrap();
+        let torrent = create_torrent(
+            data_dir.path(),
+            CreateTorrentOptions::default(),
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap();
+
+        let download_dir = tempfile::TempDir::with_prefix("cat_reloc_dl").unwrap();
+        let initial_path = download_dir.path().join("initial");
+        let movies_path = download_dir.path().join("movies");
+        let session = super::Session::new_with_opts(
+            initial_path.clone(),
+            SessionOptions {
+                disable_dht: true,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        session
+            .categories()
+            .create(
+                "movies".to_string(),
+                Some(movies_path.clone()),
+                Default::default(),
+            )
+            .unwrap();
+
+        let resp = session
+            .add_torrent(
+                AddTorrent::TorrentFileBytes(torrent.as_bytes().unwrap()),
+                Some(AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        let handle = resp.into_handle().unwrap();
+        let id = handle.shared().id;
+        assert!(handle.output_folder().starts_with(&initial_path));
+
+        // Wait for async init to complete (Initializing -> Paused).
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let is_paused = handle.with_state(|s| {
+                    matches!(s, crate::ManagedTorrentState::Paused(_))
+                });
+                if is_paused { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("torrent did not reach Paused state");
+
+        session
+            .set_torrent_category(TorrentIdOrHash::Id(id), Some("movies".to_string()))
+            .await
+            .unwrap();
+
+        assert!(
+            handle.output_folder().starts_with(&movies_path),
+            "expected relocation under {movies_path:?}, got {:?}",
+            handle.output_folder()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn set_category_without_save_path_does_not_relocate() {
+        use crate::{
+            AddTorrent, AddTorrentOptions, SessionOptions, create_torrent,
+            CreateTorrentOptions, spawn_utils::BlockingSpawner,
+        };
+        use super::TorrentIdOrHash;
+
+        let data_dir = tempfile::TempDir::with_prefix("cat_noreloc_data").unwrap();
+        std::fs::write(data_dir.path().join("file.bin"), b"hello world").unwrap();
+        let torrent = create_torrent(
+            data_dir.path(),
+            CreateTorrentOptions::default(),
+            &BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap();
+
+        let download_dir = tempfile::TempDir::with_prefix("cat_noreloc_dl").unwrap();
+        let session = super::Session::new_with_opts(
+            download_dir.path().to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        session
+            .categories()
+            .create("docs".to_string(), None, Default::default())
+            .unwrap();
+
+        let resp = session
+            .add_torrent(
+                AddTorrent::TorrentFileBytes(torrent.as_bytes().unwrap()),
+                Some(AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        let handle = resp.into_handle().unwrap();
+        let id = handle.shared().id;
+        let before = handle.output_folder();
+
+        session
+            .set_torrent_category(TorrentIdOrHash::Id(id), Some("docs".to_string()))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            handle.output_folder(),
+            before,
+            "category without save_path should not relocate"
+        );
     }
 }
 

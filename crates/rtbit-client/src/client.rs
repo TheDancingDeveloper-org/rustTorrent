@@ -169,6 +169,25 @@ impl Client {
         self.authed_post_json("torrents/categories", body).await
     }
 
+    /// `DELETE /torrents/categories/{name}`. Removes a category by name.
+    pub async fn delete_category(&mut self, name: &str) -> Result<(), Error> {
+        let path = format!("torrents/categories/{}", urlencoding_minimal(name));
+        let none: Option<&()> = None;
+        let response = self
+            .send_json_once(reqwest::Method::DELETE, &path, none)
+            .await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_empty(
+                self.send_json_once(reqwest::Method::DELETE, &path, none)
+                    .await?,
+            )
+            .await
+        } else {
+            decode_empty(response).await
+        }
+    }
+
     /// `POST /torrents/{id}/set_category`. `None` clears the category.
     pub async fn set_torrent_category(
         &mut self,
