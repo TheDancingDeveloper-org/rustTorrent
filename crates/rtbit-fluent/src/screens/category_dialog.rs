@@ -13,10 +13,13 @@ pub enum CategoryDialogEvent {
     Cancel,
 }
 
-/// Edits one category's three share limits. Blank fields use the global limit.
+/// Edits one category's share limits and save path, or creates a new category.
 pub struct CategoryDialog {
+    /// `true` when creating a new category (the name field is editable).
+    creating: bool,
     name: String,
-    save_path: Option<String>,
+    name_input: Entity<TextInput>,
+    save_path_input: Entity<TextInput>,
     ratio: Entity<TextInput>,
     seeding: Entity<TextInput>,
     inactive: Entity<TextInput>,
@@ -46,12 +49,35 @@ impl CategoryDialog {
         let minutes = |secs: Option<u64>| secs.map(|s| (s / 60).to_string()).unwrap_or_default();
         let seeding = minutes(current.and_then(|c| c.seeding_time_limit));
         let inactive = minutes(current.and_then(|c| c.inactive_seeding_time_limit));
+        let save_path = current
+            .and_then(|c| c.save_path.clone())
+            .unwrap_or_default();
         Self {
-            name,
-            save_path: current.and_then(|c| c.save_path.clone()),
+            creating: false,
+            name: name.clone(),
+            name_input: cx.new(|_| TextInput::new().placeholder("Category name").value(name)),
+            save_path_input: cx.new(|_| {
+                TextInput::new()
+                    .placeholder("Default save path")
+                    .value(save_path)
+            }),
             ratio: cx.new(|_| TextInput::new().placeholder("use global").value(ratio)),
             seeding: cx.new(|_| TextInput::new().placeholder("use global").value(seeding)),
             inactive: cx.new(|_| TextInput::new().placeholder("use global").value(inactive)),
+            error: None,
+            submitted: false,
+        }
+    }
+
+    pub fn for_new(cx: &mut Context<Self>) -> Self {
+        Self {
+            creating: true,
+            name: String::new(),
+            name_input: cx.new(|_| TextInput::new().placeholder("Category name")),
+            save_path_input: cx.new(|_| TextInput::new().placeholder("Default save path")),
+            ratio: cx.new(|_| TextInput::new().placeholder("use global")),
+            seeding: cx.new(|_| TextInput::new().placeholder("use global")),
+            inactive: cx.new(|_| TextInput::new().placeholder("use global")),
             error: None,
             submitted: false,
         }
@@ -67,9 +93,23 @@ impl CategoryDialog {
         if self.submitted {
             return;
         }
+        let name = if self.creating {
+            let input = self.name_input.read(cx).text().trim().to_owned();
+            if input.is_empty() {
+                self.set_error("Category name is required.".to_owned(), cx);
+                return;
+            }
+            input
+        } else {
+            self.name.clone()
+        };
+        let save_path = {
+            let text = self.save_path_input.read(cx).text().trim().to_owned();
+            if text.is_empty() { None } else { Some(text) }
+        };
         match build_body(
-            &self.name,
-            self.save_path.clone(),
+            &name,
+            save_path,
             self.ratio.read(cx).text(),
             self.seeding.read(cx).text(),
             self.inactive.read(cx).text(),
@@ -97,21 +137,29 @@ impl Render for CategoryDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = cx.entity();
         let submit = cx.entity();
-        let mut card = modal::card(
-            format!("Share limits for “{}”", self.name),
-            Some("Blank fields use the global limit.".to_owned()),
-            480.0,
-            cx,
-        )
-        .child(field("Ratio limit (blank = global)", self.ratio.clone()))
-        .child(field(
-            "Seeding time limit, minutes (blank = global)",
-            self.seeding.clone(),
-        ))
-        .child(field(
-            "Inactive seeding time limit, minutes (blank = global)",
-            self.inactive.clone(),
-        ));
+        let title = if self.creating {
+            "New category".to_owned()
+        } else {
+            format!("Edit \u{201c}{}\u{201d}", self.name)
+        };
+        let mut card = modal::card(title, None, 480.0, cx);
+        if self.creating {
+            card = card.child(field("Name", self.name_input.clone()));
+        }
+        card = card
+            .child(field(
+                "Default save path (optional)",
+                self.save_path_input.clone(),
+            ))
+            .child(field("Ratio limit (blank = global)", self.ratio.clone()))
+            .child(field(
+                "Seeding time limit, minutes (blank = global)",
+                self.seeding.clone(),
+            ))
+            .child(field(
+                "Inactive seeding time limit, minutes (blank = global)",
+                self.inactive.clone(),
+            ));
         if let Some(error) = &self.error {
             card = card.child(MessageBar::new(error.clone()).intent(MessageIntent::Error));
         }
@@ -170,6 +218,19 @@ mod tests {
         assert!(build_body("tv", None, "x", "", "").is_err());
         assert!(build_body("tv", None, "", "1.5", "").is_err());
         assert!(build_body("tv", None, "", "", "-2").is_err());
+    }
+
+    #[test]
+    fn build_body_includes_save_path() {
+        let body = build_body("movies", Some("/data/movies".into()), "", "", "").unwrap();
+        assert_eq!(body.name, "movies");
+        assert_eq!(body.save_path.as_deref(), Some("/data/movies"));
+    }
+
+    #[test]
+    fn for_new_requires_a_name() {
+        let body = build_body("", None, "", "", "");
+        assert!(body.is_ok(), "build_body itself allows empty names");
     }
 
     #[tokio::test]

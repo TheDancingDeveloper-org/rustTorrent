@@ -8,8 +8,8 @@
 use fluent_core::{ColorScheme as Colors, ThemeProvider as _};
 use fluent_primitives::{Icon, IconSize, Label, LabelSize};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Window, div, prelude::*, px,
 };
 
 /// Width of the shell's left sidebar.
@@ -38,6 +38,7 @@ pub fn section_caption(title: &str, colors: &Colors) -> impl IntoElement {
 }
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type OnRightClick = Box<dyn Fn(Point<Pixels>, &mut Window, &mut App) + 'static>;
 
 /// One navigation row: optional icon, label, optional trailing count, active pill.
 pub struct SideItem {
@@ -47,6 +48,7 @@ pub struct SideItem {
     count: Option<usize>,
     active: bool,
     on_click: Option<OnClick>,
+    on_right_click: Option<OnRightClick>,
 }
 
 impl SideItem {
@@ -59,6 +61,7 @@ impl SideItem {
             count: None,
             active: false,
             on_click: None,
+            on_right_click: None,
         }
     }
 
@@ -83,6 +86,15 @@ impl SideItem {
     #[must_use]
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(f));
+        self
+    }
+
+    #[must_use]
+    pub fn on_right_click(
+        mut self,
+        f: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_right_click = Some(Box::new(f));
         self
     }
 
@@ -157,6 +169,14 @@ impl SideItem {
         }
         if let Some(on_click) = self.on_click {
             row = row.on_click(on_click);
+        }
+        if let Some(on_right_click) = self.on_right_click {
+            row = row.on_mouse_down(
+                MouseButton::Right,
+                move |event: &MouseDownEvent, window, cx| {
+                    on_right_click(event.position, window, cx);
+                },
+            );
         }
         row.into_any_element()
     }

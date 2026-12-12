@@ -8,11 +8,12 @@
 
 use fluent_core::ThemeProvider as _;
 use fluent_layout::{MessageBar, MessageIntent};
-use fluent_primitives::{Button, ButtonAppearance, Label, Switch, TextInput};
+use fluent_primitives::{Button, ButtonAppearance, Label, LabelSize, Switch, TextInput};
 use gpui::{
     AsyncApp, Context, Entity, EventEmitter, Focusable as _, IntoElement, KeyDownEvent,
     PathPromptOptions, Render, Task, WeakEntity, Window, div, prelude::*,
 };
+use rtbit_client::Category;
 use rtbit_ui_core::{AddRequest, AddSource};
 
 use crate::widgets::modal;
@@ -29,8 +30,10 @@ pub enum AddDialogEvent {
 /// The add-torrent form. Owned by the main screen while it is open.
 pub struct AddDialog {
     magnet: Entity<TextInput>,
-    save_path: Entity<TextInput>,
-    category: Entity<TextInput>,
+    pub(crate) save_path: Entity<TextInput>,
+    pub(crate) category: Entity<TextInput>,
+    pub(crate) categories: Vec<Category>,
+    pub(crate) category_save_path_hint: Option<String>,
     start_paused: bool,
     /// Name and bytes of the `.torrent` file the user picked.
     files: Vec<(String, Vec<u8>)>,
@@ -46,10 +49,17 @@ impl EventEmitter<AddDialogEvent> for AddDialog {}
 impl AddDialog {
     #[must_use]
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_categories(Vec::new(), cx)
+    }
+
+    #[must_use]
+    pub fn with_categories(categories: Vec<Category>, cx: &mut Context<Self>) -> Self {
         Self {
             magnet: cx.new(|_| TextInput::new().placeholder("magnet:?xt=urn:btih:")),
             save_path: cx.new(|_| TextInput::new().placeholder("Save path")),
             category: cx.new(|_| TextInput::new().placeholder("Category (optional)")),
+            categories,
+            category_save_path_hint: None,
             start_paused: false,
             files: Vec::new(),
             error: None,
@@ -63,6 +73,24 @@ impl AddDialog {
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    pub(crate) fn select_category(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.category
+            .update(cx, |field, cx| field.set_value(name, cx));
+        self.category_save_path_hint = self
+            .categories
+            .iter()
+            .find(|c| c.name == name)
+            .and_then(|c| c.save_path.clone());
+        if let Some(hint) = &self.category_save_path_hint {
+            let current = self.save_path.read(cx).text().to_owned();
+            if current.trim().is_empty() {
+                self.save_path
+                    .update(cx, |field, cx| field.set_value(hint.clone(), cx));
+            }
+        }
+        cx.notify();
     }
 
     /// Check the input and emit a request, or show why it was refused.
@@ -286,7 +314,7 @@ impl Render for AddDialog {
                 .items_center()
                 .child(
                     Button::new("add-pick-file")
-                        .label("Choose .torrent…")
+                        .label("Choose .torrent\u{2026}")
                         .icon("icons/document.svg")
                         .on_click(move |_, _, app| {
                             pick_me.update(app, |dialog, cx| dialog.pick_file(cx));
@@ -315,16 +343,56 @@ impl Render for AddDialog {
                         .child(div().flex_1().min_w_0().child(self.save_path.clone()))
                         .child(
                             Button::new("add-pick-folder")
-                                .label("Choose folder…")
+                                .label("Choose folder\u{2026}")
                                 .icon("icons/folder.svg")
                                 .on_click(move |_, _, app| {
                                     folder_me.update(app, |dialog, cx| dialog.pick_folder(cx));
                                 }),
                         ),
                 ),
-        )
-        .child(field("Category", self.category.clone()))
-        .child(
+        );
+        // Category field with suggestion chips when daemon categories are available.
+        if self.categories.is_empty() {
+            card = card.child(field("Category", self.category.clone()));
+        } else {
+            let mut cat_section = div().flex().flex_col().gap_1();
+            cat_section = cat_section.child(Label::new("Category"));
+            cat_section = cat_section.child(self.category.clone());
+            let mut chips = div().flex().flex_row().flex_wrap().gap_1();
+            for (i, cat) in self.categories.iter().enumerate() {
+                let name = cat.name.clone();
+                let chip_me = cx.entity();
+                chips = chips.child(
+                    div()
+                        .id(gpui::ElementId::Name(format!("cat-chip-{i}").into()))
+                        .px_2()
+                        .py(gpui::px(2.0))
+                        .rounded(gpui::px(cx.theme().radii.md))
+                        .bg(colors.subtle_selected)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(colors.subtle_hover))
+                        .on_click(move |_, _, app| {
+                            let name = name.clone();
+                            chip_me.update(app, |dialog, cx| dialog.select_category(&name, cx));
+                        })
+                        .child(
+                            Label::new(cat.name.clone())
+                                .size(LabelSize::Caption)
+                                .color(muted),
+                        ),
+                );
+            }
+            cat_section = cat_section.child(chips);
+            if let Some(hint) = &self.category_save_path_hint {
+                cat_section = cat_section.child(
+                    Label::new(format!("Category save path: {hint}"))
+                        .size(LabelSize::Caption)
+                        .color(muted),
+                );
+            }
+            card = card.child(cat_section);
+        }
+        card = card.child(
             div()
                 .flex()
                 .gap_2()
