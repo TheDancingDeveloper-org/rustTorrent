@@ -2599,10 +2599,7 @@ impl Session {
             if current != dest
                 && let Err(e) = self.set_location(&handle, dest).await
             {
-                warn!(
-                    ?e,
-                    "category relocation failed; reverting category"
-                );
+                warn!(?e, "category relocation failed; reverting category");
                 *handle.shared().category.write() = old_category;
                 return Err(e.context("failed to relocate torrent to category save_path"));
             }
