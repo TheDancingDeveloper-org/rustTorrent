@@ -1936,7 +1936,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 [[package]]
 name = "fluent-app"
 version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "fluent-core",
  "fluent-layout",
@@ -1948,7 +1948,7 @@ dependencies = [
 [[package]]
 name = "fluent-core"
 version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -1957,7 +1957,7 @@ dependencies = [
 [[package]]
 name = "fluent-layout"
 version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "fluent-core",
  "fluent-primitives",
@@ -1968,7 +1968,7 @@ dependencies = [
 [[package]]
 name = "fluent-primitives"
 version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "fluent-core",
  "gpui",
@@ -1978,7 +1978,7 @@ dependencies = [
 [[package]]
 name = "fluent-ribbon"
 version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "fluent-core",
  "fluent-primitives",
@@ -2349,7 +2349,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2419,7 +2419,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2430,7 +2430,7 @@ dependencies = [
 [[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "anyhow",
  "criterion",
@@ -2442,7 +2442,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2452,7 +2452,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2470,7 +2470,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2482,7 +2482,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2508,7 +2508,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2536,7 +2536,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -2544,7 +2544,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "anyhow",
  "etagere",
@@ -2560,7 +2560,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "async-task",
  "backtrace",
@@ -2574,7 +2574,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -2584,7 +2584,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "heapless",
  "rayon",
@@ -2593,7 +2593,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=f07254c7123a67bb1c447af27b212f0d59e3af0b#f07254c7123a67bb1c447af27b212f0d59e3af0b"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=61719bf3debe87678812dc81c13cf422da2bb78d#61719bf3debe87678812dc81c13cf422da2bb78d"
 dependencies = [
  "anyhow",
  "log",
