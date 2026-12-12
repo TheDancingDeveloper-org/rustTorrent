@@ -159,6 +159,7 @@ async fn start_pause_and_delete_post_the_native_routes() {
     for route in [
         "/torrents/7/start",
         "/torrents/7/pause",
+        "/torrents/7/forget",
         "/torrents/7/delete",
     ] {
         Mock::given(method("POST"))
@@ -174,6 +175,7 @@ async fn start_pause_and_delete_post_the_native_routes() {
     client.login("ada", "secret").await.unwrap();
     client.start_torrent(7).await.unwrap();
     client.pause_torrent(7).await.unwrap();
+    client.forget_torrent(7).await.unwrap();
     client.delete_torrent(7).await.unwrap();
 }
 

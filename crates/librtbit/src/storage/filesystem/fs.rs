@@ -123,16 +123,23 @@ impl TorrentStorage for FilesystemStorage {
         return of.lock_read()?.pwrite_all_vectored(offset, bufs);
     }
 
-    fn remove_file(&self, _file_id: usize, filename: &Path) -> anyhow::Result<()> {
+    fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
         self.require_writable()?;
+        if let Some(of) = self.opened_files.get(file_id) {
+            of.close();
+        }
         let full = self.output_folder.read().join(filename);
-        // An incomplete file may still be under its `.part` name.
-        let target = if !full.exists() && part_path(&full).exists() {
-            part_path(&full)
-        } else {
-            full
-        };
-        Ok(std::fs::remove_file(target)?)
+        let part = part_path(&full);
+        fn rm(p: &Path) -> anyhow::Result<()> {
+            match std::fs::remove_file(p) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.into()),
+            }
+        }
+        rm(&full)?;
+        rm(&part)?;
+        Ok(())
     }
 
     fn rename_file(&self, file_id: usize, new_relative: &Path) -> anyhow::Result<()> {

@@ -183,6 +183,10 @@ impl OpenedFile {
         }
     }
 
+    pub fn close(&self) {
+        self.file.write().fd = None;
+    }
+
     pub fn take_clone(&self) -> anyhow::Result<Self> {
         let f = std::mem::take(&mut *self.file.write());
         Ok(Self {
