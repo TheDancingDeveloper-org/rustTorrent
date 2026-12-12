@@ -16,11 +16,12 @@ use std::rc::Rc;
 
 use fluent_core::{AsyncResource, ThemeProvider as _};
 use fluent_layout::{
-    ConfirmModal, ContextMenu, ContextMenuItem, DataCell, DataCellAlign, DataColumn, DataRow,
-    DataSortDirection, DataTable, MessageBar, MessageIntent, ModalStack, Toast, ToastHost,
-    ToastStack,
+    ContextMenu, ContextMenuItem, DataCell, DataCellAlign, DataColumn, DataRow, DataSortDirection,
+    DataTable, MessageBar, MessageIntent, Toast, ToastHost, ToastStack,
 };
-use fluent_primitives::{Icon, IconSize, Label, LabelSize, ProgressBar, TextInput};
+use fluent_primitives::{
+    Button, ButtonAppearance, Icon, IconSize, Label, LabelSize, ProgressBar, Switch, TextInput,
+};
 use gpui::{
     AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
     IntoElement, KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
@@ -38,6 +39,7 @@ use crate::screens::torrent_edit_dialog::{
     TorrentEditDialog, TorrentEditDialogEvent, TorrentEditKind,
 };
 use crate::table_prefs::TablePrefs;
+use crate::widgets::modal;
 use crate::widgets::sidebar::{SideItem, muted, section_caption};
 use crate::widgets::status_bar::StatusBar;
 
@@ -134,6 +136,8 @@ pub struct MainScreen {
     autofocused: bool,
     /// Set while the delete confirmation is on screen.
     delete_prompt: bool,
+    /// Whether to also remove downloaded files on delete (safe default: `false`).
+    delete_with_files: bool,
     sort: Option<(String, DataSortDirection)>,
     /// Column widths overriding the defaults, persisted with the sort.
     prefs: TablePrefs,
@@ -153,6 +157,9 @@ pub struct MainScreen {
     _category_events: Option<Subscription>,
     torrent_edit: Option<Entity<TorrentEditDialog>>,
     _torrent_edit_events: Option<Subscription>,
+    /// Categories fetched from the daemon, for the sidebar and add dialog.
+    defined_categories: Vec<rtbit_client::Category>,
+    _category_load: Option<Task<()>>,
     toasts: Entity<ToastHost>,
     daemon_lost: bool,
     pub(crate) _poller: Option<Poller>,
@@ -219,6 +226,7 @@ impl MainScreen {
             focus: cx.focus_handle(),
             autofocused: false,
             delete_prompt: false,
+            delete_with_files: false,
             sort,
             prefs,
             prefs_path,
@@ -235,6 +243,8 @@ impl MainScreen {
             _bulk_edit_events: None,
             torrent_edit: None,
             _torrent_edit_events: None,
+            defined_categories: Vec::new(),
+            _category_load: None,
             toasts: cx.new(ToastHost::new),
             daemon_lost: false,
             _poller: None,
@@ -295,6 +305,7 @@ impl MainScreen {
                     cx.emit(MainEvent::DaemonRecovered);
                     cx.notify();
                 }
+                self.refresh_categories(cx);
             }
             PollHealth::Failing { failures, retry_in } if failures >= LOST_AFTER_FAILURES => {
                 self.daemon_lost = true;
@@ -327,7 +338,8 @@ impl MainScreen {
             return;
         }
         self.menu = None;
-        let dialog = cx.new(AddDialog::new);
+        let categories = self.defined_categories.clone();
+        let dialog = cx.new(|cx| AddDialog::with_categories(categories, cx));
         let events = cx.subscribe(
             &dialog,
             |screen: &mut Self, dialog: Entity<AddDialog>, event: &AddDialogEvent, cx| match event {
@@ -493,6 +505,145 @@ impl MainScreen {
                 });
             }),
         );
+    }
+
+    /// Fetch the daemon's category list in the background, without blocking the poll.
+    fn refresh_categories(&mut self, cx: &mut Context<Self>) {
+        if self._category_load.is_some() {
+            return;
+        }
+        let Some(bridge) = cx.try_global::<Bridge>() else {
+            return;
+        };
+        let rx =
+            bridge.call(move |client| async move { client.lock().await.list_categories().await });
+        self._category_load = Some(cx.spawn(async move |view, cx| {
+            let result = match rx.await {
+                Ok(Ok(categories)) => Some(categories),
+                _ => None,
+            };
+            let _ = view.update(cx, |screen, cx| {
+                screen._category_load = None;
+                if let Some(categories) = result {
+                    screen.defined_categories = categories;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The daemon-defined categories, available for the add dialog and sidebar.
+    #[must_use]
+    pub fn defined_categories(&self) -> &[rtbit_client::Category] {
+        &self.defined_categories
+    }
+
+    /// Open a category dialog to create a new category (editable name).
+    fn open_new_category_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_if_lost(cx) {
+            return;
+        }
+        let dialog = cx.new(CategoryDialog::for_new);
+        let events = cx.subscribe(&dialog, |screen, dialog, event, cx| match event {
+            CategoryDialogEvent::Cancel => {
+                screen.category_dialog = None;
+                screen._category_events = None;
+                cx.notify();
+            }
+            CategoryDialogEvent::Submit(body) => screen.send_category(dialog, body.clone(), cx),
+        });
+        self.category_dialog = Some(dialog);
+        self._category_events = Some(events);
+        cx.notify();
+    }
+
+    /// Open a category dialog to edit an existing category by name (from the sidebar).
+    fn open_edit_category_dialog(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.refuse_if_lost(cx) {
+            return;
+        }
+        let current = self
+            .defined_categories
+            .iter()
+            .find(|c| c.name == name)
+            .cloned();
+        let dialog = cx.new(|cx| CategoryDialog::new(name, current.as_ref(), cx));
+        let events = cx.subscribe(&dialog, |screen, dialog, event, cx| match event {
+            CategoryDialogEvent::Cancel => {
+                screen.category_dialog = None;
+                screen._category_events = None;
+                cx.notify();
+            }
+            CategoryDialogEvent::Submit(body) => screen.send_category(dialog, body.clone(), cx),
+        });
+        self.category_dialog = Some(dialog);
+        self._category_events = Some(events);
+        cx.notify();
+    }
+
+    /// Open a context menu for a category in the sidebar.
+    fn open_category_menu(
+        &mut self,
+        name: String,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let screen = cx.entity();
+        let edit_name = name.clone();
+        let delete_name = name;
+        let edit_me = screen.clone();
+        let delete_me = screen;
+        let menu = ContextMenu::build(position)
+            .item(ContextMenuItem::action(
+                "Edit\u{2026}".to_owned(),
+                move |_, _, app| {
+                    edit_me.update(app, |screen, cx| {
+                        screen.open_edit_category_dialog(edit_name.clone(), cx);
+                    });
+                },
+            ))
+            .item(ContextMenuItem::action(
+                "Delete".to_owned(),
+                move |_, _, app| {
+                    delete_me.update(app, |screen, cx| {
+                        screen.delete_category(delete_name.clone(), cx);
+                    });
+                },
+            ));
+        self.menu = Some(cx.new(|_| menu));
+        cx.notify();
+    }
+
+    /// Delete a category by name, then refresh the category list.
+    fn delete_category(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.refuse_if_lost(cx) {
+            return;
+        }
+        let Some(bridge) = cx.try_global::<Bridge>() else {
+            self.action_error = Some("Not connected to a daemon.".to_owned());
+            cx.notify();
+            return;
+        };
+        let rx = bridge
+            .call(move |client| async move { client.lock().await.delete_category(&name).await });
+        self._action = Some(cx.spawn(async move |view, cx| {
+            let reply = match rx.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) => Err(map_error(&err)),
+                Err(_) => Err("request cancelled".to_owned()),
+            };
+            let _ = view.update(cx, |screen, cx| match reply {
+                Ok(()) => {
+                    screen.action_error = None;
+                    screen.refresh_categories(cx);
+                    cx.notify();
+                }
+                Err(message) => {
+                    screen.action_error = Some(message);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Set the sidebar status filter the table shows.
@@ -1092,6 +1243,7 @@ impl MainScreen {
                     screen.category_dialog = None;
                     screen._category_events = None;
                     screen.action_error = None;
+                    screen.refresh_categories(cx);
                     cx.notify();
                 }
                 Err(error) => dialog.update(cx, |d, cx| d.set_error(map_error(&error), cx)),
@@ -1209,30 +1361,16 @@ impl MainScreen {
         if self.refuse_if_lost(cx) {
             return;
         }
-        let targets = self.targets();
-        let name = match targets.as_slice() {
-            [] => {
-                self.action_error = Some("Select a torrent first.".to_owned());
-                cx.notify();
-                return;
-            }
-            [only] => format!("“{}”", torrent_name(only)),
-            many => format!("{} torrents", many.len()),
-        };
+        if self.targets().is_empty() {
+            self.action_error = Some("Select a torrent first.".to_owned());
+            cx.notify();
+            return;
+        }
         if action != RowAction::Delete {
             self.act(action, cx);
             return;
         }
-        let me = cx.entity();
-        ConfirmModal::new(
-            "Delete torrent?",
-            format!("{name} will be removed from the daemon."),
-        )
-        .confirm_label("Delete")
-        .on_confirm(move |app| {
-            confirm_delete(&me, app);
-        })
-        .show(cx);
+        self.delete_with_files = false;
         self.delete_prompt = true;
         cx.notify();
     }
@@ -1263,7 +1401,7 @@ impl MainScreen {
         }
         let deleting = jobs
             .iter()
-            .any(|(_, job)| *job == Job::Row(RowAction::Delete));
+            .any(|(_, job)| *job == Job::Row(RowAction::Delete) || *job == Job::Forget);
         let rx = cx.global::<Bridge>().call(move |client| async move {
             let mut client = client.lock().await;
             for (id, job) in jobs {
@@ -1271,6 +1409,7 @@ impl MainScreen {
                     Job::Row(RowAction::Start) => client.start_torrent(id).await,
                     Job::Row(RowAction::Pause) => client.pause_torrent(id).await,
                     Job::Row(RowAction::Delete) => client.delete_torrent(id).await,
+                    Job::Forget => client.forget_torrent(id).await,
                     Job::Recheck => client.recheck_torrent(id).await,
                     Job::Category(category) => {
                         client.set_torrent_category(id, category.as_deref()).await
@@ -1577,12 +1716,18 @@ impl MainScreen {
             }
             counted
         };
-        let categories = count_by(
+        let mut categories = count_by(
             rows.iter()
                 .filter_map(|t| t.category.clone())
                 .filter(|v| !v.is_empty())
                 .collect(),
         );
+        for defined in &self.defined_categories {
+            if !categories.iter().any(|(name, _)| name == &defined.name) {
+                categories.push((defined.name.clone(), 0));
+            }
+        }
+        categories.sort_by(|a, b| a.0.cmp(&b.0));
         let tags = count_by(
             rows.iter()
                 .flat_map(|t| {
@@ -1610,6 +1755,49 @@ impl MainScreen {
                 .collect(),
         );
 
+        // Categories section: always shown when defined_categories is non-empty,
+        // with "+ New category" and per-category right-click context menu.
+        if !categories.is_empty() || !self.defined_categories.is_empty() {
+            out.push(section_caption("Categories", colors).into_any_element());
+            for (value, count) in &categories {
+                let target = me.clone();
+                let selected = self.category_filter.as_deref() == Some(value.as_str());
+                let label = value.clone();
+                let menu_name = value.clone();
+                let menu_me = me.clone();
+                out.push(
+                    SideItem::new(
+                        SharedString::from(format!("category-{value}")),
+                        value.clone(),
+                    )
+                    .icon("icons/folder.svg")
+                    .count(*count)
+                    .active(selected)
+                    .on_click(move |_, _, cx| {
+                        target.update(cx, |screen, cx| {
+                            screen.set_category((!selected).then_some(label.clone()), cx);
+                        });
+                    })
+                    .on_right_click(move |position, _, cx| {
+                        let name = menu_name.clone();
+                        menu_me.update(cx, |screen, cx| {
+                            screen.open_category_menu(name, position, cx);
+                        });
+                    })
+                    .render(cx),
+                );
+            }
+            let new_me = me.clone();
+            out.push(
+                SideItem::new("category-new", "+ New category")
+                    .icon("icons/add.svg")
+                    .on_click(move |_, _, cx| {
+                        new_me.update(cx, |screen, cx| screen.open_new_category_dialog(cx));
+                    })
+                    .render(cx),
+            );
+        }
+
         type Setter = fn(&mut MainScreen, Option<String>, &mut Context<MainScreen>);
         type Group<'a> = (
             &'static str,
@@ -1619,15 +1807,7 @@ impl MainScreen {
             Option<&'a str>,
             Setter,
         );
-        let groups: [Group<'_>; 3] = [
-            (
-                "Categories",
-                "category",
-                "icons/folder.svg",
-                categories,
-                self.category_filter.as_deref(),
-                MainScreen::set_category,
-            ),
+        let groups: [Group<'_>; 2] = [
             (
                 "Tags",
                 "tag",
@@ -1646,7 +1826,6 @@ impl MainScreen {
             ),
         ];
         for (title, prefix, icon, values, current, setter) in groups {
-            // An empty group is left out rather than shown as an orphaned heading.
             if values.is_empty() {
                 continue;
             }
@@ -1670,6 +1849,80 @@ impl MainScreen {
             }
         }
         out
+    }
+
+    /// Render the delete confirmation overlay with the "also delete files" toggle.
+    fn delete_modal(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let targets = self.targets();
+        let name = match targets.as_slice() {
+            [only] => format!("\u{201c}{}\u{201d}", torrent_name(only)),
+            many => format!("{} torrents", many.len()),
+        };
+        let toggle_me = cx.entity();
+        let cancel_me = cx.entity();
+        let confirm_me = cx.entity();
+        let card =
+            modal::card(
+                "Remove torrent?",
+                Some(format!("{name} will be removed from the transfer list.")),
+                480.0,
+                cx,
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Switch::new("delete-with-files")
+                            .on(self.delete_with_files)
+                            .on_click(move |next, _, _, app| {
+                                toggle_me.update(app, |screen, cx| {
+                                    screen.delete_with_files = next;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(Label::new("Also delete downloaded files from disk")),
+            )
+            .child(
+                modal::actions()
+                    .child(Button::new("delete-cancel").label("Cancel").on_click(
+                        move |_, _, app| {
+                            cancel_me.update(app, |screen, cx| {
+                                screen.delete_prompt = false;
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(
+                        Button::new("delete-confirm")
+                            .label("Remove")
+                            .appearance(ButtonAppearance::Accent)
+                            .on_click(move |_, _, app| {
+                                confirm_me.update(app, |screen, cx| {
+                                    confirm_delete_with_flag(screen, cx);
+                                });
+                            }),
+                    ),
+            );
+        let keys = div()
+            .id("delete-confirm-dialog")
+            .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        screen.delete_prompt = false;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        confirm_delete_with_flag(screen, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }));
+        modal::overlay(keys, card, window)
     }
 
     /// The bottom split: the detail pane under a top rule, at a fixed height.
@@ -1825,32 +2078,25 @@ impl Render for MainScreen {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
-                if !screen.delete_prompt {
-                    // Escape closes the detail pane from anywhere on the screen (the
-                    // pane's own tabs included), unless something above it owns Escape.
-                    if event.keystroke.key == "escape" && screen.escape_closes_detail() {
-                        screen.close_detail(cx);
-                        window.focus(&screen.focus, cx);
-                        cx.stop_propagation();
+                if screen.delete_prompt {
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            screen.delete_prompt = false;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                        "enter" => {
+                            confirm_delete_with_flag(screen, cx);
+                            cx.stop_propagation();
+                        }
+                        _ => {}
                     }
                     return;
                 }
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        screen.delete_prompt = false;
-                        ModalStack::pop(cx);
-                        window.focus(&screen.focus, cx);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    "enter" => {
-                        screen.delete_prompt = false;
-                        ModalStack::pop(cx);
-                        screen.act(RowAction::Delete, cx);
-                        window.focus(&screen.focus, cx);
-                        cx.stop_propagation();
-                    }
-                    _ => {}
+                if event.keystroke.key == "escape" && screen.escape_closes_detail() {
+                    screen.close_detail(cx);
+                    window.focus(&screen.focus, cx);
+                    cx.stop_propagation();
                 }
             }))
             .on_mouse_down(
@@ -1966,6 +2212,9 @@ impl Render for MainScreen {
         if let Some(dialog) = &self.torrent_edit {
             root = root.child(dialog.clone());
         }
+        if self.delete_prompt {
+            root = root.child(self.delete_modal(window, cx));
+        }
         root = root.child(self.toasts.clone());
         root
     }
@@ -2030,6 +2279,7 @@ enum MenuCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Job {
     Row(RowAction),
+    Forget,
     Recheck,
     Category(Option<String>),
 }
@@ -2147,9 +2397,21 @@ fn run_menu_command(me: &Entity<MainScreen>, app: &mut App, command: MenuCommand
 /// Shown in the table when the daemon has no torrents.
 pub const NO_TORRENTS: &str = "No torrents yet.";
 
-/// Run a confirmed delete. Calls the daemon path directly: `request` would open the modal again.
-fn confirm_delete(me: &Entity<MainScreen>, app: &mut App) {
-    me.update(app, |screen, cx| screen.act(RowAction::Delete, cx));
+/// Run a confirmed delete, respecting the "also delete files" toggle.
+fn confirm_delete_with_flag(screen: &mut MainScreen, cx: &mut Context<MainScreen>) {
+    let with_files = screen.delete_with_files;
+    screen.delete_prompt = false;
+    let job = if with_files {
+        Job::Row(RowAction::Delete)
+    } else {
+        Job::Forget
+    };
+    let jobs: Vec<(u64, Job)> = screen
+        .targets()
+        .into_iter()
+        .filter_map(|torrent| torrent.id.map(|id| (id, job.clone())))
+        .collect();
+    screen.run_jobs(jobs, cx);
 }
 
 fn snapshot_of(screen: &mut MainScreen) -> &mut AsyncResource<Snapshot, String> {
@@ -2792,7 +3054,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn confirmed_delete_hits_daemon_once(cx: &mut TestAppContext) {
+    fn confirmed_delete_with_files_hits_daemon_once(cx: &mut TestAppContext) {
         let (runtime, server) = daemon(cx);
         runtime.block_on(
             Mock::given(method("POST"))
@@ -2806,21 +3068,14 @@ mod tests {
             screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
         });
         drive(cx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
-        screen.update(cx, |screen, cx| screen.select_row("3", cx));
-        // The modal's on_confirm path.
-        let me = screen.clone();
-        cx.update(|app| confirm_delete(&me, app));
-        // A successful delete clears the selection.
+        screen.update(cx, |screen, cx| {
+            screen.select_row("3", cx);
+            screen.delete_with_files = true;
+            confirm_delete_with_flag(screen, cx);
+        });
         drive(cx, |cx| screen.read_with(cx, |s, _| s.selected.is_none()));
         screen.read_with(cx, |s, _| assert!(s.action_error.is_none()));
-        std::thread::sleep(Duration::from_millis(50));
-        let hits = runtime
-            .block_on(server.received_requests())
-            .unwrap()
-            .iter()
-            .filter(|req| req.method.as_str() == "POST" && req.url.path() == "/torrents/3/delete")
-            .count();
-        assert_eq!(hits, 1, "confirmed delete must hit the daemon exactly once");
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 1);
     }
 
     #[gpui::test]
@@ -3402,18 +3657,23 @@ mod tests {
         let (screen, vcx, runtime, server) = shortcut_screen(cx);
         runtime.block_on(
             Mock::given(method("POST"))
-                .and(path("/torrents/3/delete"))
+                .and(path("/torrents/3/forget"))
                 .respond_with(ResponseTemplate::new(200))
                 .mount(&server),
         );
         screen.update(vcx, |s, cx| s.select_row("3", cx));
-        vcx.simulate_keystrokes("delete escape");
+        vcx.simulate_keystrokes("delete");
+        vcx.run_until_parked();
+        screen.read_with(vcx, |s, _| assert!(s.delete_prompt));
+        vcx.simulate_keystrokes("escape");
         screen.read_with(vcx, |s, _| assert!(!s.delete_prompt));
-        assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 0);
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/forget"), 0);
 
-        vcx.simulate_keystrokes("delete enter");
+        vcx.simulate_keystrokes("delete");
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("enter");
         drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
-        assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 1);
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/forget"), 1);
     }
 
     #[gpui::test]
@@ -3773,5 +4033,228 @@ mod tests {
         run_menu(&screen, vcx, MenuCommand::Delete);
         screen.read_with(vcx, |s, _| assert!(s.delete_prompt));
         assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 0);
+    }
+
+    // ── delete toggle: forget vs delete ──────────────────────────────
+
+    #[gpui::test]
+    fn forget_torrent_when_delete_files_is_off(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx);
+        runtime.block_on(
+            Mock::given(method("POST"))
+                .and(path("/torrents/3/forget"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server),
+        );
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status, cx));
+        screen.update(cx, |screen, cx| {
+            screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
+        screen.update(cx, |screen, cx| {
+            screen.select_row("3", cx);
+            screen.delete_with_files = false;
+            confirm_delete_with_flag(screen, cx);
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.selected.is_none()));
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/forget"), 1);
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 0);
+    }
+
+    #[gpui::test]
+    fn delete_prompt_defaults_to_safe(cx: &mut TestAppContext) {
+        let (_runtime, _server) = daemon(cx);
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status, cx));
+        screen.update(cx, |screen, cx| {
+            screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
+        screen.update(cx, |screen, cx| {
+            screen.select_row("3", cx);
+            screen.request(RowAction::Delete, cx);
+        });
+        screen.read_with(cx, |s, _| {
+            assert!(s.delete_prompt, "delete must show the prompt");
+            assert!(!s.delete_with_files, "default is safe: no file deletion");
+        });
+    }
+
+    // ── category sidebar ─────────────────────────────────────────────
+
+    #[gpui::test]
+    fn defined_categories_appear_in_sidebar(cx: &mut TestAppContext) {
+        let (_runtime, _server) = daemon(cx);
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status, cx));
+        screen.update(cx, |screen, cx| {
+            screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
+        screen.update(cx, |screen, _| {
+            screen.defined_categories = vec![
+                rtbit_client::Category {
+                    name: "movies".into(),
+                    save_path: Some("/data/movies".into()),
+                    ratio_limit: None,
+                    seeding_time_limit: None,
+                    inactive_seeding_time_limit: None,
+                },
+                rtbit_client::Category {
+                    name: "tv".into(),
+                    save_path: None,
+                    ratio_limit: None,
+                    seeding_time_limit: None,
+                    inactive_seeding_time_limit: None,
+                },
+            ];
+        });
+        screen.read_with(cx, |screen, _| {
+            let cat_counts: Vec<_> = screen
+                .defined_categories
+                .iter()
+                .map(|c| {
+                    let count = screen
+                        .visible_rows()
+                        .iter()
+                        .filter(|t| t.category.as_deref() == Some(&c.name))
+                        .count();
+                    (c.name.as_str(), count)
+                })
+                .collect();
+            assert_eq!(cat_counts, vec![("movies", 1), ("tv", 0)]);
+        });
+    }
+
+    #[gpui::test]
+    fn refresh_categories_loads_from_daemon(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx);
+        let categories_json = serde_json::json!({
+            "movies": {
+                "name": "movies",
+                "save_path": "/data/movies"
+            },
+            "tv": {
+                "name": "tv"
+            }
+        });
+        runtime.block_on(
+            Mock::given(method("GET"))
+                .and(path("/torrents/categories"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(categories_json))
+                .mount(&server),
+        );
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status, cx));
+        screen.update(cx, |screen, cx| {
+            screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
+        screen.update(cx, |screen, cx| screen.refresh_categories(cx));
+        drive(cx, |cx| {
+            screen.read_with(cx, |s, _| !s.defined_categories.is_empty())
+        });
+        screen.read_with(cx, |s, _| {
+            let names: Vec<_> = s
+                .defined_categories
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect();
+            assert_eq!(names, vec!["movies", "tv"]);
+            assert_eq!(
+                s.defined_categories[0].save_path.as_deref(),
+                Some("/data/movies")
+            );
+        });
+    }
+
+    // ── category delete ──────────────────────────────────────────────
+
+    #[gpui::test]
+    fn delete_category_hits_daemon(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx);
+        runtime.block_on(
+            Mock::given(method("DELETE"))
+                .and(path("/torrents/categories/movies"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server),
+        );
+        runtime.block_on(
+            Mock::given(method("GET"))
+                .and(path("/torrents/categories"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+                .mount(&server),
+        );
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status, cx));
+        screen.update(cx, |screen, cx| {
+            screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
+        screen.update(cx, |screen, cx| {
+            screen.defined_categories = vec![rtbit_client::Category {
+                name: "movies".into(),
+                save_path: None,
+                ratio_limit: None,
+                seeding_time_limit: None,
+                inactive_seeding_time_limit: None,
+            }];
+            screen.delete_category("movies".to_owned(), cx);
+        });
+        drive(cx, |cx| {
+            screen.read_with(cx, |s, _| s.defined_categories.is_empty())
+        });
+    }
+
+    // ── add dialog category picker ───────────────────────────────────
+
+    #[gpui::test]
+    fn add_dialog_receives_categories(cx: &mut TestAppContext) {
+        let categories = vec![
+            rtbit_client::Category {
+                name: "movies".into(),
+                save_path: Some("/data/movies".into()),
+                ratio_limit: None,
+                seeding_time_limit: None,
+                inactive_seeding_time_limit: None,
+            },
+            rtbit_client::Category {
+                name: "tv".into(),
+                save_path: None,
+                ratio_limit: None,
+                seeding_time_limit: None,
+                inactive_seeding_time_limit: None,
+            },
+        ];
+        let dialog = cx.new(|cx| {
+            use crate::screens::add_dialog::AddDialog;
+            AddDialog::with_categories(categories, cx)
+        });
+        dialog.read_with(cx, |d, _| {
+            assert_eq!(d.categories.len(), 2);
+            assert_eq!(d.categories[0].name, "movies");
+        });
+    }
+
+    #[gpui::test]
+    fn add_dialog_select_category_fills_save_path(cx: &mut TestAppContext) {
+        let categories = vec![rtbit_client::Category {
+            name: "movies".into(),
+            save_path: Some("/data/movies".into()),
+            ratio_limit: None,
+            seeding_time_limit: None,
+            inactive_seeding_time_limit: None,
+        }];
+        let dialog = cx.new(|cx| {
+            use crate::screens::add_dialog::AddDialog;
+            AddDialog::with_categories(categories, cx)
+        });
+        dialog.update(cx, |d, cx| d.select_category("movies", cx));
+        dialog.read_with(cx, |d, cx| {
+            assert_eq!(d.category.read(cx).text(), "movies");
+            assert_eq!(d.save_path.read(cx).text(), "/data/movies");
+            assert_eq!(d.category_save_path_hint.as_deref(), Some("/data/movies"));
+        });
     }
 }
