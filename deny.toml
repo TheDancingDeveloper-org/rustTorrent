@@ -8,8 +8,6 @@ all-features = true
 ignore = [
     # Accepted 2026-11-02: transitive dependency; upstream migration required.
     { id = "RUSTSEC-2025-0060", reason = "Accepted 2026-11-02: transitive crypto-hash dependency; replace through its upstream consumer." },
-    { id = "RUSTSEC-2024-0436", reason = "Accepted 2026-11-02: transitive paste dependency; replace through its upstream consumers." },
-    { id = "RUSTSEC-2026-0206", reason = "Accepted 2026-11-02: rustybuzz is supplied by the pinned gpui dependency tree." },
     { id = "RUSTSEC-2026-0192", reason = "Accepted 2026-11-02: ttf-parser is supplied by the pinned gpui dependency tree." },
     { id = "RUSTSEC-2026-0370", reason = "Accepted 2026-11-02: zvariant is transitive through desktop integration crates." },
     { id = "RUSTSEC-2026-0371", reason = "Accepted 2026-11-02: zbus_names is transitive through desktop integration crates." },
@@ -17,9 +15,9 @@ ignore = [
     # Accepted 2026-11-02: vulnerable APIs are not called by rustTorrent; update
     # the pinned gpui/desktop dependency trees before removing these entries.
     { id = "RUSTSEC-2026-0293", reason = "Accepted 2026-11-02: ringbuf is transitive through gpui and rustTorrent does not call the affected APIs directly." },
-    # Accepted 2026-12-08 (WI-5282): no semver-compatible fix; follow-ups filed by oversight.
-    # WI-5293: our own crates (swarmforge, swarmforge-dht, rtbit) no longer depend on chrono or humantime.
-    { id = "RUSTSEC-2026-0543", reason = "Accepted 2026-12-08, narrowed 2026-12-09 (WI-5293): chrono is still pulled in only by the pinned gpui tree (fluent-gpui) used by rtbit-fluent. Drop this once gpui moves off chrono." },
+    # Accepted 2026-12-08, narrowed 2026-12-09 (WI-5293): humantime is still
+    # pulled in only by console-subscriber, behind the optional tokio-console
+    # feature (librtbit/rtbit).
     { id = "RUSTSEC-2026-0542", reason = "Accepted 2026-12-08, narrowed 2026-12-09 (WI-5293): humantime is still pulled in only by console-subscriber, behind the optional tokio-console feature (librtbit/rtbit). Drop this once console-subscriber moves off humantime or the feature is retired." },
 ]
 
@@ -59,9 +57,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    "https://github.com/gfx-rs/wgpu",
     "https://github.com/thedancingdeveloper/fluent-gpui",
     "https://github.com/zed-industries/font-kit",
-    "https://github.com/zed-industries/oo7",
     "https://github.com/zed-industries/xim-rs.git",
 ]

@@ -54,13 +54,10 @@ Playwright browser suite, and the deterministic mock tracker used by the tests.
 
 ## How changes land
 
-Changes land through graft, batched. Workers `g land` on graft line `trial-3`.
-Oversight cuts one batch PR from the line (`graft-mirror pr-batch`) and merges
-it with `land-pr --method rebase`. When a backlog of work is under way, all of
-it goes into a single batch PR. Batch rules: workspace
-`.claude/rules/delivery-process.md` ("Landing").
-
-- Graft line: `trial-3`; mirror: `graft-dev-mirror`
+Changes land through graft, batched. Workers `g land` on the project's graft
+line. Oversight cuts one batch PR (`graft repo batch cut <repo> --line <line>`)
+and merges it with `land-pr --method rebase`. When a backlog of work is under
+way, all of it goes into a single batch PR.
 
 - **Required checks.** A pull request must pass five checks: `policy`, `rust`,
   `webui`, `gui-e2e` and `runner-policy / runner-policy`. They are small on

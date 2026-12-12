@@ -28,11 +28,9 @@ already run.
 - **RSS automation** — subscribe to feeds with filter rules and download new releases
   automatically.
 - **Docker ready** — multi-stage build producing a minimal scratch-based image.
-- **Desktop app** — native Tauri application for Windows, macOS, and Linux with system
-  tray integration.
 - **Native desktop client** — `rtbit-fluent`, a GPU-rendered client built on gpui with
-  the Fluent design system, for managing a local or remote daemon. Linux `.deb` and
-  binary and a signed Windows `.exe` ship with each release.
+  the Fluent design system, for managing a local or remote daemon. Linux `.deb`, `.rpm`
+  and binary, plus a signed Windows `.exe` and `.msi`, ship with each release.
 - **Memory safe** — written entirely in Rust; the bencode, DHT, and peer-protocol parsers
   are additionally fuzz-tested.
 
@@ -77,9 +75,9 @@ across container upgrades and removal.
 **Image tags:** `latest` and `beta` both point at the most recent `v*` release tag,
 and `<tag>` (for example `v0.1.0-rc.1`) is that release. Pin an exact tag when you
 need reproducible deployments. Other tags are used for development:
-`staging` tracks `main`, `dev` tracks the `dev` branch, and `sha-<commit>` is an
-immutable build of one commit. Container images are published for `linux/amd64`
-and `linux/arm64` for release tags only; `main` and `dev` builds are `linux/amd64`.
+`staging` tracks `main` and `sha-<commit>` is an immutable build of one commit.
+Container images are published for `linux/amd64` and `linux/arm64` for release
+tags only; `main` builds are `linux/amd64`.
 
 ### Prebuilt binaries
 
@@ -104,7 +102,16 @@ cargo build --release
 ```
 
 Requires a recent stable Rust (CI builds with 1.100) and Node.js/npm for the bundled web
-UI. See [docs/TESTING.md](docs/TESTING.md) for running the test suites.
+UI.
+
+**Development shortcuts:**
+
+```bash
+make testserver        # simulated traffic at http://localhost:3030
+make webui-dev         # hot-reload WebUI at :3031 (proxies API to :3030)
+```
+
+See [docs/TESTING.md](docs/TESTING.md) for running the test suites.
 
 ## Configuration
 
@@ -120,7 +127,6 @@ Most behaviour is configurable from the web UI's settings dialog or via CLI flag
 | `crates/librtbit-*` | Protocol building blocks: bencode, DHT, peer protocol, trackers, UPnP, LSD |
 | `crates/rtbit-fluent` | Native desktop client (gpui) |
 | `crates/rtbit-ui-core`, `crates/rtbit-client` | Toolkit-free client state and the daemon API client it uses |
-| `desktop/` | Tauri desktop application |
 | `website/` | Static rusttorrent.dev website and deployment assets |
 | `fuzz/` | Fuzz targets for the protocol parsers |
 | `docs/` | Architecture notes, testing guide, fork provenance, release notes (`docs/releases/`) |

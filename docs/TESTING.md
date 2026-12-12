@@ -78,9 +78,9 @@ AUDIT_CAPTURE_DIR=$PWD/../../../design/audits/$(date +%F) \
   npx playwright test audit-capture
 ```
 
-Woodpecker runs all three layers on pushes, pull requests, tags, and manual
-builds. Failed GUI runs retain a screenshot and Playwright trace in the job
-workspace for diagnosis.
+GitHub Actions runs all three layers on pull requests and in the merge queue.
+The `gui-e2e` job starts a headless Chromium under Xvfb; failed runs upload
+the Playwright trace and a screenshot as job artifacts for diagnosis.
 
 ## API end-to-end tests
 
