@@ -1178,6 +1178,21 @@ async fn categories_list_reads_limits_and_save_posts_only_set_limits() {
         .unwrap();
 }
 
+#[tokio::test]
+async fn delete_category_sends_delete_with_encoded_name() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/torrents/categories/my%20cat"))
+        .and(header("authorization", "Bearer access-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut client = logged_in(&server).await;
+    client.delete_category("my cat").await.unwrap();
+    server.verify().await;
+}
+
 #[test]
 fn category_limits_validate() {
     use rtbit_client::CategoryLimits as L;
