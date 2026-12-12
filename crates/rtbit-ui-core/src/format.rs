@@ -78,6 +78,40 @@ pub fn progress(done: u64, total: u64) -> String {
     }
 }
 
+/// Bytes-per-second as a human-friendly rate: `"1.2 MB/s"`, `"500 KB/s"`, or `"∞"` for `None`.
+#[must_use]
+pub fn rate_bps(bps: Option<u32>) -> String {
+    let Some(bps) = bps else {
+        return "∞".to_owned();
+    };
+    if bps == 0 {
+        return "0 B/s".to_owned();
+    }
+    format!("{}/s", bytes(u64::from(bps)))
+}
+
+/// Minutes since midnight → `"HH:MM"`.
+#[must_use]
+pub fn minutes_to_hhmm(minutes: u32) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// `"HH:MM"` → minutes since midnight. `None` on bad format.
+#[must_use]
+pub fn hhmm_to_minutes(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let (h, m) = text.split_once(':')?;
+    let h: u32 = h.trim().parse().ok()?;
+    let m: u32 = m.trim().parse().ok()?;
+    if h >= 24 || m >= 60 {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
+/// Day-bitmask (bit 0 = Monday … bit 6 = Sunday) → list of day abbreviations.
+pub const DAY_LABELS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +146,27 @@ mod tests {
         assert_eq!(row_state_label(Some(&checking)), "Checking 42%");
         checking.queued_for_init = Some(true);
         assert_eq!(row_state_label(Some(&checking)), "Queued for check");
+    }
+
+    #[test]
+    fn rate_bps_formatting() {
+        assert_eq!(rate_bps(None), "∞");
+        assert_eq!(rate_bps(Some(0)), "0 B/s");
+        assert_eq!(rate_bps(Some(500)), "500 B/s");
+        assert_eq!(rate_bps(Some(1_000_000)), "976.6 KiB/s");
+        assert_eq!(rate_bps(Some(10_485_760)), "10.0 MiB/s");
+    }
+
+    #[test]
+    fn hhmm_conversions() {
+        assert_eq!(minutes_to_hhmm(0), "00:00");
+        assert_eq!(minutes_to_hhmm(480), "08:00");
+        assert_eq!(minutes_to_hhmm(1439), "23:59");
+        assert_eq!(hhmm_to_minutes("08:00"), Some(480));
+        assert_eq!(hhmm_to_minutes("23:59"), Some(1439));
+        assert_eq!(hhmm_to_minutes("00:00"), Some(0));
+        assert_eq!(hhmm_to_minutes("24:00"), None);
+        assert_eq!(hhmm_to_minutes("12:60"), None);
+        assert_eq!(hhmm_to_minutes("bad"), None);
     }
 }

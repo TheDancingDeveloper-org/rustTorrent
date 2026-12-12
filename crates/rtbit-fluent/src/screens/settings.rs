@@ -27,16 +27,17 @@ use gpui::{
 };
 use rtbit_client::{
     AdvancedConfig, AltSpeedConfig, AltSpeedSchedule, CONCURRENT_INIT_LIMIT_MAX,
-    CONCURRENT_INIT_LIMIT_MIN, CONNECT_TIMEOUT_SECS_MAX, CONNECT_TIMEOUT_SECS_MIN, Client,
-    DownloadsConfig, EncryptionMode, Error, FASTRESUME_VALIDATION_DENOM_MAX,
-    FASTRESUME_VALIDATION_DENOM_MIN, FoldersConfig, IpFilterConfig, KEEP_ALIVE_SECS_MAX,
-    KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX, MAGNET_RESOLUTION_TIMEOUT_SECS_MIN,
-    MAX_CONCURRENT_HANDSHAKES_MAX, MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings,
-    OnCompleteConfig, PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, READ_WRITE_TIMEOUT_SECS_MAX,
-    READ_WRITE_TIMEOUT_SECS_MIN, RateLimits, SeedLimits, SettingsSnapshot, UPLOAD_SLOTS_MAX,
-    UPLOAD_SLOTS_MIN,
+    CONCURRENT_INIT_LIMIT_MIN, CONCURRENT_RECHECK_LIMIT_MAX, CONCURRENT_RECHECK_LIMIT_MIN,
+    CONNECT_TIMEOUT_SECS_MAX, CONNECT_TIMEOUT_SECS_MIN, Client, DownloadsConfig, EncryptionMode,
+    Error, FASTRESUME_VALIDATION_DENOM_MAX, FASTRESUME_VALIDATION_DENOM_MIN, FoldersConfig,
+    IpFilterConfig, KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX,
+    MAGNET_RESOLUTION_TIMEOUT_SECS_MIN, MAX_CONCURRENT_HANDSHAKES_MAX,
+    MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings, OnCompleteConfig,
+    PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, READ_WRITE_TIMEOUT_SECS_MAX,
+    READ_WRITE_TIMEOUT_SECS_MIN, RECHECK_READ_MIBPS_MAX, RECHECK_READ_MIBPS_MIN, RateLimits,
+    SeedLimits, SettingsSnapshot, UPLOAD_SLOTS_MAX, UPLOAD_SLOTS_MIN,
 };
-use rtbit_ui_core::{SettingsChanges, map_error};
+use rtbit_ui_core::{SettingsChanges, format, map_error};
 
 use crate::widgets::sidebar::muted;
 
@@ -131,10 +132,12 @@ pub struct SettingsDraft {
     pub alt_enabled: bool,
     pub alt_down: String,
     pub alt_up: String,
+    pub concurrent_recheck_limit: String,
+    pub recheck_read_mibps: String,
     pub schedule_enabled: bool,
     pub schedule_start: String,
     pub schedule_end: String,
-    pub schedule_days: String,
+    pub schedule_days: u8,
     pub ratio_limit: String,
     pub seed_minutes: String,
     pub auto_extract: bool,
@@ -173,13 +176,15 @@ impl SettingsDraft {
             upload_bps: opt_num(snap.limits.upload_bps),
             peer_limit: opt_num(snap.limits.peer_limit),
             init_limit: opt_num(snap.limits.concurrent_init_limit),
+            concurrent_recheck_limit: opt_num(snap.advanced.concurrent_recheck_limit),
+            recheck_read_mibps: opt_num(snap.advanced.recheck_read_mibps),
             alt_enabled: snap.alt.enabled,
             alt_down: opt_num(snap.alt.config.download_rate),
             alt_up: opt_num(snap.alt.config.upload_rate),
             schedule_enabled: snap.schedule.enabled,
-            schedule_start: snap.schedule.start_minutes.to_string(),
-            schedule_end: snap.schedule.end_minutes.to_string(),
-            schedule_days: snap.schedule.days.to_string(),
+            schedule_start: format::minutes_to_hhmm(snap.schedule.start_minutes),
+            schedule_end: format::minutes_to_hhmm(snap.schedule.end_minutes),
+            schedule_days: snap.schedule.days,
             ratio_limit: snap
                 .seed_limits
                 .ratio_limit
@@ -199,7 +204,7 @@ impl SettingsDraft {
 
     /// Per-field validation messages, keyed by field name. Empty when the draft is valid.
     pub fn errors(&self) -> BTreeMap<&'static str, String> {
-        let checks: [(&'static str, Option<String>); 22] = [
+        let checks: [(&'static str, Option<String>); 23] = [
             (
                 "connect_timeout",
                 range_error(
@@ -315,16 +320,30 @@ impl SettingsDraft {
                 parse_error::<u64>(&self.alt_up, "Alternative upload"),
             ),
             (
+                "concurrent_recheck_limit",
+                range_error(
+                    &self.concurrent_recheck_limit,
+                    "Recheck concurrency",
+                    CONCURRENT_RECHECK_LIMIT_MIN,
+                    CONCURRENT_RECHECK_LIMIT_MAX,
+                ),
+            ),
+            (
+                "recheck_read_mibps",
+                range_error(
+                    &self.recheck_read_mibps,
+                    "Recheck read cap",
+                    RECHECK_READ_MIBPS_MIN,
+                    RECHECK_READ_MIBPS_MAX,
+                ),
+            ),
+            (
                 "schedule_start",
-                parse_error::<u32>(&self.schedule_start, "Schedule start"),
+                hhmm_error(&self.schedule_start, "Schedule start"),
             ),
             (
                 "schedule_end",
-                parse_error::<u32>(&self.schedule_end, "Schedule end"),
-            ),
-            (
-                "schedule_days",
-                parse_error::<u8>(&self.schedule_days, "Schedule days"),
+                hhmm_error(&self.schedule_end, "Schedule end"),
             ),
             ("ratio_limit", parse_opt_f64(&self.ratio_limit).err()),
             (
@@ -370,8 +389,11 @@ impl SettingsDraft {
                 &self.fastresume_denom,
                 "Fastresume validation",
             )?,
-            concurrent_recheck_limit: base.advanced.concurrent_recheck_limit,
-            recheck_read_mibps: base.advanced.recheck_read_mibps,
+            concurrent_recheck_limit: parse_opt(
+                &self.concurrent_recheck_limit,
+                "Recheck concurrency",
+            )?,
+            recheck_read_mibps: parse_opt(&self.recheck_read_mibps, "Recheck read cap")?,
         };
         let shown = AdvancedConfig {
             connect_timeout_secs: base.advanced.connect_timeout_secs,
@@ -460,9 +482,11 @@ impl SettingsDraft {
         }
         let schedule = AltSpeedSchedule {
             enabled: self.schedule_enabled,
-            start_minutes: parse_req(&self.schedule_start, "Schedule start")?,
-            end_minutes: parse_req(&self.schedule_end, "Schedule end")?,
-            days: parse_req(&self.schedule_days, "Schedule days")?,
+            start_minutes: format::hhmm_to_minutes(&self.schedule_start)
+                .ok_or_else(|| "Schedule start must be HH:MM.".to_owned())?,
+            end_minutes: format::hhmm_to_minutes(&self.schedule_end)
+                .ok_or_else(|| "Schedule end must be HH:MM.".to_owned())?,
+            days: self.schedule_days,
         };
         if schedule != base.schedule {
             out.schedule = Some(schedule);
@@ -593,6 +617,15 @@ fn range_error(text: &str, label: &str, min: u64, max: u64) -> Option<String> {
     }
 }
 
+fn hhmm_error(text: &str, label: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    format::hhmm_to_minutes(text)
+        .is_none()
+        .then(|| format!("{label} must be HH:MM (00:00–23:59)."))
+}
+
 fn parse_opt<T: FromStr>(text: &str, label: &str) -> Result<Option<T>, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -601,12 +634,6 @@ fn parse_opt<T: FromStr>(text: &str, label: &str) -> Result<Option<T>, String> {
     trimmed
         .parse()
         .map(Some)
-        .map_err(|_| format!("{label} must be a whole number."))
-}
-
-fn parse_req<T: FromStr>(text: &str, label: &str) -> Result<T, String> {
-    text.trim()
-        .parse()
         .map_err(|_| format!("{label} must be a whole number."))
 }
 
@@ -630,6 +657,8 @@ struct Form {
     magnet_timeout: Entity<TextInput>,
     max_handshakes: Entity<TextInput>,
     fastresume_denom: Entity<TextInput>,
+    concurrent_recheck_limit: Entity<TextInput>,
+    recheck_read_mibps: Entity<TextInput>,
     listen_ip: Entity<TextInput>,
     listen_port: Entity<TextInput>,
     ip_filter: Entity<TextInput>,
@@ -644,7 +673,6 @@ struct Form {
     alt_up: Entity<TextInput>,
     schedule_start: Entity<TextInput>,
     schedule_end: Entity<TextInput>,
-    schedule_days: Entity<TextInput>,
     ratio_limit: Entity<TextInput>,
     seed_minutes: Entity<TextInput>,
     on_complete_command: Entity<TextInput>,
@@ -654,39 +682,66 @@ struct Form {
 impl Form {
     fn new(cx: &mut Context<SettingsScreen>) -> Self {
         let mut input = || cx.new(|_| TextInput::new());
+        let connect_timeout = input();
+        let read_write_timeout = input();
+        let keep_alive = input();
+        let upload_slots = input();
+        let magnet_timeout = input();
+        let max_handshakes = input();
+        let fastresume_denom = input();
+        let concurrent_recheck_limit = input();
+        let recheck_read_mibps = input();
+        let listen_ip = input();
+        let listen_port = input();
+        let ip_filter = input();
+        let proxy_edit = input();
+        let download_folder = input();
+        let completed_folder = input();
+        let download_bps = input();
+        let upload_bps = input();
+        let peer_limit = input();
+        let init_limit = input();
+        let alt_down = input();
+        let alt_up = input();
+        let ratio_limit = input();
+        let seed_minutes = input();
+        let on_complete_command = input();
+        let on_complete_webhook = input();
+        drop(input);
         Self {
-            connect_timeout: input(),
-            read_write_timeout: input(),
-            keep_alive: input(),
-            upload_slots: input(),
-            magnet_timeout: input(),
-            max_handshakes: input(),
-            fastresume_denom: input(),
-            listen_ip: input(),
-            listen_port: input(),
-            ip_filter: input(),
-            proxy_edit: input(),
-            download_folder: input(),
-            completed_folder: input(),
-            download_bps: input(),
-            upload_bps: input(),
-            peer_limit: input(),
-            init_limit: input(),
-            alt_down: input(),
-            alt_up: input(),
-            schedule_start: input(),
-            schedule_end: input(),
-            schedule_days: input(),
-            ratio_limit: input(),
-            seed_minutes: input(),
-            on_complete_command: input(),
-            on_complete_webhook: input(),
+            connect_timeout,
+            read_write_timeout,
+            keep_alive,
+            upload_slots,
+            magnet_timeout,
+            max_handshakes,
+            fastresume_denom,
+            concurrent_recheck_limit,
+            recheck_read_mibps,
+            listen_ip,
+            listen_port,
+            ip_filter,
+            proxy_edit,
+            download_folder,
+            completed_folder,
+            download_bps,
+            upload_bps,
+            peer_limit,
+            init_limit,
+            alt_down,
+            alt_up,
+            schedule_start: cx.new(|_| TextInput::new().placeholder("HH:MM")),
+            schedule_end: cx.new(|_| TextInput::new().placeholder("HH:MM")),
+            ratio_limit,
+            seed_minutes,
+            on_complete_command,
+            on_complete_webhook,
         }
     }
 
     /// Copy a draft into the inputs (a load).
     fn write(&self, draft: &SettingsDraft, cx: &mut Context<SettingsScreen>) {
-        let pairs: [(&Entity<TextInput>, &str); 26] = [
+        let pairs: [(&Entity<TextInput>, &str); 27] = [
             (&self.connect_timeout, &draft.connect_timeout),
             (&self.read_write_timeout, &draft.read_write_timeout),
             (&self.keep_alive, &draft.keep_alive),
@@ -694,6 +749,11 @@ impl Form {
             (&self.magnet_timeout, &draft.magnet_timeout),
             (&self.max_handshakes, &draft.max_handshakes),
             (&self.fastresume_denom, &draft.fastresume_denom),
+            (
+                &self.concurrent_recheck_limit,
+                &draft.concurrent_recheck_limit,
+            ),
+            (&self.recheck_read_mibps, &draft.recheck_read_mibps),
             (&self.listen_ip, &draft.listen_ip),
             (&self.listen_port, &draft.listen_port),
             (&self.ip_filter, &draft.ip_filter),
@@ -707,7 +767,6 @@ impl Form {
             (&self.alt_up, &draft.alt_up),
             (&self.schedule_start, &draft.schedule_start),
             (&self.schedule_end, &draft.schedule_end),
-            (&self.schedule_days, &draft.schedule_days),
             (&self.ratio_limit, &draft.ratio_limit),
             (&self.seed_minutes, &draft.seed_minutes),
             (&self.proxy_edit, &draft.proxy_edit),
@@ -749,6 +808,7 @@ pub struct SettingsScreen {
     clear_proxy: bool,
     /// Peer exchange is shown read-only; the daemon decides whether it is on.
     pex: bool,
+    schedule_days: u8,
     auto_extract: bool,
     extract_to_subfolder: bool,
     /// The last daemon read. A save diffs against it.
@@ -780,6 +840,7 @@ impl SettingsScreen {
             extract_to_subfolder: false,
             alt_enabled: false,
             schedule_enabled: false,
+            schedule_days: 0,
             baseline: None,
             loading: false,
             pending: false,
@@ -837,13 +898,15 @@ impl SettingsScreen {
             upload_bps: text(&self.form.upload_bps),
             peer_limit: text(&self.form.peer_limit),
             init_limit: text(&self.form.init_limit),
+            concurrent_recheck_limit: text(&self.form.concurrent_recheck_limit),
+            recheck_read_mibps: text(&self.form.recheck_read_mibps),
             alt_enabled: self.alt_enabled,
             alt_down: text(&self.form.alt_down),
             alt_up: text(&self.form.alt_up),
             schedule_enabled: self.schedule_enabled,
             schedule_start: text(&self.form.schedule_start),
             schedule_end: text(&self.form.schedule_end),
-            schedule_days: text(&self.form.schedule_days),
+            schedule_days: self.schedule_days,
             ratio_limit: text(&self.form.ratio_limit),
             seed_minutes: text(&self.form.seed_minutes),
             auto_extract: self.auto_extract,
@@ -851,6 +914,10 @@ impl SettingsScreen {
             on_complete_command: text(&self.form.on_complete_command),
             on_complete_webhook: text(&self.form.on_complete_webhook),
         }
+    }
+
+    fn draft_bps(&self, input: &Entity<TextInput>, cx: &App) -> Option<u32> {
+        input.read(cx).text().trim().parse().ok()
     }
 
     /// Read the six settings tabs from the daemon.
@@ -903,6 +970,7 @@ impl SettingsScreen {
         self.extract_to_subfolder = draft.extract_to_subfolder;
         self.alt_enabled = draft.alt_enabled;
         self.schedule_enabled = draft.schedule_enabled;
+        self.schedule_days = draft.schedule_days;
         self.form.write(&draft, cx);
     }
 
@@ -1195,6 +1263,41 @@ fn card(title: &'static str, caption: Option<&'static str>, colors: &Colors) -> 
         .child(header)
 }
 
+/// Mon–Sun clickable day pills for the alt-speed schedule.
+fn day_pills(me: &Entity<SettingsScreen>, days: u8, colors: &Colors) -> Div {
+    let mut row = div().flex().flex_row().flex_wrap().gap_1();
+    for (i, label) in format::DAY_LABELS.iter().enumerate() {
+        let bit = 1u8 << i;
+        let active = days & bit != 0;
+        let me = me.clone();
+        row = row.child(
+            Button::new(("schedule-day", i))
+                .label(*label)
+                .appearance(if active {
+                    ButtonAppearance::Accent
+                } else {
+                    ButtonAppearance::Neutral
+                })
+                .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                    me.update(cx, |screen, cx| {
+                        screen.schedule_days ^= bit;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            Label::new("Active days")
+                .size(LabelSize::Caption)
+                .color(muted(colors)),
+        )
+        .child(row)
+}
+
 /// A control with a short muted caption under it.
 fn captioned(control: impl IntoElement, caption: &'static str, colors: &Colors) -> Div {
     div().flex().flex_col().gap_1().child(control).child(
@@ -1249,6 +1352,7 @@ impl SettingsScreen {
         me: &Entity<Self>,
         errors: &BTreeMap<&'static str, String>,
         colors: &Colors,
+        cx: &App,
     ) -> Div {
         let col = || div().flex().flex_col().gap_4();
         match self.tab {
@@ -1428,7 +1532,10 @@ impl SettingsScreen {
                                 errors,
                                 "download_bps",
                             )
-                            .helper_text("Bytes per second across every torrent."),
+                            .helper_text(format!(
+                                "Bytes per second across every torrent. Current: {}",
+                                format::rate_bps(self.draft_bps(&self.form.download_bps, cx))
+                            )),
                         )
                         .child(
                             text_field(
@@ -1437,7 +1544,10 @@ impl SettingsScreen {
                                 errors,
                                 "upload_bps",
                             )
-                            .helper_text("Bytes per second across every torrent."),
+                            .helper_text(format!(
+                                "Bytes per second across every torrent. Current: {}",
+                                format::rate_bps(self.draft_bps(&self.form.upload_bps, cx))
+                            )),
                         ),
                 )
                 .child(
@@ -1481,31 +1591,18 @@ impl SettingsScreen {
                     ))
                     .child(
                         text_field(
-                            "Schedule start (minutes)",
+                            "Start time",
                             &self.form.schedule_start,
                             errors,
                             "schedule_start",
                         )
-                        .helper_text("Minutes after midnight, e.g. 480 = 08:00."),
+                        .helper_text("HH:MM in local time, e.g. 08:00."),
                     )
                     .child(
-                        text_field(
-                            "Schedule end (minutes)",
-                            &self.form.schedule_end,
-                            errors,
-                            "schedule_end",
-                        )
-                        .helper_text("Minutes after midnight."),
+                        text_field("End time", &self.form.schedule_end, errors, "schedule_end")
+                            .helper_text("HH:MM in local time, e.g. 17:00."),
                     )
-                    .child(
-                        text_field(
-                            "Schedule days (bitmask)",
-                            &self.form.schedule_days,
-                            errors,
-                            "schedule_days",
-                        )
-                        .helper_text("Bit 0 = Monday … bit 6 = Sunday; 127 = every day."),
-                    ),
+                    .child(day_pills(me, self.schedule_days, colors)),
                 ),
             SettingsTab::Folders => col().child(
                 card("Locations", Some("Where torrents are saved."), colors)
@@ -1609,6 +1706,27 @@ impl SettingsScreen {
                 )
                 .child(
                     card(
+                        "Rechecking",
+                        Some("Limits on integrity checks (force recheck)."),
+                        colors,
+                    )
+                    .child(range_field(
+                        "Concurrent rechecks",
+                        &self.form.concurrent_recheck_limit,
+                        errors,
+                        "concurrent_recheck_limit",
+                        (CONCURRENT_RECHECK_LIMIT_MIN, CONCURRENT_RECHECK_LIMIT_MAX),
+                    ))
+                    .child(range_field(
+                        "Read cap (MiB/s)",
+                        &self.form.recheck_read_mibps,
+                        errors,
+                        "recheck_read_mibps",
+                        (RECHECK_READ_MIBPS_MIN, RECHECK_READ_MIBPS_MAX),
+                    )),
+                )
+                .child(
+                    card(
                         "Needs restart",
                         Some("Handshake and fastresume values apply after a restart."),
                         colors,
@@ -1703,7 +1821,7 @@ impl Render for SettingsScreen {
         let body = match self.tab {
             SettingsTab::WebUi => self.web_ui_body(&me, cx),
             SettingsTab::Desktop => self.desktop_body(&me, cx),
-            SettingsTab::Advanced => self.tab_cards(&me, &errors, &colors).child(
+            SettingsTab::Advanced => self.tab_cards(&me, &errors, &colors, cx).child(
                 card(
                     "Daemon",
                     Some("Which rustTorrent engine this app talks to."),
@@ -1711,7 +1829,7 @@ impl Render for SettingsScreen {
                 )
                 .child(self.remote_section(cx)),
             ),
-            _ => self.tab_cards(&me, &errors, &colors),
+            _ => self.tab_cards(&me, &errors, &colors, cx),
         };
 
         // Title and the tab strip share the header; no second nav column.
@@ -2313,6 +2431,57 @@ mod tests {
         }
         screen.update(cx, |screen, cx| screen.select_tab("nope", cx));
         screen.read_with(cx, |s, _| assert_eq!(s.tab(), SettingsTab::Desktop));
+    }
+
+    #[test]
+    fn schedule_days_bitmask_round_trips() {
+        let snap = snapshot();
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        draft.schedule_days = 0b0011111; // Mon–Fri
+        let changes = draft.changes(&snap).unwrap();
+        let sched = changes.schedule.expect("schedule changed");
+        assert_eq!(sched.days, 0b0011111);
+    }
+
+    #[test]
+    fn hhmm_schedule_round_trips() {
+        let snap = snapshot();
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        draft.schedule_start = "08:30".into();
+        draft.schedule_end = "23:00".into();
+        let changes = draft.changes(&snap).unwrap();
+        let sched = changes.schedule.expect("schedule changed");
+        assert_eq!(sched.start_minutes, 510);
+        assert_eq!(sched.end_minutes, 1380);
+    }
+
+    #[test]
+    fn bad_hhmm_produces_error() {
+        assert!(hhmm_error("08:00", "Start").is_none());
+        assert!(hhmm_error("25:00", "Start").is_some());
+        assert!(hhmm_error("abc", "Start").is_some());
+        assert!(hhmm_error("", "Start").is_none());
+    }
+
+    #[test]
+    fn recheck_limits_round_trip() {
+        let snap = snapshot();
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        draft.concurrent_recheck_limit = "4".into();
+        draft.recheck_read_mibps = "50".into();
+        let changes = draft.changes(&snap).unwrap();
+        let adv = changes.advanced.expect("advanced changed");
+        assert_eq!(adv.concurrent_recheck_limit, Some(4));
+        assert_eq!(adv.recheck_read_mibps, Some(50));
+    }
+
+    #[test]
+    fn recheck_limit_out_of_range_is_an_error() {
+        let snap = snapshot();
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        draft.concurrent_recheck_limit = "0".into();
+        let errs = draft.errors();
+        assert!(errs.contains_key("concurrent_recheck_limit"));
     }
 
     /// The tab strip sits over the form: no second nav column beside the shell's.

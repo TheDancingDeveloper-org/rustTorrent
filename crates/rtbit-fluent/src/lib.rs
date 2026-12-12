@@ -77,6 +77,7 @@ pub fn run() {
         .run(move |cx| {
             fit_window_to_displays(&saved, cx);
             screens::main_screen::bind_keys(cx);
+            shell::bind_keys(cx);
             let store = SettingsStore::open(AppSettings::default_path());
             let settings = store.settings.clone();
             cx.set_global(store);
