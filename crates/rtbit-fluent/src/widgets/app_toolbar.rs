@@ -25,6 +25,8 @@ pub enum Command {
     DesktopSettings,
     /// Collapse or expand the left sidebar (View menu and the toolbar's first button).
     ToggleSidebar,
+    /// Zed-style command palette (Ctrl+K or Ctrl+Shift+P).
+    CommandPalette,
     About,
 }
 
@@ -68,6 +70,7 @@ impl Command {
             Self::Refresh => "Refresh",
             Self::DesktopSettings => "Desktop settings",
             Self::ToggleSidebar => "Sidebar",
+            Self::CommandPalette => "Command palette",
             Self::About => "About rustTorrent",
         }
     }
@@ -77,6 +80,7 @@ impl Command {
     pub fn toolbar_label(self) -> &'static str {
         match self {
             Self::AddFile => "Add",
+            Self::CommandPalette => "Commands",
             Self::AddMagnet => "Magnet",
             _ => self.label().trim_end_matches('…'),
         }
@@ -93,6 +97,7 @@ impl Command {
             Self::Delete => Some("icons/dismiss.svg"),
             Self::OpenSettings => Some("icons/settings.svg"),
             Self::ToggleSidebar => Some("icons/panel_open.svg"),
+            Self::CommandPalette => None,
             _ => None,
         }
     }
@@ -105,6 +110,7 @@ impl Command {
             Self::Delete => Some("Delete"),
             Self::SelectAll => Some("Ctrl+A"),
             Self::Refresh => Some("F5"),
+            Self::CommandPalette => Some("Ctrl+K"),
             _ => None,
         }
     }
@@ -120,6 +126,7 @@ impl Command {
             | Self::OpenSettings
             | Self::DesktopSettings
             | Self::ToggleSidebar
+            | Self::CommandPalette
             | Self::ShowTorrents
             | Self::ShowRss
             | Self::ShowSettings => ctx.connected(),
@@ -176,6 +183,7 @@ pub const MENUS: [(&str, &[Entry]); 5] = [
             Entry::Radio(Command::ShowSettings),
             Entry::Separator,
             Entry::Item(Command::ToggleSidebar),
+            Entry::Item(Command::CommandPalette),
             Entry::Item(Command::Refresh),
         ],
     ),

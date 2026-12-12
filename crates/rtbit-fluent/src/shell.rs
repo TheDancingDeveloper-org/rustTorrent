@@ -23,11 +23,21 @@ use crate::screens::main_screen::{MainCommand, MainEvent};
 use crate::screens::rss::RssScreen;
 use crate::screens::settings::{SettingsEvent, SettingsScreen};
 use crate::widgets::app_toolbar::{self, Command, Entry, Slot};
+use crate::widgets::command_palette::{CommandPalette, PaletteEvent, default_items};
 use crate::widgets::sidebar::{
     SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, SideItem, muted, strip,
 };
 use crate::widgets::status_bar::StatusBar;
 use crate::window_state::WindowState;
+
+gpui::actions!(shell, [OpenCommandPalette]);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("ctrl-k", OpenCommandPalette, None),
+        gpui::KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
+    ]);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DropKind {
@@ -184,6 +194,9 @@ pub struct Shell {
     sidebar_width: f32,
     /// The sidebar is folded away (View > Sidebar or the toolbar's first button).
     sidebar_collapsed: bool,
+    /// The command palette overlay, while it is open.
+    palette: Option<Entity<CommandPalette>>,
+    _palette_events: Option<Subscription>,
 }
 
 impl Shell {
@@ -258,6 +271,8 @@ impl Shell {
             state_path: None,
             sidebar_width: SIDEBAR_WIDTH,
             sidebar_collapsed: false,
+            palette: None,
+            _palette_events: None,
         }
     }
 
@@ -461,6 +476,9 @@ impl Shell {
         }
         self.route = Route::Remote;
         self.lost_retry_secs = None;
+        self.status.update(cx, |bar, cx| {
+            bar.set_daemon_label("Remote daemon".to_owned(), cx)
+        });
         self.connect.update(cx, |connect, cx| connect.sign_out(cx));
         if let Some(local) = self.local.clone() {
             local
@@ -480,6 +498,9 @@ impl Shell {
                 .update(|s| s.remote_mode = false);
         }
         self.lost_retry_secs = None;
+        self.status.update(cx, |bar, cx| {
+            bar.set_daemon_label("Local engine".to_owned(), cx)
+        });
         self.connect.update(cx, |connect, cx| connect.sign_out(cx));
         self.start_local(cx);
         cx.notify();
@@ -661,6 +682,7 @@ impl Shell {
                 .main
                 .update(cx, |m, cx| m.run(MainCommand::Refresh, cx)),
             Command::ToggleSidebar => self.toggle_sidebar(cx),
+            Command::CommandPalette => self.open_palette(cx),
             Command::ShowTorrents => self.select_screen("torrents", cx),
             Command::ShowRss => self.select_screen("rss", cx),
             Command::ShowSettings | Command::OpenSettings => self.select_screen("settings", cx),
@@ -718,6 +740,61 @@ impl Shell {
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
         cx.notify();
+    }
+
+    fn open_palette(&mut self, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(cx);
+            return;
+        }
+        let palette = cx.new(|cx| CommandPalette::new(default_items(), cx));
+        let events = cx.subscribe(
+            &palette,
+            |shell: &mut Self, _: Entity<CommandPalette>, event: &PaletteEvent, cx| match event {
+                PaletteEvent::Dismiss => shell.close_palette(cx),
+                PaletteEvent::Select(id) => {
+                    shell.close_palette(cx);
+                    shell.run_palette_action(id, cx);
+                }
+            },
+        );
+        self.palette = Some(palette);
+        self._palette_events = Some(events);
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette = None;
+        self._palette_events = None;
+        cx.notify();
+    }
+
+    fn run_palette_action(&mut self, id: &str, cx: &mut Context<Self>) {
+        match id {
+            "add-torrent" => self.run_command(Command::AddFile, cx),
+            "add-magnet" => self.run_command(Command::AddMagnet, cx),
+            "start" => self.run_command(Command::Start, cx),
+            "pause" => self.run_command(Command::Pause, cx),
+            "delete" => self.run_command(Command::Delete, cx),
+            "select-all" => self.run_command(Command::SelectAll, cx),
+            "refresh" => self.run_command(Command::Refresh, cx),
+            "toggle-alt-speed" => {
+                self.status
+                    .update(cx, |bar, cx| bar.toggle_alt_external(cx));
+            }
+            "show-torrents" => self.run_command(Command::ShowTorrents, cx),
+            "show-rss" => self.run_command(Command::ShowRss, cx),
+            "show-settings" => self.run_command(Command::ShowSettings, cx),
+            "toggle-sidebar" => self.run_command(Command::ToggleSidebar, cx),
+            "filter-all" => self.select_filter("All", cx),
+            "filter-live" => self.select_filter("live", cx),
+            "filter-paused" => self.select_filter("paused", cx),
+            "filter-stopped" => self.select_filter("stopped", cx),
+            "filter-checking" => self.select_filter("initializing", cx),
+            "switch-connection" => self.run_command(Command::OpenSettings, cx),
+            "about" => self.run_command(Command::About, cx),
+            _ => {}
+        }
     }
 
     /// The app toolbar: command buttons on the left, the filter box on the right. `None`
@@ -1004,6 +1081,9 @@ impl Render for Shell {
             .map(|text| Self::banner("daemon-lost-banner", text, cx));
         let colors = cx.theme().colors.clone();
         div()
+            .on_action(cx.listener(|shell, _: &OpenCommandPalette, _, cx| {
+                shell.open_palette(cx);
+            }))
             .on_drop(cx.listener(|shell, item: &ExternalPaths, window, cx| {
                 if classify_drop(Some(item), None) == DropKind::TorrentFiles {
                     shell
@@ -1038,6 +1118,7 @@ impl Render for Shell {
             .child(
                 div()
                     .id("shell-panes")
+                    .relative()
                     .flex()
                     .flex_row()
                     .flex_1()
@@ -1059,7 +1140,8 @@ impl Render for Shell {
                             .children(local_banner)
                             .children(lost_banner)
                             .child(self.body(cx)),
-                    ),
+                    )
+                    .children(self.palette.clone()),
             )
     }
 }

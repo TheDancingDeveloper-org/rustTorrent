@@ -18,6 +18,8 @@ use crate::widgets::sidebar::muted;
 /// Status bar state. The shell pushes values in; nothing here talks to the daemon.
 pub struct StatusBar {
     connection: Connection,
+    /// "Local engine" or "Remote: host:port" — set by the shell.
+    daemon_label: String,
     torrents: u64,
     download: String,
     upload: String,
@@ -34,6 +36,7 @@ impl StatusBar {
     pub fn new() -> Self {
         Self {
             connection: Connection::Disconnected,
+            daemon_label: "Local engine".to_owned(),
             torrents: 0,
             download: format::speed(&Default::default()),
             upload: format::speed(&Default::default()),
@@ -54,6 +57,11 @@ impl StatusBar {
 
     pub fn set_connection(&mut self, connection: Connection, cx: &mut Context<Self>) {
         self.connection = connection;
+        cx.notify();
+    }
+
+    pub fn set_daemon_label(&mut self, label: String, cx: &mut Context<Self>) {
+        self.daemon_label = label;
         cx.notify();
     }
 
@@ -93,6 +101,10 @@ impl StatusBar {
                 entity.update(cx, |bar, cx| bar.apply_settings(&settings, cx));
             }
         }));
+    }
+
+    pub fn toggle_alt_external(&mut self, cx: &mut Context<Self>) {
+        self.toggle_alt(cx);
     }
 
     fn toggle_alt(&mut self, cx: &mut Context<Self>) {
@@ -236,12 +248,10 @@ impl Render for StatusBar {
         let toggle = me.clone();
         let limits_open = me.clone();
         let apply = me.clone();
-        let limit =
-            |bps: Option<u32>| bps.map_or_else(|| "∞".to_owned(), |v| format::bytes(u64::from(v)));
         let limits_text = format!(
             "{} / {}",
-            limit(self.limits.download_bps),
-            limit(self.limits.upload_bps)
+            format::rate_bps(self.limits.download_bps),
+            format::rate_bps(self.limits.upload_bps)
         );
         let popover = self.popover && self.limits_visible();
         let theme = cx.theme();
@@ -269,6 +279,13 @@ impl Render for StatusBar {
                         .label(self.connection.label()),
                 ),
             )
+            .child(hairline(&colors))
+            .child(segment(
+                "status-daemon",
+                None,
+                self.daemon_label.clone(),
+                dim,
+            ))
             .child(hairline(&colors))
             .child(segment(
                 "status-torrents",
@@ -356,13 +373,25 @@ impl Render for StatusBar {
                     })
                     .child(Label::new("Speed limits").size(LabelSize::Subtitle))
                     .child(
-                        Label::new("Bytes per second; leave blank for unlimited.")
+                        Label::new("Bytes per second; leave blank for unlimited (∞).")
                             .size(LabelSize::Caption)
                             .color(muted(&colors)),
                     )
-                    .child(Label::new("Download").size(LabelSize::Caption))
+                    .child(
+                        Label::new(format!(
+                            "Download (current: {})",
+                            format::rate_bps(self.limits.download_bps)
+                        ))
+                        .size(LabelSize::Caption),
+                    )
                     .child(self.download_input.clone().expect("created above"))
-                    .child(Label::new("Upload").size(LabelSize::Caption))
+                    .child(
+                        Label::new(format!(
+                            "Upload (current: {})",
+                            format::rate_bps(self.limits.upload_bps)
+                        ))
+                        .size(LabelSize::Caption),
+                    )
                     .child(self.upload_input.clone().expect("created above"))
                     .child(
                         div()
@@ -507,6 +536,20 @@ mod tests {
         bar.read_with(cx, |bar, _| {
             assert_eq!(bar.connection(), Connection::Error);
             assert_eq!(bar.torrents, 1);
+        });
+    }
+
+    #[gpui::test]
+    fn daemon_label_defaults_to_local_and_can_be_changed(cx: &mut TestAppContext) {
+        let bar = cx.new(|_| StatusBar::new());
+        bar.read_with(cx, |bar, _| {
+            assert_eq!(bar.daemon_label, "Local engine");
+        });
+        bar.update(cx, |bar, cx| {
+            bar.set_daemon_label("Remote daemon".to_owned(), cx)
+        });
+        bar.read_with(cx, |bar, _| {
+            assert_eq!(bar.daemon_label, "Remote daemon");
         });
     }
 }
