@@ -70,7 +70,7 @@ fi
 
 # Documented paths must point at directories that exist, not the retired
 # ../libs layout. The historical review record is exempt.
-for file in README.md runme.md Makefile docs/ReleaseProcess.md docs/issues/README.md; do
+for file in README.md Makefile docs/ReleaseProcess.md docs/issues/README.md; do
   if grep -q 'libs/librtbit' "$file" 2>/dev/null; then
     fail "$file refers to the retired ../libs/librtbit layout"
   fi

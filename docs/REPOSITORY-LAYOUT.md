@@ -66,7 +66,7 @@ repository. `benchv2/` replaces it. Neither is run by CI.
 |------|---------|
 | `Cargo.toml`, `Cargo.lock` | The Cargo workspace. |
 | `package.json`, `package-lock.json` | The repository's root npm package (formatting tool). |
-| `Makefile`, `runme.md` | Developer shortcuts and a quick start for running the app locally. |
+| `Makefile` | Developer shortcuts (build, test, format, docker). |
 | `.github/workflows/` | CI, container publication, release and website workflows. |
 | `ci/` | Migration policy checks and website tasks. |
 | `scripts/` | Release, publishing and maintenance scripts, including `check-repo-hygiene.sh`. |
@@ -74,4 +74,4 @@ repository. `benchv2/` replaces it. Neither is run by CI.
 | `website/` | Static site for rusttorrent.dev, its live demo and deployment files. |
 | `tests/mse-interop/` | Docker harness: rtbit against qBittorrent in every protocol-encryption mode pair, with a pcap check. |
 | `tests/sonarr-e2e/` | Docker Compose setup for an end-to-end run with Sonarr against rustTorrent. |
-| `design/`, `LOGOS/`, `resources/` | Design audits, logo assets and a macOS entitlements file for debugging. |
+| `design/` | Design audits and UI review screenshots. |

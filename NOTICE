@@ -8,7 +8,21 @@ rustTorrent is a hard fork of rqbit.
   Copyright 2021 Igor Katson
   Licensed under the Apache License, Version 2.0
 
-The original copyright and license notice above is retained as required by the
+The native desktop client (crates/rtbit-fluent) depends on gpui and the
+fluent-gpui design system crates.
+
+  gpui
+  Copyright 2024 Zed Industries, Inc.
+  Licensed under the Apache License, Version 2.0 (with certain files
+  under the GNU General Public License, Version 3.0)
+  Source: https://github.com/zed-industries/zed
+
+  fluent-gpui (gpui fork with Fluent design system)
+  Copyright 2024 Zed Industries, Inc. and rustTorrent contributors
+  Licensed under the Apache License, Version 2.0
+  Source: https://github.com/thedancingdeveloper/fluent-gpui
+
+The original copyright and license notices above are retained as required by the
 Apache License, Version 2.0. The modifications and additions in this repository
 are copyright the rustTorrent contributors; the individual changes are recorded
 in the git history. The imported librtbit-* crates are described in

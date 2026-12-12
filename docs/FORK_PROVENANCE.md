@@ -24,3 +24,19 @@ The shared crates were consolidated into this monorepo from these Forgejo
 
 Upstream advisories and changelogs may be monitored for security ideas to
 hand-port, but upstream source is not an integration dependency.
+
+## fluent-gpui / gpui
+
+The native desktop client (`crates/rtbit-fluent`) depends on
+[fluent-gpui](https://github.com/thedancingdeveloper/fluent-gpui), a fork of
+[gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui) from
+Zed Industries, Inc. (Apache-2.0). The fork adds the Fluent design system
+crates (`fluent-app`, `fluent-core`, `fluent-layout`, `fluent-primitives`)
+and is pinned at revision `a7ba5dd`.
+
+## Web UI
+
+The bundled web UI (`crates/librtbit/webui`) is a React + TypeScript
+application developed in this repository. It was rewritten from the rqbit
+upstream web UI; both are Apache-2.0. Third-party npm dependencies are
+listed in `crates/librtbit/webui/package-lock.json`.
