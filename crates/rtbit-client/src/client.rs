@@ -239,6 +239,12 @@ impl Client {
         .await
     }
 
+    /// `POST /torrents/{id}/forget`. Removes the torrent but keeps the files on disk.
+    pub async fn forget_torrent(&mut self, id: u64) -> Result<(), Error> {
+        self.authed_post_empty(&format!("torrents/{id}/forget"))
+            .await
+    }
+
     /// `POST /torrents/{id}/delete`. Removes the torrent and its files.
     pub async fn delete_torrent(&mut self, id: u64) -> Result<(), Error> {
         self.authed_post_empty(&format!("torrents/{id}/delete"))
