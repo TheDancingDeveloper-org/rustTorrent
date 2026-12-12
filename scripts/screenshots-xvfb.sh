@@ -264,6 +264,10 @@ for theme in "${THEMES[@]}"; do
             SUMMARY_ROWS+=("| $screen | $theme | OK |")
         else
             echo "  $verdict" | tee -a "$REPORT" >&2
+            if [[ -s "$log" ]]; then
+                echo "  --- app log tail ($screen [$theme]) ---" >&2
+                tail -n 40 "$log" >&2
+            fi
             failed=$((failed + 1))
             SUMMARY_ROWS+=("| $screen | $theme | FAIL |")
         fi
