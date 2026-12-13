@@ -422,6 +422,8 @@ struct QbitPreferences {
     pex: bool,
     lsd: bool,
     encryption: u32,
+    /// 0 = TCP and uTP, 1 = TCP, 2 = uTP. A saved value applies at the next start.
+    bittorrent_protocol: u32,
     queueing_enabled: bool,
     max_active_downloads: i64,
     max_active_uploads: i64,
@@ -494,6 +496,9 @@ struct SetPreferences {
     /// number so a bad value is a 400 rather than silently ignored.
     #[serde(default)]
     encryption: Option<serde_json::Value>,
+    /// 0 = TCP and uTP, 1 = TCP, 2 = uTP. Saved for the next start.
+    #[serde(default)]
+    bittorrent_protocol: Option<serde_json::Value>,
 }
 
 /// A preferences byte-rate limit as rtbit stores it: 0 or negative means

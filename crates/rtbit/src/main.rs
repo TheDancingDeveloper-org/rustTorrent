@@ -93,6 +93,29 @@ impl From<EncryptionArg> for librtbit::EncryptionMode {
     }
 }
 
+/// Peer transport, as given on the command line, in the environment or in
+/// the config file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PeerTransportArg {
+    /// TCP only.
+    Tcp,
+    /// uTP (BEP 29) only, over UDP on the listen port.
+    Utp,
+    /// TCP and uTP. Outgoing connections try TCP first, then uTP.
+    Both,
+}
+
+impl From<PeerTransportArg> for librtbit::PeerTransport {
+    fn from(arg: PeerTransportArg) -> Self {
+        match arg {
+            PeerTransportArg::Tcp => Self::Tcp,
+            PeerTransportArg::Utp => Self::Utp,
+            PeerTransportArg::Both => Self::Both,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum LogLevel {
     Trace,
@@ -274,12 +297,21 @@ struct Opts {
     #[arg(long = "disable-tcp-connect", env = "RTBIT_TCP_CONNECT_DISABLE")]
     disable_tcp_connect: bool,
 
-    /// Enable to listen and connect over uTP
+    /// Enable to listen and connect over uTP as well as TCP. Kept for old
+    /// scripts; same as `--peer-transport both`, which wins when both are given.
     #[arg(
         long = "experimental-enable-utp-listen",
-        env = "RTBIT_EXPERIMENTAL_UTP_LISTEN_ENABLE"
+        env = "RTBIT_EXPERIMENTAL_UTP_LISTEN_ENABLE",
+        hide = true
     )]
     enable_utp_listen: bool,
+
+    /// Peer transport: tcp, utp (BEP 29) or both. uTP listens on UDP at the
+    /// listen port; the DHT keeps its own socket. With a proxy set, uTP is
+    /// turned off, as the proxy only carries TCP. When given, this replaces
+    /// --disable-tcp-listen and --disable-tcp-connect. Default: tcp.
+    #[arg(long = "peer-transport", env = "RTBIT_PEER_TRANSPORT", value_enum)]
+    peer_transport: Option<PeerTransportArg>,
 
     /// The port to listen for incoming connections (applies to both TCP and uTP).
     ///
@@ -1076,11 +1108,14 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         Default::default()
     };
 
-    let listen_mode = match (!opts.disable_tcp_listen, opts.enable_utp_listen) {
-        (true, false) => Some(ListenerMode::TcpOnly),
-        (false, true) => Some(ListenerMode::UtpOnly),
-        (true, true) => Some(ListenerMode::TcpAndUtp),
-        (false, false) => None,
+    let listen_mode = match opts.peer_transport {
+        Some(t) => Some(librtbit::PeerTransport::from(t).listener_mode()),
+        None => match (!opts.disable_tcp_listen, opts.enable_utp_listen) {
+            (true, false) => Some(ListenerMode::TcpOnly),
+            (false, true) => Some(ListenerMode::UtpOnly),
+            (true, true) => Some(ListenerMode::TcpAndUtp),
+            (false, false) => None,
+        },
     };
     let listen = listen_mode.map(|mode| ListenerOptions {
         mode,
@@ -1112,7 +1147,10 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         listen,
         connect: Some(ConnectionOptions {
             proxy_url: opts.socks_url.take(),
-            enable_tcp: !opts.disable_tcp_connect,
+            enable_tcp: match opts.peer_transport {
+                Some(t) => librtbit::PeerTransport::from(t).tcp_enabled(),
+                None => !opts.disable_tcp_connect,
+            },
             peer_opts: Some(PeerConnectionOptions {
                 connect_timeout: Some(opts.peer_connect_timeout),
                 read_write_timeout: Some(opts.peer_read_write_timeout),

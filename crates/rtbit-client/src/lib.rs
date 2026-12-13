@@ -17,12 +17,13 @@ pub use types::{
     AutobrrRelease, AutobrrVerdict, BulkEditFailure, BulkEditResponse, Category, CategoryBody,
     CategoryLimits, ConnectionFamily, ConnectionKindStats, Connections, DownloadsConfig,
     EncryptionMode, FoldersConfig, IpFilterConfig, LiveSnapshot, LiveSpeeds, NetworkConfig,
-    NetworkSettings, OnCompleteConfig, PeerCounts, PeerList, PeerView, PieceProgress, ProxyConfig,
-    QueueConfig, QueueMove, RateLimits, Role, RssFeed, RssItem, RssRule, RssRuleBody,
-    RssRuleEpisode, RssSnapshot, SavedNetworkStatus, SeedLimits, SessionCounters, SessionStats,
-    SettingsSnapshot, ShareLimitAction, Speed, TimeRemaining, TokenPair, Torrent, TorrentFile,
-    TorrentFlags, TorrentList, TorrentRateLimits, TorrentShareLimits, TorrentState, TorrentStats,
-    TorrentToggle, TrackerList, TrackerState, TrackerStatus, WatchFileAction, WatchFolder,
+    NetworkSettings, OnCompleteConfig, PeerCounts, PeerList, PeerTransport, PeerView,
+    PieceProgress, ProxyConfig, QueueConfig, QueueMove, RateLimits, Role, RssFeed, RssItem,
+    RssRule, RssRuleBody, RssRuleEpisode, RssSnapshot, SavedNetworkStatus, SeedLimits,
+    SessionCounters, SessionStats, SettingsSnapshot, ShareLimitAction, Speed, TimeRemaining,
+    TokenPair, Torrent, TorrentFile, TorrentFlags, TorrentList, TorrentRateLimits,
+    TorrentShareLimits, TorrentState, TorrentStats, TorrentToggle, TrackerList, TrackerState,
+    TrackerStatus, WatchFileAction, WatchFolder,
 };
 
 /// Caps for `AdvancedConfig`, matching the daemon's limits.

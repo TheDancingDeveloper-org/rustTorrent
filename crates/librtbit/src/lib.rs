@@ -107,7 +107,7 @@ pub use api_error::{ApiError, WithStatus, WithStatusError};
 pub use create_torrent_file::{CreateTorrentOptions, CreateTorrentResult, create_torrent};
 pub use dht;
 pub use librtbit_core::spawn_utils::spawn as librtbit_spawn;
-pub use listen::{ListenerMode, ListenerOptions};
+pub use listen::{ListenerMode, ListenerOptions, PeerTransport};
 pub use peer_connection::PeerConnectionOptions;
 pub use session::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, EncryptionMode, ListOnlyResponse,

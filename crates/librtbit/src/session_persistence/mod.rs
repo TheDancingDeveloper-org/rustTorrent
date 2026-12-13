@@ -218,6 +218,9 @@ pub struct NetworkSettings {
     /// applies to the running session; it is saved so it survives a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<crate::EncryptionMode>,
+    /// Peer transport: TCP, uTP or both. Applied at the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_transport: Option<crate::PeerTransport>,
 }
 
 impl NetworkSettings {

@@ -267,6 +267,38 @@ fn apply_network_settings(opts: &mut SessionOptions, net: &NetworkSettings) {
     if let Some(mode) = net.encryption {
         opts.encryption = mode;
     }
+    if let Some(transport) = net.peer_transport {
+        apply_peer_transport(opts, transport);
+    }
+}
+
+/// Set the listener mode and outgoing TCP switch for `transport`. A session
+/// started without a listener stays without one; only outgoing TCP changes.
+pub(crate) fn apply_peer_transport(opts: &mut SessionOptions, transport: crate::PeerTransport) {
+    if let Some(listen) = opts.listen.as_mut() {
+        listen.mode = transport.listener_mode();
+    }
+    opts.connect.get_or_insert_with(Default::default).enable_tcp = transport.tcp_enabled();
+}
+
+/// The transport the startup options ask for, as far as they say.
+fn startup_peer_transport(opts: &SessionOptions) -> Option<crate::PeerTransport> {
+    opts.listen
+        .as_ref()
+        .map(|l| crate::PeerTransport::from_listener_mode(l.mode))
+}
+
+/// uTP runs over UDP, and the SOCKS5 and HTTP CONNECT proxies only carry TCP.
+/// With a proxy set, uTP would leak the real address, so it is turned off:
+/// the listener drops to TCP only. Returns true when something changed.
+fn disable_utp_for_proxy(opts: &mut SessionOptions) -> bool {
+    match opts.listen.as_mut() {
+        Some(listen) if listen.mode.utp_enabled() => {
+            listen.mode = crate::ListenerMode::TcpOnly;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// What a start did with the network settings saved from the web UI.
@@ -317,6 +349,11 @@ fn network_overrides(opts: &SessionOptions, net: &NetworkSettings) -> Vec<String
     }
     if let Some(mode) = net.encryption.filter(|m| *m != opts.encryption) {
         out.push(format!("--encryption: {} -> {mode}", opts.encryption));
+    }
+    if let (Some(old), Some(new)) = (startup_peer_transport(opts), net.peer_transport)
+        && old != new
+    {
+        out.push(format!("--peer-transport: {old} -> {new}"));
     }
     out
 }
@@ -495,7 +532,7 @@ impl Session {
             // options. They exist to change what the next start does. The CLI
             // listener options are kept so a saved value that cannot bind falls
             // back to them instead of stopping the daemon.
-            let cli_listen = opts.listen.clone();
+            let mut cli_listen = opts.listen.clone();
             let mut saved_network_status = None;
             if let Some(net) = pending_network {
                 if opts.ignore_saved_network {
@@ -510,6 +547,24 @@ impl Session {
                     apply_network_settings(&mut opts, &net);
                     saved_network_status = Some(SavedNetworkStatus::Applied);
                 }
+            }
+
+            let startup_has_proxy = opts
+                .connect
+                .as_ref()
+                .is_some_and(|c| c.proxy_url.is_some())
+                || persisted_proxy.is_some();
+            if startup_has_proxy
+                && let Some(cli) = cli_listen.as_mut()
+                && cli.mode.utp_enabled()
+            {
+                cli.mode = crate::ListenerMode::TcpOnly;
+            }
+            if startup_has_proxy && disable_utp_for_proxy(&mut opts) {
+                warn!(
+                    "uTP disabled: a proxy is configured and it only carries TCP; \
+                     peer connections use TCP through the proxy"
+                );
             }
 
             // The listener token is a child of the session token, but it is only
@@ -2217,6 +2272,9 @@ impl Session {
         if update.encryption.is_some() {
             merged.encryption = update.encryption;
         }
+        if update.peer_transport.is_some() {
+            merged.peer_transport = update.peer_transport;
+        }
         *guard = (!merged.is_empty()).then_some(merged);
         merged
     }
@@ -2802,6 +2860,7 @@ mod tests {
                 lsd_enabled: Some(false),
                 upnp_port_forward: Some(true),
                 encryption: Some(crate::EncryptionMode::Required),
+                peer_transport: None,
             },
         );
         assert_eq!(opts.encryption, crate::EncryptionMode::Required);
@@ -2821,6 +2880,54 @@ mod tests {
             },
         );
         assert!(off.listen.is_none());
+    }
+
+    #[test]
+    fn saved_peer_transport_sets_listener_and_outgoing_tcp() {
+        use crate::{ListenerMode, PeerTransport};
+        for (t, utp, tcp) in [
+            (PeerTransport::Tcp, false, true),
+            (PeerTransport::Utp, true, false),
+            (PeerTransport::Both, true, true),
+        ] {
+            let mut opts = super::SessionOptions {
+                listen: Some(crate::ListenerOptions::default()),
+                ..Default::default()
+            };
+            super::apply_network_settings(
+                &mut opts,
+                &super::NetworkSettings {
+                    peer_transport: Some(t),
+                    ..Default::default()
+                },
+            );
+            let mode = opts.listen.as_ref().unwrap().mode;
+            assert_eq!(mode.utp_enabled(), utp, "{t}");
+            assert_eq!(mode.tcp_enabled(), tcp, "{t}");
+            assert_eq!(opts.connect.as_ref().unwrap().enable_tcp, tcp, "{t}");
+        }
+        let mut opts = super::SessionOptions {
+            listen: Some(crate::ListenerOptions {
+                mode: ListenerMode::TcpAndUtp,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(super::disable_utp_for_proxy(&mut opts));
+        assert!(!opts.listen.as_ref().unwrap().mode.utp_enabled());
+        assert!(!super::disable_utp_for_proxy(&mut opts));
+    }
+
+    #[test]
+    fn peer_transport_wire_names_round_trip() {
+        use crate::PeerTransport;
+        for t in PeerTransport::ALL {
+            assert_eq!(t.as_str().parse::<PeerTransport>(), Ok(t));
+            assert_eq!(PeerTransport::from_qbit(t.to_qbit().into()), Some(t));
+            assert_eq!(PeerTransport::from_listener_mode(t.listener_mode()), t);
+        }
+        assert!("quic".parse::<PeerTransport>().is_err());
+        assert_eq!(PeerTransport::from_qbit(3), None);
     }
 
     use buffers::ByteBuf;
