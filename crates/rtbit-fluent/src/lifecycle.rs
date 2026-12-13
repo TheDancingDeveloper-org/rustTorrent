@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use fluent_app::{WindowTitle, wrap_with_chrome};
 use fluent_core::{TextRampExt as _, Theme, ThemeProvider as _};
-use fluent_layout::{MessageIntent, Toast, ToastStack, Workspace};
+use fluent_layout::{ConfirmModal, MessageIntent, Toast, ToastStack, Workspace};
 use gpui::{
     App, AppContext as _, AsyncApp, Bounds, Context, Entity, Global, IntoElement, Render,
     SharedString, Task, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions,
@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::local::LocalPhase;
+use crate::notify::Notifier;
 use crate::screens::desktop_settings::{prefs, update_prefs};
 use crate::shell::Shell;
 use crate::tray::{Tray, TrayCommand};
@@ -87,23 +88,14 @@ impl Lifecycle {
         cx: &mut App,
     ) {
         cx.set_quit_mode(gpui::QuitMode::Explicit);
-        let poll = tray.is_some().then(|| {
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                loop {
-                    cx.background_executor().timer(TRAY_POLL).await;
-                    let command = cx.update(|cx| {
-                        cx.try_global::<Lifecycle>()
-                            .and_then(|l| l.tray.as_ref())
-                            .and_then(Tray::poll)
-                    });
-                    match command {
-                        Some(TrayCommand::Show) => cx.update(show_window),
-                        Some(TrayCommand::Quit) => cx.update(quit),
-                        None => {}
-                    }
-                }
-            })
-        });
+        cx.set_global(Notifier::default());
+        // One loop for the tray and notification clicks; it runs without a tray too.
+        let poll = Some(cx.spawn(async move |cx: &mut AsyncApp| {
+            loop {
+                cx.background_executor().timer(TRAY_POLL).await;
+                cx.update(tick);
+            }
+        }));
         cx.set_global(Self {
             shell,
             root,
@@ -113,6 +105,111 @@ impl Lifecycle {
             _tray_poll: poll,
         });
     }
+}
+
+/// One poll: run what the user picked in the tray or a notification, refresh the tray.
+fn tick(cx: &mut App) {
+    if let Some(row) = cx.try_global::<Notifier>().and_then(Notifier::poll_click) {
+        show_window(cx);
+        if let Some(shell) = cx.try_global::<Lifecycle>().map(|l| l.shell.clone()) {
+            shell.update(cx, |shell, cx| shell.reveal_torrent(&row, cx));
+        }
+    }
+    let Some(shell) = cx.try_global::<Lifecycle>().map(|l| l.shell.clone()) else {
+        return;
+    };
+    let status = shell.read(cx).status_bar().read(cx).tray_status();
+    let command = cx.global_mut::<Lifecycle>().tray.as_mut().and_then(|tray| {
+        tray.set_status(status);
+        tray.poll()
+    });
+    if let Some(command) = command {
+        run_tray_command(command, &shell, cx);
+    }
+}
+
+/// Carry out a tray pick.
+pub fn run_tray_command(command: TrayCommand, shell: &Entity<Shell>, cx: &mut App) {
+    use crate::widgets::app_toolbar::Command;
+    let main = shell.read(cx).main_screen().clone();
+    let status = shell.read(cx).status_bar().clone();
+    match command {
+        TrayCommand::Show => show_window(cx),
+        TrayCommand::ToggleWindow => toggle_window(cx),
+        TrayCommand::AddFile | TrayCommand::AddMagnet => {
+            show_window(cx);
+            let command = if command == TrayCommand::AddFile {
+                Command::AddFile
+            } else {
+                Command::AddMagnet
+            };
+            shell.update(cx, |shell, cx| shell.run_command(command, cx));
+        }
+        TrayCommand::PauseAll => main.update(cx, |main, cx| main.pause_all(cx)),
+        TrayCommand::ResumeAll => main.update(cx, |main, cx| main.resume_all(cx)),
+        TrayCommand::ToggleAltSpeed => status.update(cx, |bar, cx| bar.toggle_alt_external(cx)),
+        TrayCommand::DownloadLimit(bps) => {
+            status.update(cx, |bar, cx| bar.set_limit_preset(Some(bps), None, cx));
+        }
+        TrayCommand::UploadLimit(bps) => {
+            status.update(cx, |bar, cx| bar.set_limit_preset(None, Some(bps), cx));
+        }
+        TrayCommand::Quit => request_quit(cx),
+    }
+}
+
+/// Show/Hide: hide the open window to the tray, or bring it back.
+fn toggle_window(cx: &mut App) {
+    let windows = cx.windows();
+    if windows.is_empty() {
+        show_window(cx);
+        return;
+    }
+    let save_window = cx.try_global::<Lifecycle>().map(|l| l.save_window.clone());
+    for handle in windows {
+        let _ = handle.update(cx, |_, window, cx| {
+            if let Some(save) = &save_window {
+                save(window, cx);
+            }
+            window.remove_window();
+        });
+    }
+}
+
+/// Whether quitting now should ask first: the setting is on and something is downloading.
+#[must_use]
+pub fn quit_needs_confirm(cx: &App) -> bool {
+    let Some(lifecycle) = cx.try_global::<Lifecycle>() else {
+        return false;
+    };
+    if lifecycle.quitting || !prefs(cx).confirm_quit_active {
+        return false;
+    }
+    lifecycle
+        .shell
+        .read(cx)
+        .main_screen()
+        .read(cx)
+        .active_downloads()
+        > 0
+}
+
+/// Quit, asking first when [`quit_needs_confirm`] says so. The tray's Quit, File > Exit and a
+/// close without the tray come through here.
+pub fn request_quit(cx: &mut App) {
+    if !quit_needs_confirm(cx) {
+        quit(cx);
+        return;
+    }
+    show_window(cx);
+    ConfirmModal::new(
+        "Quit rustTorrent?",
+        "Torrents are still downloading. Quitting stops them until rustTorrent runs again.",
+    )
+    .confirm_label("Quit")
+    .cancel_label("Keep running")
+    .on_confirm(quit)
+    .show(cx);
 }
 
 /// The close handler for every main window. `true` lets the window close.
@@ -144,7 +241,7 @@ pub fn on_close(window: &mut Window, cx: &mut App) -> bool {
             false
         }
         CloseAction::Quit => {
-            quit(cx);
+            request_quit(cx);
             false
         }
     }

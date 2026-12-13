@@ -4,13 +4,37 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ksni::blocking::{Handle, TrayMethods as _};
-use ksni::menu::StandardItem;
-use ksni::{Icon, MenuItem};
+use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
+use ksni::{Icon, MenuItem, ToolTip};
 
-use super::{TOOLTIP, TrayCommand, icon_rgba};
+use super::{LIMIT_PRESETS, TOOLTIP, TrayCommand, TrayStatus, icon_rgba};
 
 struct Item {
     tx: Sender<TrayCommand>,
+    status: TrayStatus,
+}
+
+fn command(label: &str, command: TrayCommand) -> MenuItem<Item> {
+    StandardItem {
+        label: label.into(),
+        activate: Box::new(move |item: &mut Item| {
+            let _ = item.tx.send(command);
+        }),
+        ..Default::default()
+    }
+    .into()
+}
+
+fn presets(label: &str, make: fn(Option<u32>) -> TrayCommand) -> MenuItem<Item> {
+    SubMenu {
+        label: label.into(),
+        submenu: LIMIT_PRESETS
+            .iter()
+            .map(|&(name, bps)| command(name, make(bps)))
+            .collect(),
+        ..Default::default()
+    }
+    .into()
 }
 
 impl ksni::Tray for Item {
@@ -20,6 +44,13 @@ impl ksni::Tray for Item {
 
     fn title(&self) -> String {
         TOOLTIP.into()
+    }
+
+    fn tool_tip(&self) -> ToolTip {
+        ToolTip {
+            title: self.status.tooltip(),
+            ..Default::default()
+        }
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
@@ -43,40 +74,56 @@ impl ksni::Tray for Item {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         vec![
-            StandardItem {
-                label: "Show".into(),
-                activate: Box::new(|item: &mut Self| {
-                    let _ = item.tx.send(TrayCommand::Show);
-                }),
-                ..Default::default()
-            }
-            .into(),
+            command("Show/Hide", TrayCommand::ToggleWindow),
             MenuItem::Separator,
-            StandardItem {
-                label: "Quit".into(),
+            command("Add torrent file…", TrayCommand::AddFile),
+            command("Add magnet…", TrayCommand::AddMagnet),
+            MenuItem::Separator,
+            command("Pause all", TrayCommand::PauseAll),
+            command("Resume all", TrayCommand::ResumeAll),
+            MenuItem::Separator,
+            CheckmarkItem {
+                label: "Alternative speed limits".into(),
+                checked: self.status.alt_enabled,
                 activate: Box::new(|item: &mut Self| {
-                    let _ = item.tx.send(TrayCommand::Quit);
+                    let _ = item.tx.send(TrayCommand::ToggleAltSpeed);
                 }),
                 ..Default::default()
             }
             .into(),
+            presets("Download limit", TrayCommand::DownloadLimit),
+            presets("Upload limit", TrayCommand::UploadLimit),
+            MenuItem::Separator,
+            command("Quit", TrayCommand::Quit),
         ]
     }
 }
 
 pub struct LinuxTray {
     rx: Receiver<TrayCommand>,
-    _handle: Handle<Item>,
+    handle: Handle<Item>,
+    status: TrayStatus,
 }
 
 impl LinuxTray {
     pub fn spawn() -> Option<Self> {
         let (tx, rx) = channel();
-        let handle = Item { tx }.spawn().ok()?;
-        Some(Self {
-            rx,
-            _handle: handle,
-        })
+        let status = TrayStatus::default();
+        let handle = Item {
+            tx,
+            status: status.clone(),
+        }
+        .spawn()
+        .ok()?;
+        Some(Self { rx, handle, status })
+    }
+
+    pub fn set_status(&mut self, status: TrayStatus) {
+        if self.status == status {
+            return;
+        }
+        self.status = status.clone();
+        self.handle.update(move |item| item.status = status);
     }
 
     pub fn poll(&self) -> Option<TrayCommand> {

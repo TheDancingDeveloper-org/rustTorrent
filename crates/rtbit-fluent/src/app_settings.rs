@@ -33,6 +33,14 @@ pub struct AppSettings {
     pub password_set: bool,
     /// Open `.torrent` files and magnet links with rustTorrent (WI-5542).
     pub associate_torrents: bool,
+    /// Ask before quitting while torrents are downloading (WI-5547).
+    pub confirm_quit_active: bool,
+    /// OS notification when a download finishes (WI-5547).
+    pub notify_completed: bool,
+    /// OS notification when a torrent goes into the error state.
+    pub notify_errors: bool,
+    /// OS notification when a torrent appears that this app did not add (RSS, Web UI).
+    pub notify_added: bool,
 }
 
 impl Default for AppSettings {
@@ -45,6 +53,10 @@ impl Default for AppSettings {
             remote_access: false,
             password_set: false,
             associate_torrents: false,
+            confirm_quit_active: false,
+            notify_completed: true,
+            notify_errors: true,
+            notify_added: false,
         }
     }
 }

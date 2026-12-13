@@ -709,7 +709,7 @@ impl Shell {
             }
             // The same path as the tray's Quit: stop the managed engine, then exit. Deferred
             // because quit reads this shell, which is being updated now.
-            Command::Exit => App::defer(cx, crate::lifecycle::quit),
+            Command::Exit => App::defer(cx, crate::lifecycle::request_quit),
         }
         cx.notify();
     }
@@ -873,6 +873,25 @@ impl Shell {
     #[must_use]
     pub fn screen(&self) -> Screen {
         self.screen
+    }
+
+    /// The torrent list screen.
+    #[must_use]
+    pub fn main_screen(&self) -> &Entity<MainScreen> {
+        &self.main
+    }
+
+    /// The status bar, which owns the speed limits and the alt-speed switch.
+    #[must_use]
+    pub fn status_bar(&self) -> &Entity<StatusBar> {
+        &self.status
+    }
+
+    /// Go to the torrent list with `row` selected and its detail open (a notification click).
+    pub fn reveal_torrent(&mut self, row: &str, cx: &mut Context<Self>) {
+        self.select_screen("torrents", cx);
+        self.main
+            .update(cx, |main, cx| main.select_and_open_detail(row, cx));
     }
 
     /// Switch screens by sidebar id. Unknown ids are ignored.

@@ -371,6 +371,32 @@ impl SettingsScreen {
                     )
                     .child(Label::new("Associate with .torrent files and magnet links")),
             );
+        body = body
+            .child(pref_switch(
+                "desktop-confirm-quit",
+                prefs.confirm_quit_active,
+                "Ask before quitting while torrents are downloading",
+                |p, on| p.confirm_quit_active = on,
+            ))
+            .child(Label::new("Notifications"))
+            .child(pref_switch(
+                "desktop-notify-completed",
+                prefs.notify_completed,
+                "Notify when a download finishes",
+                |p, on| p.notify_completed = on,
+            ))
+            .child(pref_switch(
+                "desktop-notify-errors",
+                prefs.notify_errors,
+                "Notify when a torrent has an error",
+                |p, on| p.notify_errors = on,
+            ))
+            .child(pref_switch(
+                "desktop-notify-added",
+                prefs.notify_added,
+                "Notify when a torrent is added elsewhere (RSS, Web UI)",
+                |p, on| p.notify_added = on,
+            ));
         if let Some(message) = &self.desktop.error {
             body = body.child(MessageBar::new(message.clone()).intent(MessageIntent::Error));
         }
@@ -418,6 +444,24 @@ const FIREWALL_NOTE: &str = "Windows Firewall lets other devices reach the engin
 
 fn firewall_note(remote_access: bool, windows: bool) -> Option<&'static str> {
     (remote_access && windows).then_some(FIREWALL_NOTE)
+}
+
+/// A Settings > Desktop switch that writes one app setting (WI-5547).
+fn pref_switch(
+    id: &'static str,
+    on: bool,
+    label: &'static str,
+    set: fn(&mut crate::app_settings::AppSettings, bool),
+) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .items_center()
+        .child(Switch::new(id).on(on).on_click(move |next, _, _, cx| {
+            update_prefs(cx, |prefs| set(prefs, next));
+            cx.refresh_windows();
+        }))
+        .child(Label::new(label))
 }
 
 #[cfg(test)]
