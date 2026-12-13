@@ -1328,6 +1328,18 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                     if oc.webhook_url.is_some() {
                         hook.webhook_url = oc.webhook_url.clone();
                     }
+                    if oc.program.is_some() {
+                        hook.program = oc.program.clone();
+                    }
+                    if let Some(args) = &oc.args {
+                        hook.args = args.clone();
+                    }
+                    if let Some(a) = &oc.on_added {
+                        hook.on_added = a.clone();
+                    }
+                    if let Some(a) = &oc.on_removed {
+                        hook.on_removed = a.clone();
+                    }
                     session.set_on_complete_hook(hook);
                 }
 

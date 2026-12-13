@@ -10,7 +10,7 @@ pub use downloads_opts::{
     DownloadsSettings, WatchFileAction, WatchFolder, validate_auto_trackers,
     validate_excluded_names,
 };
-pub use on_complete::{CompletedTorrent, OnCompleteHook};
+pub use on_complete::{CompletedTorrent, EventDetails, HookAction, OnCompleteHook, TorrentEvent};
 pub(crate) use scheduler::PolicyFlags;
 pub use scheduler::QueueMove;
 use scheduler::encode_limit;
@@ -1725,6 +1725,7 @@ impl Session {
         // Track completion time for compatibility APIs; the same watcher also
         // moves completed files when a completed folder is configured.
         self.spawn_completion_watcher(id, managed_torrent.clone());
+        self.spawn_event_hook(TorrentEvent::ADDED, &managed_torrent, |h| &h.on_added);
 
         Ok(AddTorrentResponse::Added(id, managed_torrent))
     }
@@ -1754,6 +1755,8 @@ impl Session {
             .write()
             .remove_torrent(&id)
             .with_context(|| format!("torrent with id {id} did not exist"))?;
+
+        self.spawn_event_hook(TorrentEvent::REMOVED, &removed, |h| &h.on_removed);
 
         // Cancel the per-torrent token to stop any running init/check tasks.
         // This must happen before pause() so initializing torrents are promptly cancelled.
@@ -2359,14 +2362,9 @@ impl Session {
                 }
 
                 let hook = session.on_complete_hook();
-                if !already_complete && hook.is_enabled() {
-                    let event = CompletedTorrent::new(
-                        id,
-                        handle.info_hash().as_string(),
-                        handle.name(),
-                        handle.output_folder(),
-                        completion_on,
-                    );
+                if !already_complete && hook.is_complete_enabled() {
+                    let mut event = TorrentEvent::from_handle(TorrentEvent::EVENT, &handle);
+                    event.completed_at = Some(completion_on);
                     let client = session.reqwest_client.clone();
                     // Detached so a slow command or webhook never delays the torrent's own tasks.
                     session.spawn(
@@ -2378,6 +2376,30 @@ impl Session {
                         },
                     );
                 }
+                Ok(())
+            },
+        );
+    }
+
+    /// Run the added/removed hook picked by `pick`, detached, if configured.
+    fn spawn_event_hook(
+        &self,
+        event: &'static str,
+        handle: &ManagedTorrentHandle,
+        pick: impl FnOnce(&OnCompleteHook) -> &HookAction,
+    ) {
+        let action = pick(&self.on_complete.read()).clone();
+        if !action.is_enabled() {
+            return;
+        }
+        let event = TorrentEvent::from_handle(event, handle);
+        let client = self.reqwest_client.clone();
+        let id = handle.id();
+        self.spawn(
+            debug_span!(parent: handle.shared.span.clone(), "torrent_hook", id, event = event.event),
+            format!("[{id}]{}", event.event),
+            async move {
+                on_complete::run_action(&action, &client, &event).await;
                 Ok(())
             },
         );

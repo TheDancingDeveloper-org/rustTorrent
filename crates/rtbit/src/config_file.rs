@@ -109,8 +109,19 @@ pub struct OnCompleteSection {
     pub extract_to_subfolder: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// Program run directly on completion (no shell), with `args`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_url: Option<String>,
+    /// Program or webhook run when a torrent is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_added: Option<librtbit::HookAction>,
+    /// Program or webhook run when a torrent is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_removed: Option<librtbit::HookAction>,
 }
 
 /// Reads and parses the file. Unknown keys are errors, so a typo cannot pass silently.

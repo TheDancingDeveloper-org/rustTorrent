@@ -110,9 +110,9 @@ pub use librtbit_core::spawn_utils::spawn as librtbit_spawn;
 pub use listen::{ListenerMode, ListenerOptions, PeerTransport};
 pub use peer_connection::PeerConnectionOptions;
 pub use session::{
-    AddTorrent, AddTorrentOptions, AddTorrentResponse, EncryptionMode, ListOnlyResponse,
-    OnCompleteHook, SUPPORTED_SCHEMES, SavedNetworkStatus, Session, SessionOptions,
-    SessionPersistenceConfig,
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, CompletedTorrent, EncryptionMode,
+    EventDetails, HookAction, ListOnlyResponse, OnCompleteHook, SUPPORTED_SCHEMES,
+    SavedNetworkStatus, Session, SessionOptions, SessionPersistenceConfig, TorrentEvent,
 };
 pub use stream_connect::ConnectionOptions;
 pub use torrent_state::{
