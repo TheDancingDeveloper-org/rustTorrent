@@ -91,15 +91,69 @@ pub struct ShareLimits {
     pub max_seeding_time: Option<Duration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_inactive_seeding_time: Option<Duration>,
+    /// What to do when a limit is reached. `None` defers to the category,
+    /// then the global setting, then [`ShareLimitAction::Stop`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ShareLimitAction>,
+}
+
+/// What happens to a seed that reaches its share limit. The numbers are the
+/// WebUI API v2 `max_ratio_act` values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareLimitAction {
+    /// Pause the torrent.
+    #[default]
+    Stop,
+    /// Remove the torrent, keeping its files.
+    Remove,
+    /// Turn on BEP 16 super-seeding and keep seeding.
+    SuperSeed,
+    /// Remove the torrent and delete its files.
+    RemoveWithFiles,
+}
+
+impl ShareLimitAction {
+    /// The `max_ratio_act` number: 0 stop, 1 remove, 2 super-seed, 3 remove with files.
+    pub fn as_compat(self) -> u8 {
+        match self {
+            Self::Stop => 0,
+            Self::Remove => 1,
+            Self::SuperSeed => 2,
+            Self::RemoveWithFiles => 3,
+        }
+    }
+
+    /// Parse a `max_ratio_act` number. Unknown values are `None`.
+    pub fn from_compat(v: i64) -> Option<Self> {
+        Some(match v {
+            0 => Self::Stop,
+            1 => Self::Remove,
+            2 => Self::SuperSeed,
+            3 => Self::RemoveWithFiles,
+            _ => return None,
+        })
+    }
 }
 
 impl ShareLimits {
-    /// True when no limit is set. Used to leave the limits out of state.
+    /// True when no limit is set (the action alone does not count). Decides
+    /// whether a torrent's own limits override the category and global ones.
     pub(crate) fn is_unset(&self) -> bool {
         self.max_ratio.is_none()
             && self.max_seeding_time.is_none()
             && self.max_inactive_seeding_time.is_none()
     }
+}
+
+/// The action for a torrent: its own, else its category's, else the global one,
+/// else stop.
+pub(crate) fn resolve_share_action(
+    own: Option<ShareLimitAction>,
+    category: Option<ShareLimitAction>,
+    global: Option<ShareLimitAction>,
+) -> ShareLimitAction {
+    own.or(category).or(global).unwrap_or_default()
 }
 
 /// Why a seeding torrent hit its share limit.
@@ -120,25 +174,30 @@ fn effective_share_limits_for_torrent(
     handle: &ManagedTorrentHandle,
     own: ShareLimits,
 ) -> ShareLimits {
-    if !own.is_unset() {
-        return own;
-    }
+    let global = *session.seed_limits.read();
     let category = handle.shared().category.read().clone();
-    category
+    let category = category
         .as_deref()
         .and_then(|name| session.categories().get(name))
-        .map(|category| category.share_limits())
-        .map(|category| {
-            let global = *session.seed_limits.read();
-            ShareLimits {
-                max_ratio: category.max_ratio.or(global.max_ratio),
-                max_seeding_time: category.max_seeding_time.or(global.max_seeding_time),
-                max_inactive_seeding_time: category
-                    .max_inactive_seeding_time
-                    .or(global.max_inactive_seeding_time),
-            }
+        .map(|category| category.share_limits());
+    let action = Some(resolve_share_action(
+        own.action,
+        category.and_then(|c| c.action),
+        global.action,
+    ));
+    if !own.is_unset() {
+        return ShareLimits { action, ..own };
+    }
+    category
+        .map(|category| ShareLimits {
+            max_ratio: category.max_ratio.or(global.max_ratio),
+            max_seeding_time: category.max_seeding_time.or(global.max_seeding_time),
+            max_inactive_seeding_time: category
+                .max_inactive_seeding_time
+                .or(global.max_inactive_seeding_time),
+            action,
         })
-        .unwrap_or_else(|| *session.seed_limits.read())
+        .unwrap_or(ShareLimits { action, ..global })
 }
 #[cfg(test)]
 pub(crate) fn effective_share_limits(own: ShareLimits, global: ShareLimits) -> ShareLimits {
@@ -505,6 +564,46 @@ impl Session {
         self.try_update_persistence_metadata(handle).await;
     }
 
+    /// Carry out a share-limit action on a seed that reached its limit.
+    async fn apply_share_limit_action(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        reason: ShareLimitReason,
+        action: ShareLimitAction,
+    ) {
+        let id = handle.id();
+        let name = handle.name();
+        match action {
+            ShareLimitAction::Stop => {
+                info!(id, ?name, ?reason, "share limit reached, pausing torrent");
+                self.policy_pause(handle, PolicyPause::ShareLimit).await;
+            }
+            ShareLimitAction::SuperSeed => {
+                info!(
+                    id,
+                    ?name,
+                    ?reason,
+                    "share limit reached, turning on super-seeding"
+                );
+                handle.shared().super_seeding.store(true, Ordering::Relaxed);
+                self.try_update_persistence_metadata(handle).await;
+            }
+            ShareLimitAction::Remove | ShareLimitAction::RemoveWithFiles => {
+                let delete_files = action == ShareLimitAction::RemoveWithFiles;
+                info!(
+                    id,
+                    ?name,
+                    ?reason,
+                    delete_files,
+                    "share limit reached, removing torrent"
+                );
+                if let Err(e) = self.delete(id.into(), delete_files).await {
+                    warn!(id, "error removing torrent at share limit: {e:#}");
+                }
+            }
+        }
+    }
+
     /// Run one policy pass: share limits, then the low-disk guard, then the queues.
     pub(crate) async fn policy_pass(self: &Arc<Self>) {
         let handles: Vec<ManagedTorrentHandle> =
@@ -561,10 +660,29 @@ impl Session {
                     seeding_secs,
                     inactive_secs,
                 ) {
-                    info!(id, ?reason, "share limit reached, pausing torrent");
-                    self.policy_pause(handle, PolicyPause::ShareLimit).await;
-                    continue;
+                    let action = limits.action.unwrap_or_default();
+                    // Super-seeding already on: nothing more to do, keep seeding.
+                    let already = action == ShareLimitAction::SuperSeed
+                        && handle.shared().super_seeding.load(Ordering::Relaxed);
+                    if !already {
+                        self.apply_share_limit_action(handle, reason, action).await;
+                    }
+                    if action != ShareLimitAction::SuperSeed {
+                        continue;
+                    }
                 }
+            }
+
+            // BEP 16 only makes sense for a complete torrent.
+            if !stats.finished
+                && matches!(
+                    stats.state,
+                    crate::torrent_state::stats::TorrentStatsState::Live
+                )
+                && handle.shared().super_seeding.swap(false, Ordering::Relaxed)
+            {
+                info!(id, "torrent not complete, turning super-seeding off");
+                self.try_update_persistence_metadata(handle).await;
             }
 
             if handle.shared().held_for_disk.load(Ordering::Relaxed) {
@@ -661,6 +779,7 @@ mod tests {
             max_ratio: ratio,
             max_seeding_time: secs.map(Duration::from_secs),
             max_inactive_seeding_time: None,
+            action: None,
         }
     }
 

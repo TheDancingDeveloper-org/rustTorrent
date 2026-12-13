@@ -271,6 +271,9 @@ pub(crate) struct LivePeerState {
     pub tx: PeerTx,
 
     pub connection_kind: ConnectionKind,
+
+    /// BEP 16: the piece offered to this peer while super-seeding.
+    pub super_seed: super::super_seed::SuperSeedOffer,
 }
 
 impl LivePeerState {
@@ -287,6 +290,7 @@ impl LivePeerState {
             inflight_requests: Default::default(),
             tx,
             connection_kind,
+            super_seed: Default::default(),
         }
     }
 

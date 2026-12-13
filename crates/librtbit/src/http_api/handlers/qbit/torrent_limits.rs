@@ -152,6 +152,7 @@ pub(super) async fn h_torrents_set_share_limits(
                 Some(raw) => minutes_from_qbit(raw),
                 None => current.max_inactive_seeding_time,
             },
+            action: current.action,
         };
         api.session().set_share_limits(&handle, limits).await;
     }

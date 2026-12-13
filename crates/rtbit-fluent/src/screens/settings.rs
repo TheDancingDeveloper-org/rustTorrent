@@ -35,7 +35,7 @@ use rtbit_client::{
     MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings, OnCompleteConfig,
     PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, READ_WRITE_TIMEOUT_SECS_MAX,
     READ_WRITE_TIMEOUT_SECS_MIN, RECHECK_READ_MIBPS_MAX, RECHECK_READ_MIBPS_MIN, RateLimits,
-    SeedLimits, SettingsSnapshot, UPLOAD_SLOTS_MAX, UPLOAD_SLOTS_MIN,
+    SeedLimits, SettingsSnapshot, ShareLimitAction, UPLOAD_SLOTS_MAX, UPLOAD_SLOTS_MIN,
 };
 use rtbit_ui_core::{SettingsChanges, format, map_error};
 
@@ -140,6 +140,8 @@ pub struct SettingsDraft {
     pub schedule_days: u8,
     pub ratio_limit: String,
     pub seed_minutes: String,
+    /// What happens when a seed limit is reached.
+    pub share_action: ShareLimitAction,
     pub auto_extract: bool,
     pub extract_to_subfolder: bool,
     pub on_complete_command: String,
@@ -195,6 +197,7 @@ impl SettingsDraft {
                 .time_limit_secs
                 .map(|secs| (secs / 60).to_string())
                 .unwrap_or_default(),
+            share_action: snap.seed_limits.action.unwrap_or_default(),
             auto_extract: snap.on_complete.auto_extract,
             extract_to_subfolder: snap.on_complete.extract_to_subfolder,
             on_complete_command: snap.on_complete.command.clone().unwrap_or_default(),
@@ -495,6 +498,11 @@ impl SettingsDraft {
         let seed = SeedLimits {
             ratio_limit: parse_opt_f64(&self.ratio_limit)?,
             time_limit_secs: parse_opt::<u64>(&self.seed_minutes, "Seed time")?.map(|m| m * 60),
+            // Stop is the default; send it as unset so an unchanged form diffs clean.
+            action: match (self.share_action, base.seed_limits.action) {
+                (ShareLimitAction::Stop, None) => None,
+                (action, _) => Some(action),
+            },
         };
         if seed != base.seed_limits {
             out.seed_limits = Some(seed);
@@ -801,6 +809,7 @@ pub struct SettingsScreen {
     lsd: bool,
     upnp: bool,
     encryption: EncryptionMode,
+    share_action: ShareLimitAction,
     alt_enabled: bool,
     schedule_enabled: bool,
     /// Saved proxy, shown read-only. Set by the last load.
@@ -833,6 +842,7 @@ impl SettingsScreen {
             lsd: false,
             upnp: false,
             encryption: EncryptionMode::default(),
+            share_action: ShareLimitAction::default(),
             proxy_shown: String::new(),
             clear_proxy: false,
             pex: false,
@@ -909,6 +919,7 @@ impl SettingsScreen {
             schedule_days: self.schedule_days,
             ratio_limit: text(&self.form.ratio_limit),
             seed_minutes: text(&self.form.seed_minutes),
+            share_action: self.share_action,
             auto_extract: self.auto_extract,
             extract_to_subfolder: self.extract_to_subfolder,
             on_complete_command: text(&self.form.on_complete_command),
@@ -963,6 +974,7 @@ impl SettingsScreen {
         self.lsd = draft.lsd;
         self.upnp = draft.upnp;
         self.encryption = draft.encryption;
+        self.share_action = draft.share_action;
         self.pex = draft.pex;
         self.proxy_shown = draft.proxy_shown.clone();
         self.clear_proxy = false;
@@ -1207,6 +1219,33 @@ fn encryption_buttons(me: &Entity<SettingsScreen>, current: EncryptionMode) -> i
                 .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
                     me.update(cx, |screen, cx| {
                         screen.encryption = mode;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    row
+}
+
+/// One button per share-limit action; the current one is accented.
+fn share_action_buttons(
+    me: &Entity<SettingsScreen>,
+    current: ShareLimitAction,
+) -> impl IntoElement {
+    let mut row = div().flex().flex_wrap().gap_2();
+    for (i, action) in ShareLimitAction::ALL.into_iter().enumerate() {
+        let me = me.clone();
+        row = row.child(
+            Button::new(("share-action", i))
+                .label(action.label())
+                .appearance(if action == current {
+                    ButtonAppearance::Accent
+                } else {
+                    ButtonAppearance::Neutral
+                })
+                .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                    me.update(cx, |screen, cx| {
+                        screen.share_action = action;
                         cx.notify();
                     });
                 }),
@@ -1628,7 +1667,7 @@ impl SettingsScreen {
             SettingsTab::Seeding => col().child(
                 card(
                     "Seed limits",
-                    Some("Stop seeding when either limit is reached. Blank turns it off."),
+                    Some("Act when either limit is reached. Blank turns it off."),
                     colors,
                 )
                 .child(
@@ -1643,7 +1682,12 @@ impl SettingsScreen {
                         "seed_minutes",
                     )
                     .helper_text("Minutes after the torrent completes."),
-                ),
+                )
+                .child(captioned(
+                    share_action_buttons(me, self.share_action),
+                    "When a limit is reached. Categories and torrents can override it.",
+                    colors,
+                )),
             ),
             SettingsTab::Advanced => col()
                 .child(
@@ -2056,7 +2100,8 @@ mod tests {
             changes.seed_limits,
             Some(SeedLimits {
                 ratio_limit: None,
-                time_limit_secs: Some(1800)
+                time_limit_secs: Some(1800),
+                action: None,
             })
         );
     }

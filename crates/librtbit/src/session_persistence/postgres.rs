@@ -107,6 +107,7 @@ impl TorrentsTableRecord {
                     max_inactive_seeding_time: self
                         .share_max_inactive_secs
                         .map(|s| Duration::from_secs(s.max(0) as u64)),
+                    action: None,
                 },
                 uploaded_bytes: self.uploaded_bytes.max(0) as u64,
                 part_files: self.part_files,

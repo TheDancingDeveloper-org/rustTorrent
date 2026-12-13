@@ -43,6 +43,7 @@ pub mod peer;
 pub(crate) mod peer_handler;
 pub mod peers;
 pub mod stats;
+pub(crate) mod super_seed;
 mod tasks;
 
 use std::{

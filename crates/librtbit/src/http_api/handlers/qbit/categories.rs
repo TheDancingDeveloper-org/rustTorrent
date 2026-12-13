@@ -104,6 +104,14 @@ pub(super) async fn h_edit_category(
 }
 
 async fn save_category(state: &QbitState, form: CreateCategoryForm) -> axum::response::Response {
+    // The compat form has no action field; keep the one set natively.
+    let action = state
+        .api_state
+        .api
+        .session()
+        .categories()
+        .get(&form.category)
+        .and_then(|c| c.share_limit_action);
     let save_path = (!form.save_path.is_empty()).then(|| form.save_path.into());
     match state
         .api_state
@@ -119,6 +127,7 @@ async fn save_category(state: &QbitState, form: CreateCategoryForm) -> axum::res
                 max_inactive_seeding_time: form
                     .inactive_seeding_time_limit
                     .and_then(crate::http_api::handlers::qbit::torrentcreator::minutes_from_qbit),
+                action,
             },
         )
         .await

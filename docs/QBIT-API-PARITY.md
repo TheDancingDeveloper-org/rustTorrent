@@ -53,6 +53,18 @@ of H4, and tag persistence):
   applies `max_ratio*`, `max_seeding_time*`, `max_inactive_seeding_time*`
   (global limits, used by torrents without their own) and `dht`/`lsd` (saved
   for the next start; `pex` is always on).
+- **Share-limit actions and super-seeding (WI-5545)**: `max_ratio_act` is
+  reported and accepted (0 = stop, 1 = remove, 2 = enable super-seeding,
+  3 = remove with files). The native API takes `action` on
+  `GET/POST /torrents/seed_limits` and `/torrents/{id}/seed_limits`
+  (`stop`, `remove`, `remove_with_files`, `super_seed`; `null` inherits) and
+  `share_limit_action` on categories. A torrent's own action wins, then its
+  category's, then the global one, then stop. The policy pass logs each
+  action. `torrents/setSuperSeeding` now runs BEP 16 in the peer handler: no
+  bitfield is sent, each peer is offered one rarest piece with `HAVE`, gets
+  its next only once that piece has been seen at another peer (or it is alone),
+  and requests for pieces not offered are ignored. Super-seeding applies only
+  to complete torrents, and the policy pass turns it off on one that is not.
 - **Encryption (MSE/PE)**: `app/preferences` reports `encryption` and
   `app/setPreferences` accepts it with WebUI API v2 values: 0 = prefer,
   1 = require, 2 = disable. Any other value returns 400 and applies nothing
@@ -182,7 +194,7 @@ done: `torrents/stop`/`start`, `sync/maindata` (rid deltas) + `sync/torrentPeers
 Remaining work, roughly by cost:
 
 1. **Needs a new engine method** (the `will be built` items):
-   `setSuperSeeding`, `toggleSequentialDownload`,
+   `toggleSequentialDownload`,
    `setAutoManagement`, `setDownloadPath` (incomplete-file path). Done since: the
    download queue and force-start (see "Queue and force-start" above). And the
    **auto-enforcement** half of share limits (`setShareLimits` currently stores

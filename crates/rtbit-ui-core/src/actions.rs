@@ -83,6 +83,7 @@ impl AddRequest {
                     &SeedLimits {
                         ratio_limit: options.ratio_limit,
                         time_limit_secs: options.seed_time_limit_secs,
+                        action: None,
                     },
                 )
                 .await?;

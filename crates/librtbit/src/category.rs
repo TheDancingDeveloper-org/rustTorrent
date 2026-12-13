@@ -18,6 +18,10 @@ pub struct TorrentCategory {
     pub seeding_time_limit: Option<std::time::Duration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inactive_seeding_time_limit: Option<std::time::Duration>,
+    /// What to do when a seed in this category reaches its limit. `None`
+    /// defers to the global setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_limit_action: Option<crate::session::ShareLimitAction>,
 }
 
 impl TorrentCategory {
@@ -26,6 +30,7 @@ impl TorrentCategory {
             max_ratio: self.ratio_limit,
             max_seeding_time: self.seeding_time_limit,
             max_inactive_seeding_time: self.inactive_seeding_time_limit,
+            action: self.share_limit_action,
         }
     }
 }
@@ -76,6 +81,7 @@ impl CategoryManager {
                 ratio_limit: limits.max_ratio,
                 seeding_time_limit: limits.max_seeding_time,
                 inactive_seeding_time_limit: limits.max_inactive_seeding_time,
+                share_limit_action: limits.action,
             },
         );
         Ok(())
@@ -95,6 +101,7 @@ impl CategoryManager {
                 cat.ratio_limit = limits.max_ratio;
                 cat.seeding_time_limit = limits.max_seeding_time;
                 cat.inactive_seeding_time_limit = limits.max_inactive_seeding_time;
+                cat.share_limit_action = limits.action;
                 Ok(())
             }
             None => bail!("category '{name}' does not exist"),

@@ -11,6 +11,10 @@ upgrade notes in each release describe what to back up and check.
 
 ### Added
 
+- Share-limit actions: a seed at its ratio or seeding-time limit can be stopped,
+  removed, removed with its files, or switched to super-seeding, set globally,
+  per category or per torrent (native API, `max_ratio_act`, desktop Seeding tab
+  and category dialog). `setSuperSeeding` now runs BEP 16 super-seeding.
 - rtbit-fluent: a menu bar (File, Edit, View, Tools, Help) and an icon toolbar along the
   top of every screen. Commands that do not apply are disabled, Add works from any
   screen, and the filter box moved into the toolbar.
