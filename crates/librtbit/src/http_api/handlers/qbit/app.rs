@@ -199,6 +199,7 @@ pub(super) async fn h_app_preferences(
             .peer_transport
             .unwrap_or_else(|| session.peer_transport())
             .to_qbit(),
+        utp_tcp_mixed_mode: session.mixed_mode().as_compat_number(),
         queueing_enabled: session.queueing_enabled(),
         max_active_downloads: limit_to_qbit(session.max_active_downloads()),
         max_active_uploads: limit_to_qbit(session.max_active_seeds()),
@@ -340,6 +341,21 @@ pub(super) async fn h_app_set_preferences(
             }
         },
     };
+    let mixed_mode = match preferences.utp_tcp_mixed_mode.as_ref() {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => match value
+            .as_i64()
+            .and_then(crate::MixedModeAlgorithm::from_compat_number)
+        {
+            Some(mode) => Some(mode),
+            None => {
+                return qbit_error(
+                    StatusCode::BAD_REQUEST,
+                    "utp_tcp_mixed_mode must be 0 (prefer TCP) or 1 (peer proportional)",
+                );
+            }
+        },
+    };
     let bind_session = state.api_state.api.session();
     // Read-modify-write clients post the binding back unchanged; only a value
     // that differs from what preferences reported is a change.
@@ -432,6 +448,19 @@ pub(super) async fn h_app_set_preferences(
         });
         if let Err(error) = session.persist_session_settings().await {
             warn!(%error, "qbit compat: error saving peer transport");
+        }
+    }
+    if let Some(mode) = mixed_mode {
+        // Applies at once and is saved for the next start.
+        session.set_mixed_mode(mode);
+        if session.has_persistence() {
+            session.set_pending_network(crate::session_persistence::NetworkSettings {
+                mixed_mode: Some(mode),
+                ..Default::default()
+            });
+            if let Err(error) = session.persist_session_settings().await {
+                warn!(%error, "qbit compat: error saving mixed mode");
+            }
         }
     }
     if let Some(mode) = encryption {

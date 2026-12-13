@@ -517,6 +517,12 @@ export interface AdvancedConfig {
 /** Peer protocol encryption (MSE/PE) mode. A change applies to new connections only. */
 export type EncryptionMode = "disabled" | "prefer" | "required";
 
+/** Peer transport. A change applies at the next start. */
+export type PeerTransport = "tcp" | "utp" | "both";
+
+/** How TCP and uTP peers share the rate limits. A change applies at once. */
+export type MixedMode = "prefer_tcp" | "peer_proportional";
+
 
 export interface ProxyConfig {
   proxy_url: string | null;
@@ -535,6 +541,10 @@ export interface NetworkConfig {
   upnp_port_forward: boolean;
   // The running mode. Null from an older daemon that has no switch.
   encryption: EncryptionMode | null;
+  // The running transport. Absent from an older daemon.
+  peer_transport?: PeerTransport | null;
+  // The running mixed-mode algorithm. Absent from an older daemon.
+  mixed_mode?: MixedMode | null;
   http_api_listen: string;
   // Values saved for the next start. Null when nothing is saved.
   pending?: NetworkSettings | null;
@@ -553,6 +563,10 @@ export interface NetworkSettings {
   upnp_port_forward?: boolean | null;
   // Applies to new connections at once, and is saved for the next start.
   encryption?: EncryptionMode | null;
+  // Saved for the next start.
+  peer_transport?: PeerTransport | null;
+  // Applies at once, and is saved for the next start.
+  mixed_mode?: MixedMode | null;
   // Forget every saved value first, so the next start uses the startup flags.
   reset?: boolean;
 }

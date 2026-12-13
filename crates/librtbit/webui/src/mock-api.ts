@@ -1132,6 +1132,8 @@ export const MockAPI: RtbitAPI & { getVersion: () => Promise<string> } = {
     lsd_enabled: true,
     upnp_port_forward: true,
     encryption: "prefer",
+    peer_transport: "tcp",
+    mixed_mode: "prefer_tcp",
     http_api_listen: ":3030",
     pending: null,
     pending_status: null,

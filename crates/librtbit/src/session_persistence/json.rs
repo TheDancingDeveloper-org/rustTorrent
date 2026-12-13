@@ -587,6 +587,7 @@ mod tests {
                 encryption: Some(crate::EncryptionMode::Required),
                 peer_transport: Some(crate::PeerTransport::Both),
                 anonymous_mode: Some(true),
+                mixed_mode: Some(crate::MixedModeAlgorithm::PeerProportional),
             }),
             advanced: Some(super::super::AdvancedSettings {
                 connect_timeout_secs: Some(15),

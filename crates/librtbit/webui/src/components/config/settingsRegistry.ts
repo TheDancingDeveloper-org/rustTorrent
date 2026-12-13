@@ -114,6 +114,20 @@ export const SETTINGS: readonly SettingDefinition[] = [
     description:
       "Set here, with --encryption, or [network] encryption in the config file. Applies to new connections only.",
   },
+  {
+    id: "peer-transport",
+    tab: "connections",
+    label: "Peer transport",
+    description:
+      "TCP, uTP or both. Set here, with --peer-transport, or [network] peer_transport in the config file. Applies at the next start.",
+  },
+  {
+    id: "mixed-mode",
+    tab: "connections",
+    label: "TCP/uTP mixed mode",
+    description:
+      "Prefer TCP or peer proportional. Set here, with --mixed-mode, or [network] mixed_mode in the config file. Applies at once.",
+  },
 
   { id: "max-active-downloads", tab: "behaviour", label: "Max active downloads" },
   { id: "max-active-uploads", tab: "behaviour", label: "Max active uploads" },

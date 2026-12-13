@@ -32,9 +32,10 @@ impl TorrentStateLive {
         mut rx: tokio::sync::mpsc::UnboundedReceiver<(
             tokio::sync::mpsc::UnboundedSender<WriterRequest>,
             librtbit_core::lengths::ChunkInfo,
+            bool,
         )>,
     ) -> crate::Result<()> {
-        while let Some((tx, ci)) = rx.recv().await {
+        while let Some((tx, ci, is_tcp)) = rx.recv().await {
             tokio::select! {
                 _ = tx.closed() => {
                     continue;
@@ -50,6 +51,23 @@ impl TorrentStateLive {
                     }
                     res = session.ratelimits.prepare_for_upload(NonZeroU32::new(ci.size).unwrap()) => {
                         res?;
+                    }
+                }
+                if is_tcp {
+                    let peers = &session.stats.peers;
+                    let fut = session.mixed_mode.prepare_tcp_upload(
+                        session.ratelimits.get_upload_bps(),
+                        peers.live_tcp.load(std::sync::atomic::Ordering::Relaxed),
+                        peers.live_utp.load(std::sync::atomic::Ordering::Relaxed),
+                        NonZeroU32::new(ci.size).unwrap(),
+                    );
+                    tokio::select! {
+                        _ = tx.closed() => {
+                            continue;
+                        }
+                        res = fut => {
+                            res?;
+                        }
                     }
                 }
             }
@@ -85,6 +103,7 @@ impl TorrentStateLive {
             tx,
             counters,
             first_message_received: AtomicBool::new(false),
+            is_tcp: AtomicBool::new(false),
             cancel_token: self.cancellation_token.child_token(),
         };
         let _token_guard = handler.cancel_token.clone().drop_guard();
@@ -157,6 +176,7 @@ impl TorrentStateLive {
             tx,
             counters,
             first_message_received: AtomicBool::new(false),
+            is_tcp: AtomicBool::new(false),
             cancel_token: state.cancellation_token.child_token(),
         };
         let _token_guard = handler.cancel_token.clone().drop_guard();

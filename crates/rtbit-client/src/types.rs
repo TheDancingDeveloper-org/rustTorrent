@@ -853,6 +853,43 @@ impl PeerTransport {
     }
 }
 
+/// Mixed-mode rate limiting, as the daemon spells it in
+/// `GET`/`POST /session/network`. A change applies at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixedMode {
+    /// Session limits apply to every peer alike.
+    #[default]
+    PreferTcp,
+    /// TCP peers are held to their share of each limit while uTP peers are connected.
+    PeerProportional,
+}
+
+impl MixedMode {
+    pub const ALL: [MixedMode; 2] = [Self::PreferTcp, Self::PeerProportional];
+
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PreferTcp => "prefer_tcp",
+            Self::PeerProportional => "peer_proportional",
+        }
+    }
+
+    /// A short label for settings screens.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PreferTcp => "Prefer TCP",
+            Self::PeerProportional => "Peer proportional",
+        }
+    }
+
+    /// Parse the wire name. `None` for anything the daemon does not send.
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == raw.trim())
+    }
+}
+
 /// `GET /session/network`. A POST saves values for the next start, except
 /// `encryption`, which also applies to new connections at once.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -870,6 +907,10 @@ pub struct NetworkConfig {
     /// with. Absent from a daemon without the switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_transport: Option<String>,
+    /// `prefer_tcp` or `peer_proportional`: how TCP and uTP peers share the
+    /// rate limits. Absent from a daemon without the switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_mode: Option<String>,
     /// Anonymous mode. An older daemon omits it (off).
     #[serde(default)]
     pub anonymous_mode: bool,
@@ -912,6 +953,7 @@ impl Default for NetworkConfig {
             upnp_port_forward: false,
             encryption: None,
             peer_transport: None,
+            mixed_mode: None,
             anonymous_mode: false,
             bind_device: None,
             bind_address: None,
@@ -945,6 +987,10 @@ pub struct NetworkSettings {
     /// Peer transport: `tcp`, `utp` or `both`. Saved for the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_transport: Option<String>,
+    /// Mixed-mode rate limiting: `prefer_tcp` or `peer_proportional`.
+    /// Applies at once and is saved for the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_mode: Option<String>,
     /// Anonymous mode. Applies at once and is saved for the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anonymous_mode: Option<bool>,

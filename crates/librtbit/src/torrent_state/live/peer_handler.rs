@@ -160,6 +160,10 @@ pub(crate) struct PeerHandler {
 
     pub(crate) first_message_received: AtomicBool,
 
+    /// Set at handshake when the connection is plain TCP, so mixed-mode
+    /// rate limiting can hold TCP peers to their share.
+    pub(crate) is_tcp: AtomicBool,
+
     pub(crate) cancel_token: CancellationToken,
 }
 
@@ -286,6 +290,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn on_handshake(&self, handshake: Handshake, ckind: ConnectionKind) -> anyhow::Result<()> {
+        self.is_tcp
+            .store(matches!(ckind, ConnectionKind::Tcp), Ordering::Relaxed);
         self.counters.i_am_choked.store(true, Ordering::Relaxed);
         self.counters
             .i_am_interested
@@ -747,9 +753,11 @@ impl PeerHandler {
             );
         }
 
-        self.state
-            .ratelimit_upload_tx
-            .send((self.tx.clone(), chunk_info))?;
+        self.state.ratelimit_upload_tx.send((
+            self.tx.clone(),
+            chunk_info,
+            self.is_tcp.load(Ordering::Relaxed),
+        ))?;
         Ok(())
     }
 
@@ -1018,6 +1026,18 @@ impl PeerHandler {
                 .ratelimits
                 .prepare_for_download(request_length)
                 .await?;
+            if self.is_tcp.load(Ordering::Relaxed) {
+                let peers = &session.stats.peers;
+                session
+                    .mixed_mode
+                    .prepare_tcp_download(
+                        session.ratelimits.get_download_bps(),
+                        peers.live_tcp.load(Ordering::Relaxed),
+                        peers.live_utp.load(Ordering::Relaxed),
+                        request_length,
+                    )
+                    .await?;
+            }
         }
 
         loop {

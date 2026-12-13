@@ -88,6 +88,16 @@ impl Session {
             .unwrap_or(crate::PeerTransport::Tcp)
     }
 
+    /// How TCP and uTP peers share the session rate limits.
+    pub fn mixed_mode(&self) -> crate::MixedModeAlgorithm {
+        self.mixed_mode.mode()
+    }
+
+    /// Change the mixed-mode algorithm. Applies at once.
+    pub fn set_mixed_mode(&self, mode: crate::MixedModeAlgorithm) {
+        self.mixed_mode.set_mode(mode);
+    }
+
     /// Change the protocol encryption mode. Applies to new connections only.
     pub fn set_encryption_mode(&self, mode: EncryptionMode) {
         self.connector.mse().set_mode(mode);

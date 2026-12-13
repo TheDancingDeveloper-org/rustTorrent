@@ -13,7 +13,14 @@ import {
   ENCRYPTION_HELP,
   ENCRYPTION_MODES,
   EncryptionModeName,
+  MIXED_MODES,
+  MIXED_MODE_HELP,
+  MIXED_MODE_LABELS,
+  PEER_TRANSPORTS,
+  PEER_TRANSPORT_LABELS,
   parseEncryption,
+  parseMixedMode,
+  parsePeerTransport,
 } from "../../helper/networkSettings";
 
 const headerCell = "pb-1 px-2";
@@ -116,6 +123,114 @@ const EncryptionSetting: React.FC<{
   );
 };
 
+// A select that posts one network field. `live` settings apply at once;
+// the others are saved for the next start.
+function useNetworkWrite(onSaved: () => void) {
+  const API = useContext(APIContext);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const write = (body: Parameters<typeof API.setNetworkConfig>[0]) => {
+    setSaving(true);
+    setError(null);
+    API.setNetworkConfig(body)
+      .then(onSaved)
+      .catch((err: unknown) =>
+        setError(
+          err instanceof Error ? err.message : "The server refused this value.",
+        ),
+      )
+      .finally(() => setSaving(false));
+  };
+  return { saving, error, write };
+}
+
+const selectClass =
+  "bg-surface border border-divider rounded px-2 py-1 text-text w-40";
+
+// Peer transport is chosen at startup: the saved value applies at the next start.
+const PeerTransportSetting: React.FC<{
+  network: NetworkConfig;
+  onSaved: () => void;
+}> = ({ network, onSaved }) => {
+  const running = parsePeerTransport(network.peer_transport);
+  const saved = parsePeerTransport(network.pending?.peer_transport) ?? running;
+  const { saving, error, write } = useNetworkWrite(onSaved);
+  if (running === null || saved === null) {
+    return (
+      <span className="text-text font-medium">Not reported by this engine</span>
+    );
+  }
+  return (
+    <span className="flex flex-col gap-1">
+      <select
+        aria-label="Peer transport"
+        className={selectClass}
+        value={saved}
+        disabled={saving || network.can_save === false}
+        onChange={(e) => {
+          const t = parsePeerTransport(e.target.value);
+          if (t !== null) write({ peer_transport: t });
+        }}
+      >
+        {PEER_TRANSPORTS.map((t) => (
+          <option key={t} value={t}>
+            {PEER_TRANSPORT_LABELS[t]}
+          </option>
+        ))}
+      </select>
+      <span className="text-secondary text-xs">
+        Running: {PEER_TRANSPORT_LABELS[running]}.{" "}
+        {saved !== running && "The saved value applies at the next start. "}
+        uTP runs over UDP on the listen port. With a proxy set, only TCP is
+        used.
+        {network.can_save === false &&
+          " Session persistence is off, so this can only be set with --peer-transport."}
+      </span>
+      {error && <span className="text-error text-xs">{error}</span>}
+    </span>
+  );
+};
+
+// Mixed mode applies to the rate limits at once and is saved for the next start.
+const MixedModeSetting: React.FC<{
+  network: NetworkConfig;
+  onSaved: () => void;
+}> = ({ network, onSaved }) => {
+  const running = parseMixedMode(network.mixed_mode);
+  const { saving, error, write } = useNetworkWrite(onSaved);
+  if (running === null) {
+    return (
+      <span className="text-text font-medium">Not reported by this engine</span>
+    );
+  }
+  return (
+    <span className="flex flex-col gap-1">
+      <select
+        aria-label="TCP/uTP mixed mode"
+        className={selectClass}
+        value={running}
+        disabled={saving}
+        onChange={(e) => {
+          const m = parseMixedMode(e.target.value);
+          if (m !== null) write({ mixed_mode: m });
+        }}
+      >
+        {MIXED_MODES.map((m) => (
+          <option key={m} value={m}>
+            {MIXED_MODE_LABELS[m]}
+          </option>
+        ))}
+      </select>
+      <span className="text-secondary text-xs">
+        {MIXED_MODE_HELP[running]} Applies at once.
+        {network.can_save === false &&
+          " Session persistence is off, so it is not kept across a restart."}
+      </span>
+      {error && <span className="text-error text-xs">{error}</span>}
+    </span>
+  );
+};
+
 export const ConnectionTab: React.FC = () => {
   const stats = useStatsStore((state) => state.stats);
   const conns = stats.connections;
@@ -187,6 +302,22 @@ export const ConnectionTab: React.FC = () => {
           <span className="w-52 text-secondary">Encryption</span>
           {network ? (
             <EncryptionSetting network={network} onSaved={load} />
+          ) : (
+            <span className="text-text font-medium">unavailable</span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="w-52 text-secondary">Peer transport</span>
+          {network ? (
+            <PeerTransportSetting network={network} onSaved={load} />
+          ) : (
+            <span className="text-text font-medium">unavailable</span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="w-52 text-secondary">TCP/uTP mixed mode</span>
+          {network ? (
+            <MixedModeSetting network={network} onSaved={load} />
           ) : (
             <span className="text-text font-medium">unavailable</span>
           )}
