@@ -31,6 +31,8 @@ pub struct AppSettings {
     /// The user has set an admin password of their own. The generated one lives only in the
     /// keychain, so remote access needs this first.
     pub password_set: bool,
+    /// Open `.torrent` files and magnet links with rustTorrent (WI-5542).
+    pub associate_torrents: bool,
 }
 
 impl Default for AppSettings {
@@ -42,6 +44,7 @@ impl Default for AppSettings {
             start_at_login: false,
             remote_access: false,
             password_set: false,
+            associate_torrents: false,
         }
     }
 }
