@@ -371,6 +371,12 @@ struct Opts {
     #[arg(long = "bind-device", env = "RTBIT_BIND_DEVICE")]
     bind_device_name: Option<String>,
 
+    /// Anonymous mode: hide the client name and id from peers and refuse
+    /// direct peer connections (use with --socks-url). Can be changed at
+    /// runtime from the web UI or API.
+    #[arg(long = "anonymous-mode", env = "RTBIT_ANONYMOUS_MODE")]
+    anonymous_mode: bool,
+
     /// Force IPv4 only.
     #[arg(long = "ipv4-only", env = "RTBIT_IPV4_ONLY")]
     ipv4_only: bool,
@@ -1204,6 +1210,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         ipv4_only: opts.ipv4_only,
         completed_folder: None,
         encryption: opts.encryption.into(),
+        anonymous_mode: opts.anonymous_mode,
     };
 
     // Refuses to start if credentials.json exists but is corrupt, rather than running unauthenticated.

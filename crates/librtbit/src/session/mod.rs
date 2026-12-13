@@ -133,6 +133,9 @@ pub struct Session {
     /// Whether a UPnP port forward was requested at startup. The forwarder
     /// itself is spawned once and there is no runtime switch.
     upnp_port_forward: bool,
+    /// The network interface given with `--bind-device`, if any. Fixed for
+    /// the life of the process.
+    bind_device_name: Option<String>,
     dht: Option<Dht>,
     pub(crate) connector: Arc<StreamConnector>,
     reqwest_client: reqwest::Client,
@@ -270,6 +273,9 @@ fn apply_network_settings(opts: &mut SessionOptions, net: &NetworkSettings) {
     if let Some(transport) = net.peer_transport {
         apply_peer_transport(opts, transport);
     }
+    if let Some(anonymous) = net.anonymous_mode {
+        opts.anonymous_mode = anonymous;
+    }
 }
 
 /// Set the listener mode and outgoing TCP switch for `transport`. A session
@@ -354,6 +360,9 @@ fn network_overrides(opts: &SessionOptions, net: &NetworkSettings) -> Vec<String
         && old != new
     {
         out.push(format!("--peer-transport: {old} -> {new}"));
+    }
+    if let Some(anonymous) = net.anonymous_mode.filter(|a| *a != opts.anonymous_mode) {
+        out.push(format!("--anonymous-mode: {}", on_off(anonymous)));
     }
     out
 }
@@ -723,6 +732,12 @@ impl Session {
                 .context("error creating stream connector")?,
             );
             stream_connector.mse().set_mode(opts.encryption);
+            stream_connector
+                .anonymous()
+                .set_enabled(opts.anonymous_mode);
+            if opts.anonymous_mode && !stream_connector.has_proxy() {
+                warn!("anonymous mode is on but no proxy is set: outgoing peer connections will be refused");
+            }
 
             crate::safe_fetch::set_allowlist(opts.fetch_allowlist.clone());
             let blocklist = if let Some(blocklist_url) = opts.blocklist_url {
@@ -814,6 +829,7 @@ impl Session {
                 persistence_deletes: tokio_util::task::TaskTracker::new(),
                 bitv_factory,
                 peer_id,
+                bind_device_name: opts.bind_device_name.clone(),
                 dht,
                 peer_connect_timeout_secs: AtomicU64::new(
                     peer_opts.connect_timeout.map(|d| d.as_secs()).unwrap_or(0),
@@ -2287,6 +2303,9 @@ impl Session {
         if update.peer_transport.is_some() {
             merged.peer_transport = update.peer_transport;
         }
+        if update.anonymous_mode.is_some() {
+            merged.anonymous_mode = update.anonymous_mode;
+        }
         *guard = (!merged.is_empty()).then_some(merged);
         merged
     }
@@ -2892,9 +2911,11 @@ mod tests {
                 upnp_port_forward: Some(true),
                 encryption: Some(crate::EncryptionMode::Required),
                 peer_transport: None,
+                anonymous_mode: Some(true),
             },
         );
         assert_eq!(opts.encryption, crate::EncryptionMode::Required);
+        assert!(opts.anonymous_mode);
         let listen = opts.listen.as_ref().unwrap();
         assert_eq!(listen.listen_addr, "127.0.0.1:6881".parse().unwrap());
         assert!(listen.enable_upnp_port_forwarding);

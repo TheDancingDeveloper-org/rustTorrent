@@ -535,6 +535,10 @@ pub struct NetworkConfig {
     /// The peer transport this process runs with: `tcp`, `utp` or `both`.
     /// A change is saved in `pending` and applies at the next start.
     pub peer_transport: crate::PeerTransport,
+    /// Anonymous mode (hidden client id, proxy forced). Applies at once.
+    pub anonymous_mode: bool,
+    /// The `--bind-device` interface, or null for any. Display only.
+    pub bind_device: Option<String>,
     pub http_api_listen: String,
     pub pending: Option<crate::session_persistence::NetworkSettings>,
     /// What this start did with the saved values: `applied`, `ignored`
@@ -566,6 +570,8 @@ pub struct NetworkConfigUpdate {
     /// `tcp`, `utp` or `both`. Saved for the next start.
     #[serde(default)]
     pub peer_transport: Option<String>,
+    #[serde(default)]
+    pub anonymous_mode: Option<bool>,
     #[serde(default)]
     pub http_api_listen: Option<String>,
     #[serde(default)]
@@ -630,6 +636,7 @@ pub fn validate_network_update(
         upnp_port_forward: update.upnp_port_forward,
         encryption,
         peer_transport,
+        anonymous_mode: update.anonymous_mode,
     };
     if settings.is_empty() && update.reset != Some(true) {
         return Err("no network setting was given");
@@ -656,6 +663,8 @@ pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoRes
         upnp_port_forward: session.upnp_port_forward(),
         encryption: session.encryption_mode(),
         peer_transport: session.peer_transport(),
+        anonymous_mode: session.anonymous_mode(),
+        bind_device: session.bind_device_name().map(str::to_owned),
         http_api_listen,
         pending: session.pending_network(),
         pending_status: session.saved_network_status(),
@@ -680,16 +689,21 @@ pub async fn h_set_network(
     if let Some(mode) = settings.encryption {
         session.set_encryption_mode(mode);
     }
+    if let Some(anonymous) = settings.anonymous_mode {
+        session.set_anonymous_mode(anonymous);
+    }
+    let applies_now = settings.encryption.is_some() || settings.anonymous_mode.is_some();
     let restart_required = update.reset == Some(true)
         || !crate::session_persistence::NetworkSettings {
             encryption: None,
+            anonymous_mode: None,
             ..settings
         }
         .is_empty();
-    if !session.has_persistence() && settings.encryption.is_some() && !restart_required {
+    if !session.has_persistence() && applies_now && !restart_required {
         return Json(serde_json::json!({
             "restart_required": false,
-            "message": "Encryption mode applied to new connections. Session persistence is off, so it is not saved for the next start.",
+            "message": "Applied to new connections. Session persistence is off, so it is not saved for the next start.",
         }))
         .into_response();
     }
@@ -721,7 +735,7 @@ pub async fn h_set_network(
         "Network settings saved. Restart to apply them. An encryption mode change \
          already applies to new connections."
     } else {
-        "Encryption mode saved. It applies to new connections now and after a restart."
+        "Saved. It applies to new connections now and after a restart."
     };
     Json(serde_json::json!({
         "restart_required": restart_required,

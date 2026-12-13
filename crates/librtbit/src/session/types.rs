@@ -423,6 +423,10 @@ pub struct SessionOptions {
 
     /// Peer protocol encryption (MSE/PE). Defaults to [`EncryptionMode::Prefer`].
     pub encryption: EncryptionMode,
+
+    /// Start in anonymous mode (see [`crate::anonymous`]). Can be changed at
+    /// runtime with [`crate::Session::set_anonymous_mode`].
+    pub anonymous_mode: bool,
 }
 
 /// Peer protocol encryption (MSE/PE) policy.

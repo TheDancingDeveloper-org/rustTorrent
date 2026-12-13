@@ -216,6 +216,14 @@ pub(super) async fn h_app_preferences(
         max_seeding_time: minutes_or(seed.max_seeding_time, 1440),
         max_inactive_seeding_time_enabled: seed.max_inactive_seeding_time.is_some(),
         max_inactive_seeding_time: minutes_or(seed.max_inactive_seeding_time, 1440),
+        current_network_interface: session.bind_device_name().unwrap_or_default().to_owned(),
+        current_interface_address: session
+            .listen_addr()
+            .map(|addr| addr.ip())
+            .filter(|ip| !ip.is_unspecified())
+            .map(|ip| ip.to_string())
+            .unwrap_or_default(),
+        anonymous_mode: session.anonymous_mode(),
     })
 }
 
@@ -273,7 +281,8 @@ fn share_limits_update(preferences: &SetPreferences, current: ShareLimits) -> Sh
 /// `bittorrent_protocol` (0 = TCP and uTP, 1 = TCP, 2 = uTP, anything else is
 /// a 400; saved for the next start), `announce_port`, the global share limits
 /// (`max_ratio*`, `max_seeding_time*`, `max_inactive_seeding_time*`), `dht` and
-/// `lsd` (saved for the next start; `pex` is always on), the queue settings
+/// `lsd` (saved for the next start; `pex` is always on), `anonymous_mode`
+/// (applied at once and saved), the queue settings
 /// (`queueing_enabled`, `max_active_downloads`, `max_active_uploads`) and the
 /// normal and alternative speed limits (`dl_limit`, `up_limit`,
 /// `alt_dl_limit`, `alt_up_limit`, bytes/s, 0 or -1 unlimited) are applied;
@@ -379,6 +388,19 @@ pub(super) async fn h_app_set_preferences(
             });
             if let Err(error) = session.persist_session_settings().await {
                 warn!(%error, "qbit compat: error saving encryption mode");
+            }
+        }
+    }
+    if let Some(anonymous) = preferences.anonymous_mode {
+        // Applies to new connections at once and is saved for the next start.
+        session.set_anonymous_mode(anonymous);
+        if session.has_persistence() {
+            session.set_pending_network(crate::session_persistence::NetworkSettings {
+                anonymous_mode: Some(anonymous),
+                ..Default::default()
+            });
+            if let Err(error) = session.persist_session_settings().await {
+                warn!(%error, "qbit compat: error saving anonymous mode");
             }
         }
     }

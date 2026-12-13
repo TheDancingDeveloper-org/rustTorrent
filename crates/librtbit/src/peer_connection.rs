@@ -141,7 +141,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             handler,
             addr,
             info_hash,
-            peer_id,
+            // In anonymous mode peers see a random id with no client prefix.
+            peer_id: connector.anonymous().peer_id(peer_id),
             spawner,
             options: options.unwrap_or_default(),
             connector,
@@ -357,7 +358,10 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
         if supports_extended {
             let mut my_extended = ExtendedHandshake::new();
-            my_extended.v = Some(ByteBuf(crate::client_name_and_version().as_bytes()));
+            // Anonymous mode leaves out the client name (BEP 10 `v`).
+            if !self.connector.anonymous().enabled() {
+                my_extended.v = Some(ByteBuf(crate::client_name_and_version().as_bytes()));
+            }
             my_extended.yourip = Some(self.addr.ip().into());
             // BEP 10 `e`: we accept (and prefer or require) encrypted connections.
             if self.connector.mse().mode() != EncryptionMode::Disabled {
