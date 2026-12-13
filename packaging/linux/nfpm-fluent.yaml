@@ -43,3 +43,10 @@ contents:
     expand: true
     file_info:
       mode: 0755
+
+  # Opens magnet: links and .torrent files (WI-5542). The per-user default is set by
+  # Settings > Desktop > "Associate with .torrent files and magnet links".
+  - src: packaging/linux/rustTorrent.desktop
+    dst: /usr/share/applications/rustTorrent.desktop
+    file_info:
+      mode: 0644

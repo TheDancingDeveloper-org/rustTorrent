@@ -32,7 +32,7 @@ pub fn desktop_entry(exe: &Path) -> String {
 /// `$` and `\` are escaped with a backslash. The key's value is a string, so each backslash
 /// is then escaped once more for the string type; `%` becomes `%%` (field codes).
 #[must_use]
-fn exec_arg(arg: &str) -> String {
+pub(crate) fn exec_arg(arg: &str) -> String {
     let mut quoted = String::from("\"");
     for ch in arg.chars() {
         match ch {
