@@ -366,6 +366,12 @@ impl LoginAttempt for DaemonLogin {
                 if let Some(body) = &changes.seed_limits {
                     session.client.set_seed_limits(body).await?;
                 }
+                if let Some(body) = &changes.queue {
+                    session.client.set_queue(body).await?;
+                }
+                if let Some((current, desired)) = &changes.watch_folders {
+                    session.client.sync_watch_folders(current, desired).await?;
+                }
                 Ok(())
             })
         })

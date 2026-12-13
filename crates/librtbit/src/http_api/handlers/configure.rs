@@ -104,16 +104,32 @@ pub async fn h_set_folders(
 // --- Downloads settings ---
 
 /// Session-wide download behaviour shown on the settings Downloads tab.
+///
+/// On `POST` every field but `incomplete_file_suffix` is optional: an absent
+/// one is left as it is, so older clients that only send the suffix keep
+/// working. `GET` returns all of them.
 #[derive(Serialize, Deserialize)]
 pub struct DownloadsConfig {
     /// Write incomplete files under a `.part` name; applies to torrents added afterwards.
     pub incomplete_file_suffix: bool,
+    /// Glob patterns (`*`, `?`) for file or folder names left unselected at add time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded_file_names: Option<Vec<String>>,
+    /// Tracker URLs added to every new public torrent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_trackers: Option<Vec<String>>,
+    /// Put new torrents at the front of the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_to_top_of_queue: Option<bool>,
 }
 
 pub async fn h_get_downloads(State(state): State<ApiState>) -> Result<impl IntoResponse> {
     let session = state.api.session();
     Ok(Json(DownloadsConfig {
         incomplete_file_suffix: session.use_part_files(),
+        excluded_file_names: Some(session.excluded_file_names()),
+        auto_trackers: Some(session.auto_trackers()),
+        add_to_top_of_queue: Some(session.add_to_top_of_queue()),
     }))
 }
 
@@ -122,11 +138,137 @@ pub async fn h_set_downloads(
     Json(config): Json<DownloadsConfig>,
 ) -> axum::response::Response {
     let session = state.api.session();
+    // Validate everything before changing anything.
+    let excluded = match config
+        .excluded_file_names
+        .map(crate::session::validate_excluded_names)
+        .transpose()
+    {
+        Ok(v) => v,
+        Err(e) => return bad_request(e),
+    };
+    let trackers = match config
+        .auto_trackers
+        .map(crate::session::validate_auto_trackers)
+        .transpose()
+    {
+        Ok(v) => v,
+        Err(e) => return bad_request(e),
+    };
     session.set_use_part_files(config.incomplete_file_suffix);
+    if let Some(v) = excluded {
+        session.set_excluded_file_names(v);
+    }
+    if let Some(v) = trackers {
+        session.set_auto_trackers(v);
+    }
+    if let Some(v) = config.add_to_top_of_queue {
+        session.set_add_to_top_of_queue(v);
+    }
     if let Err(err) = session.persist_session_settings().await {
         return ApiError::from(err).into_response();
     }
     Json(EmptyJsonResponse {}).into_response()
+}
+
+fn bad_request(e: anyhow::Error) -> axum::response::Response {
+    ApiError::from((StatusCode::BAD_REQUEST, e)).into_response()
+}
+
+// --- Queueing ---
+
+/// Queue limits. `None` (or absent) means unlimited.
+#[derive(Serialize, Deserialize, Default)]
+pub struct QueueConfig {
+    #[serde(default)]
+    pub max_active_downloads: Option<usize>,
+    #[serde(default)]
+    pub max_active_seeds: Option<usize>,
+}
+
+/// Largest queue limit accepted.
+pub const MAX_QUEUE_LIMIT: usize = 10_000;
+
+pub async fn h_get_queue(State(state): State<ApiState>) -> Result<impl IntoResponse> {
+    let session = state.api.session();
+    Ok(Json(QueueConfig {
+        max_active_downloads: session.max_active_downloads(),
+        max_active_seeds: session.max_active_seeds(),
+    }))
+}
+
+pub async fn h_set_queue(
+    State(state): State<ApiState>,
+    Json(config): Json<QueueConfig>,
+) -> axum::response::Response {
+    for (name, v) in [
+        ("max_active_downloads", config.max_active_downloads),
+        ("max_active_seeds", config.max_active_seeds),
+    ] {
+        if let Some(v) = v
+            && (v == 0 || v > MAX_QUEUE_LIMIT)
+        {
+            return bad_request(anyhow::anyhow!(
+                "{name} must be 1-{MAX_QUEUE_LIMIT}, or null for unlimited"
+            ));
+        }
+    }
+    match state
+        .api
+        .session()
+        .set_queue_limits(config.max_active_downloads, config.max_active_seeds)
+        .await
+    {
+        Ok(()) => Json(EmptyJsonResponse {}).into_response(),
+        Err(err) => ApiError::from(err).into_response(),
+    }
+}
+
+// --- Watch folders ---
+
+pub async fn h_list_watch_folders(State(state): State<ApiState>) -> Result<impl IntoResponse> {
+    Ok(Json(state.api.session().watch_folders()))
+}
+
+pub async fn h_create_watch_folder(
+    State(state): State<ApiState>,
+    Json(folder): Json<crate::session::WatchFolder>,
+) -> axum::response::Response {
+    match state.api.session().add_watch_folder(folder).await {
+        Ok(stored) => (StatusCode::CREATED, Json(stored)).into_response(),
+        Err(e) => bad_request(e),
+    }
+}
+
+pub async fn h_update_watch_folder(
+    State(state): State<ApiState>,
+    axum::extract::Path(id): axum::extract::Path<u32>,
+    Json(folder): Json<crate::session::WatchFolder>,
+) -> axum::response::Response {
+    match state.api.session().update_watch_folder(id, folder).await {
+        Ok(Some(stored)) => Json(stored).into_response(),
+        Ok(None) => watch_folder_not_found(id),
+        Err(e) => bad_request(e),
+    }
+}
+
+pub async fn h_delete_watch_folder(
+    State(state): State<ApiState>,
+    axum::extract::Path(id): axum::extract::Path<u32>,
+) -> axum::response::Response {
+    match state.api.session().remove_watch_folder(id).await {
+        Ok(true) => Json(EmptyJsonResponse {}).into_response(),
+        Ok(false) => watch_folder_not_found(id),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+fn watch_folder_not_found(id: u32) -> axum::response::Response {
+    ApiError::from((
+        StatusCode::NOT_FOUND,
+        anyhow::anyhow!("no watch folder {id}"),
+    ))
+    .into_response()
 }
 
 // --- Advanced library knobs ---

@@ -447,7 +447,87 @@ impl Client {
             schedule: self.authed_get("speed/schedule").await?,
             seed_limits: self.authed_get("torrents/seed_limits").await?,
             on_complete: self.authed_get("session/on_complete").await?,
+            queue: self.authed_get("session/queue").await?,
+            watch_folders: self.authed_get("session/watch_folders").await?,
         })
+    }
+
+    /// `POST /session/queue`. `None` means unlimited.
+    pub async fn set_queue(&mut self, body: &crate::types::QueueConfig) -> Result<(), Error> {
+        self.authed_post_json("session/queue", body).await
+    }
+
+    /// `POST /session/watch_folders`: create one; the reply carries its id.
+    pub async fn create_watch_folder(
+        &mut self,
+        body: &crate::types::WatchFolder,
+    ) -> Result<crate::types::WatchFolder, Error> {
+        self.authed_post_json_as("session/watch_folders", body)
+            .await
+    }
+
+    /// `PUT /session/watch_folders/{id}`.
+    pub async fn update_watch_folder(
+        &mut self,
+        id: u32,
+        body: &crate::types::WatchFolder,
+    ) -> Result<(), Error> {
+        let path = format!("session/watch_folders/{id}");
+        let response = self
+            .send_json_once(reqwest::Method::PUT, &path, Some(body))
+            .await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_empty(
+                self.send_json_once(reqwest::Method::PUT, &path, Some(body))
+                    .await?,
+            )
+            .await
+        } else {
+            decode_empty(response).await
+        }
+    }
+
+    /// `DELETE /session/watch_folders/{id}`.
+    pub async fn delete_watch_folder(&mut self, id: u32) -> Result<(), Error> {
+        let path = format!("session/watch_folders/{id}");
+        let none: Option<&()> = None;
+        let response = self
+            .send_json_once(reqwest::Method::DELETE, &path, none)
+            .await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_empty(
+                self.send_json_once(reqwest::Method::DELETE, &path, none)
+                    .await?,
+            )
+            .await
+        } else {
+            decode_empty(response).await
+        }
+    }
+
+    /// Make the daemon's watch folders match `desired`, given what it had
+    /// (`current`): remove the missing ids, update the changed ones and create
+    /// the entries with id 0.
+    pub async fn sync_watch_folders(
+        &mut self,
+        current: &[crate::types::WatchFolder],
+        desired: &[crate::types::WatchFolder],
+    ) -> Result<(), Error> {
+        for old in current {
+            if !desired.iter().any(|d| d.id == old.id) {
+                self.delete_watch_folder(old.id).await?;
+            }
+        }
+        for want in desired {
+            if want.id == 0 {
+                self.create_watch_folder(want).await?;
+            } else if current.iter().find(|c| c.id == want.id) != Some(want) {
+                self.update_watch_folder(want.id, want).await?;
+            }
+        }
+        Ok(())
     }
 
     /// `POST /session/downloads`.

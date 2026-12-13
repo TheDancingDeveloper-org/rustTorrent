@@ -593,6 +593,20 @@ mod tests {
                 ..Default::default()
             }),
             on_complete: None,
+            downloads: Some(crate::session::DownloadsSettings {
+                excluded_file_names: vec!["*.nfo".to_owned()],
+                auto_trackers: vec!["udp://tracker.example:80/announce".to_owned()],
+                add_to_top_of_queue: true,
+                watch_folders: vec![crate::session::WatchFolder {
+                    id: 1,
+                    path: dir.path().join("watch"),
+                    category: Some("tv".to_owned()),
+                    save_path: None,
+                    tags: vec!["auto".to_owned()],
+                    start_paused: true,
+                    after_add: crate::session::WatchFileAction::Rename,
+                }],
+            }),
         };
 
         store.store_session_settings(&settings).await.unwrap();

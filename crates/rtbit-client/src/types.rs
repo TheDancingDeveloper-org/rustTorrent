@@ -583,6 +583,52 @@ pub struct SessionStats {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, Default)]
 pub struct DownloadsConfig {
     pub incomplete_file_suffix: bool,
+    /// Glob patterns for file or folder names left unselected at add time.
+    #[serde(default)]
+    pub excluded_file_names: Vec<String>,
+    /// Trackers added to every new public torrent.
+    #[serde(default)]
+    pub auto_trackers: Vec<String>,
+    /// Put new torrents at the front of the queue.
+    #[serde(default)]
+    pub add_to_top_of_queue: bool,
+}
+
+/// `GET /session/queue`. `None` means unlimited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub struct QueueConfig {
+    #[serde(default)]
+    pub max_active_downloads: Option<usize>,
+    #[serde(default)]
+    pub max_active_seeds: Option<usize>,
+}
+
+/// What a watch folder does with a file once it has been added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchFileAction {
+    #[default]
+    Keep,
+    Delete,
+    Rename,
+}
+
+/// One entry of `GET /session/watch_folders`. `id` is 0 for one not yet created.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub struct WatchFolder {
+    #[serde(default)]
+    pub id: u32,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_path: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub start_paused: bool,
+    #[serde(default)]
+    pub after_add: WatchFileAction,
 }
 
 /// Caps for `AdvancedConfig` and `RateLimits`, mirrored from the daemon so the UI validates
@@ -941,6 +987,8 @@ pub struct SettingsSnapshot {
     pub schedule: AltSpeedSchedule,
     pub seed_limits: SeedLimits,
     pub on_complete: OnCompleteConfig,
+    pub queue: QueueConfig,
+    pub watch_folders: Vec<WatchFolder>,
 }
 
 /// `GET /rss/feeds`. Unknown fields are ignored.
