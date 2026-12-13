@@ -21,8 +21,8 @@ pub enum Command {
     ShowSettings,
     /// Settings from Tools and the toolbar (the View radio is `ShowSettings`).
     OpenSettings,
+    NewCategory,
     Refresh,
-    DesktopSettings,
     /// Collapse or expand the left sidebar (View menu and the toolbar's first button).
     ToggleSidebar,
     /// Zed-style command palette (Ctrl+K or Ctrl+Shift+P).
@@ -67,8 +67,8 @@ impl Command {
             Self::ShowTorrents => "Torrents",
             Self::ShowRss => "RSS",
             Self::ShowSettings | Self::OpenSettings => "Settings",
+            Self::NewCategory => "New category…",
             Self::Refresh => "Refresh",
-            Self::DesktopSettings => "Desktop settings",
             Self::ToggleSidebar => "Sidebar",
             Self::CommandPalette => "Command palette",
             Self::About => "About rustTorrent",
@@ -124,7 +124,7 @@ impl Command {
             Self::AddFile
             | Self::AddMagnet
             | Self::OpenSettings
-            | Self::DesktopSettings
+            | Self::NewCategory
             | Self::ToggleSidebar
             | Self::CommandPalette
             | Self::ShowTorrents
@@ -190,8 +190,9 @@ pub const MENUS: [(&str, &[Entry]); 5] = [
     (
         "&Tools",
         &[
+            Entry::Item(Command::NewCategory),
+            Entry::Separator,
             Entry::Item(Command::OpenSettings),
-            Entry::Item(Command::DesktopSettings),
         ],
     ),
     ("&Help", &[Entry::Item(Command::About)]),
@@ -283,7 +284,7 @@ mod tests {
                 Command::AddFile,
                 Command::AddMagnet,
                 Command::OpenSettings,
-                Command::DesktopSettings,
+                Command::NewCategory,
             ] {
                 assert_eq!(command.enabled(ctx), ctx.connected(), "{command:?} {ctx:?}");
             }
@@ -304,8 +305,8 @@ mod tests {
             Command::ShowRss,
             Command::ShowSettings,
             Command::OpenSettings,
+            Command::NewCategory,
             Command::Refresh,
-            Command::DesktopSettings,
             Command::ToggleSidebar,
             Command::About,
         ];
@@ -398,8 +399,8 @@ mod tests {
             Command::ShowRss,
             Command::ShowSettings,
             Command::OpenSettings,
+            Command::NewCategory,
             Command::Refresh,
-            Command::DesktopSettings,
             Command::ToggleSidebar,
             Command::About,
         ];

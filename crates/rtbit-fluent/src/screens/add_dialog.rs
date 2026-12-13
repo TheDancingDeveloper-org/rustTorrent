@@ -6,9 +6,10 @@
 //! (the main screen) sends the request through the bridge. The dialog never
 //! talks to the daemon itself, so a cancel can never reach it.
 
+use crate::widgets::toggle_switch::ToggleSwitch as Switch;
 use fluent_core::ThemeProvider as _;
 use fluent_layout::{MessageBar, MessageIntent};
-use fluent_primitives::{Button, ButtonAppearance, Label, LabelSize, Switch, TextInput};
+use fluent_primitives::{Button, ButtonAppearance, Label, LabelSize, TextInput};
 use gpui::{
     AsyncApp, Context, Entity, EventEmitter, Focusable as _, IntoElement, KeyDownEvent,
     PathPromptOptions, Render, Task, WeakEntity, Window, div, prelude::*,
@@ -34,6 +35,7 @@ pub struct AddDialog {
     pub(crate) category: Entity<TextInput>,
     pub(crate) categories: Vec<Category>,
     pub(crate) category_save_path_hint: Option<String>,
+    default_save_path: Option<String>,
     start_paused: bool,
     /// Name and bytes of the `.torrent` file the user picked.
     files: Vec<(String, Vec<u8>)>,
@@ -54,12 +56,33 @@ impl AddDialog {
 
     #[must_use]
     pub fn with_categories(categories: Vec<Category>, cx: &mut Context<Self>) -> Self {
+        Self::with_defaults(categories, None, cx)
+    }
+
+    #[must_use]
+    pub fn with_defaults(
+        categories: Vec<Category>,
+        default_save_path: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial_path = default_save_path.clone();
+        let save_path = cx.new(|cx| {
+            let mut input = TextInput::new().placeholder("Save path");
+            if let Some(path) = initial_path
+                && !path.trim().is_empty()
+            {
+                input.set_value(path, cx);
+            }
+            input
+        });
         Self {
-            magnet: cx.new(|_| TextInput::new().placeholder("magnet:?xt=urn:btih:")),
-            save_path: cx.new(|_| TextInput::new().placeholder("Save path")),
+            magnet: cx
+                .new(|_| TextInput::new().placeholder("magnet:?xt=urn:btih:... (one or more)")),
+            save_path,
             category: cx.new(|_| TextInput::new().placeholder("Category (optional)")),
             categories,
             category_save_path_hint: None,
+            default_save_path,
             start_paused: false,
             files: Vec::new(),
             error: None,
@@ -67,6 +90,20 @@ impl AddDialog {
             autofocused: false,
             _pick: None,
         }
+    }
+
+    /// Pre-fill the default save path if the user has not typed a custom one.
+    pub fn set_default_save_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if path.trim().is_empty() {
+            return;
+        }
+        let current = self.save_path.read(cx).text().to_owned();
+        if current.trim().is_empty() || self.default_save_path.as_deref() == Some(current.trim()) {
+            self.save_path
+                .update(cx, |field, cx| field.set_value(path.clone(), cx));
+        }
+        self.default_save_path = Some(path);
+        cx.notify();
     }
 
     /// The message shown when the input was refused, if any.
@@ -85,7 +122,9 @@ impl AddDialog {
             .and_then(|c| c.save_path.clone());
         if let Some(hint) = &self.category_save_path_hint {
             let current = self.save_path.read(cx).text().to_owned();
-            if current.trim().is_empty() {
+            if current.trim().is_empty()
+                || self.default_save_path.as_deref() == Some(current.trim())
+            {
                 self.save_path
                     .update(cx, |field, cx| field.set_value(hint.clone(), cx));
             }
@@ -101,37 +140,47 @@ impl AddDialog {
         let magnet = self.magnet.read(cx).text().to_owned();
         let save_path = self.save_path.read(cx).text().to_owned();
         let category = self.category.read(cx).text().to_owned();
-        let files = if magnet.trim().is_empty() {
-            self.files
-                .iter()
-                .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-                .collect::<Vec<_>>()
+        let mut requests = Vec::new();
+        if !magnet.trim().is_empty() {
+            // Support bulk magnet links separated by newlines or whitespace.
+            let entries: Vec<&str> = magnet
+                .split_whitespace()
+                .filter(|s| !s.is_empty())
+                .collect();
+            for entry in entries {
+                match validate_add(entry, None, &save_path, &category, self.start_paused) {
+                    Ok(req) => requests.push(req),
+                    Err(message) => {
+                        self.error = Some(message);
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
+        for (name, bytes) in &self.files {
+            match validate_add(
+                "",
+                Some((name.as_str(), bytes.as_slice())),
+                &save_path,
+                &category,
+                self.start_paused,
+            ) {
+                Ok(req) => requests.push(req),
+                Err(message) => {
+                    self.error = Some(message);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if !requests.is_empty() {
+            self.submitted = true;
+            self.error = None;
+            cx.emit(AddDialogEvent::Submit(requests));
         } else {
-            vec![]
-        };
-        let requests = if magnet.trim().is_empty() {
-            files
-                .into_iter()
-                .map(|file| validate_add("", Some(file), &save_path, &category, self.start_paused))
-                .collect::<Result<Vec<_>, _>>()
-        } else {
-            validate_add(&magnet, None, &save_path, &category, self.start_paused)
-                .map(|request| vec![request])
-        };
-        match requests {
-            Ok(requests) if !requests.is_empty() => {
-                self.submitted = true;
-                self.error = None;
-                cx.emit(AddDialogEvent::Submit(requests));
-            }
-            Err(message) => {
-                self.error = Some(message);
-                cx.notify();
-            }
-            Ok(_) => {
-                self.error = Some("enter a magnet link or choose a .torrent file".to_owned());
-                cx.notify();
-            }
+            self.error = Some("enter a magnet link or choose a .torrent file".to_owned());
+            cx.notify();
         }
     }
 
@@ -147,12 +196,6 @@ impl AddDialog {
         cx.notify();
     }
 
-    pub(crate) fn set_file(&mut self, name: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        self.files = vec![(name, bytes)];
-        self.error = None;
-        cx.notify();
-    }
-
     pub(crate) fn set_files(&mut self, files: Vec<(String, Vec<u8>)>, cx: &mut Context<Self>) {
         self.files = files;
         self.error = None;
@@ -164,12 +207,12 @@ impl AddDialog {
         cx.notify();
     }
 
-    /// Open the native file picker for one `.torrent` file and read it off the UI thread.
+    /// Open the native file picker for one or more `.torrent` files and read them off the UI thread.
     fn pick_file(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: None,
         });
         self._pick = Some(
@@ -177,24 +220,32 @@ impl AddDialog {
                 let Ok(Ok(Some(paths))) = picked.await else {
                     return;
                 };
-                let Some(path) = paths.into_iter().next() else {
+                if paths.is_empty() {
                     return;
-                };
-                let name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("torrent")
-                    .to_owned();
+                }
                 let read = cx
                     .background_executor()
-                    .spawn(async move { std::fs::read(&path) })
+                    .spawn(async move {
+                        let mut loaded = Vec::with_capacity(paths.len());
+                        for path in paths {
+                            let name = path
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("torrent")
+                                .to_owned();
+                            let bytes = std::fs::read(&path)
+                                .map_err(|err| format!("could not read {name}: {err}"))?;
+                            loaded.push((name, bytes));
+                        }
+                        Ok::<_, String>(loaded)
+                    })
                     .await;
                 let _ = view.update(cx, |dialog, cx| {
                     match read {
-                        Ok(bytes) => {
-                            dialog.set_file(name, bytes, cx);
+                        Ok(files) => {
+                            dialog.set_files(files, cx);
                         }
-                        Err(err) => dialog.error = Some(format!("could not read {name}: {err}")),
+                        Err(message) => dialog.error = Some(message),
                     }
                     cx.notify();
                 });

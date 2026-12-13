@@ -16,10 +16,11 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use crate::widgets::toggle_switch::ToggleSwitch as Switch;
 use fluent_core::{ColorScheme as Colors, ThemeProvider as _};
 use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{
-    Button, ButtonAppearance, Field, FieldValidationState, Label, LabelSize, Switch, TextInput,
+    Button, ButtonAppearance, Field, FieldValidationState, Label, LabelSize, TextInput,
 };
 use gpui::{
     App, AsyncApp, ClickEvent, Context, Div, Entity, IntoElement, Render, SharedString, Task,
@@ -55,12 +56,10 @@ pub enum SettingsTab {
     Advanced,
     /// The managed daemon's Web UI / remote access (WI-5412). App-side, not a daemon setting.
     WebUi,
-    /// Tray and start at login (WI-5412). App-side.
-    Desktop,
 }
 
 impl SettingsTab {
-    const ALL: [(Self, &'static str, &'static str); 8] = [
+    const ALL: [(Self, &'static str, &'static str); 7] = [
         (Self::General, "general", "General"),
         (Self::Connection, "connection", "Connection"),
         (Self::Speed, "speed", "Speed"),
@@ -68,13 +67,12 @@ impl SettingsTab {
         (Self::Seeding, "seeding", "Seeding"),
         (Self::Advanced, "advanced", "Advanced"),
         (Self::WebUi, "web-ui", "Web UI / remote access"),
-        (Self::Desktop, "desktop", "Desktop"),
     ];
 
     /// App-side tabs save on their own; the daemon form's Save button is hidden there.
     #[must_use]
     pub fn is_app_side(self) -> bool {
-        matches!(self, Self::WebUi | Self::Desktop)
+        matches!(self, Self::WebUi)
     }
 
     fn from_id(id: &str) -> Option<Self> {
@@ -1749,7 +1747,7 @@ impl SettingsScreen {
                         ),
                     )),
                 ),
-            SettingsTab::WebUi | SettingsTab::Desktop => div(),
+            SettingsTab::WebUi => div(),
         }
     }
 
@@ -1819,8 +1817,10 @@ impl Render for SettingsScreen {
         let colors = cx.theme().colors.clone();
 
         let body = match self.tab {
+            SettingsTab::General => self
+                .tab_cards(&me, &errors, &colors, cx)
+                .child(self.desktop_body(&me, cx)),
             SettingsTab::WebUi => self.web_ui_body(&me, cx),
-            SettingsTab::Desktop => self.desktop_body(&me, cx),
             SettingsTab::Advanced => self.tab_cards(&me, &errors, &colors, cx).child(
                 card(
                     "Daemon",
@@ -2430,7 +2430,7 @@ mod tests {
             screen.read_with(cx, |s, _| assert_eq!(s.tab(), tab));
         }
         screen.update(cx, |screen, cx| screen.select_tab("nope", cx));
-        screen.read_with(cx, |s, _| assert_eq!(s.tab(), SettingsTab::Desktop));
+        screen.read_with(cx, |s, _| assert_eq!(s.tab(), SettingsTab::Advanced));
     }
 
     #[test]

@@ -23,9 +23,9 @@ use fluent_primitives::{
     Button, ButtonAppearance, Icon, IconSize, Label, LabelSize, ProgressBar, Switch, TextInput,
 };
 use gpui::{
-    AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
-    IntoElement, KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
-    Subscription, Task, WeakEntity, Window, actions, canvas, div, prelude::*, px,
+    AnyElement, App, AsyncApp, Bounds, ClipboardItem, Context, DragMoveEvent, Entity, FocusHandle,
+    Focusable as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Render,
+    SharedString, Subscription, Task, WeakEntity, Window, actions, canvas, div, prelude::*, px,
 };
 use rtbit_client::{Torrent, TorrentState};
 use rtbit_ui_core::{AddRequest, AddSource, RowAction, Snapshot, StatusFilter, format, map_error};
@@ -94,8 +94,24 @@ pub const KEY_CONTEXT: &str = "MainScreen";
 /// stay with a focused text field.
 const OUTSIDE_TEXT_INPUT: &str = "MainScreen && !TextInput";
 
-/// Height of the bottom detail pane.
+/// Default, minimum and maximum heights of the bottom detail pane.
 const DETAIL_HEIGHT: f32 = 260.0;
+const DETAIL_MIN_HEIGHT: f32 = 120.0;
+const DETAIL_MAX_HEIGHT: f32 = 600.0;
+
+/// What the detail-pane splitter carries while it is dragged.
+#[derive(Clone, Copy)]
+struct DetailDrag;
+
+impl Render for DetailDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+fn clamp_detail_height(height: f32) -> f32 {
+    height.clamp(DETAIL_MIN_HEIGHT, DETAIL_MAX_HEIGHT)
+}
 
 /// Bind the main-screen shortcuts. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
@@ -129,6 +145,7 @@ pub struct MainScreen {
     /// Fixed end of a Shift+arrow range selection.
     selection_anchor: Option<String>,
     detail_open: bool,
+    detail_height: f32,
     /// Case-insensitive name filter typed in the filter box.
     query: String,
     filter_input: Entity<TextInput>,
@@ -221,6 +238,7 @@ impl MainScreen {
             marked: HashSet::new(),
             selection_anchor: None,
             detail_open: false,
+            detail_height: DETAIL_HEIGHT,
             query: String::new(),
             filter_input,
             focus: cx.focus_handle(),
@@ -339,7 +357,9 @@ impl MainScreen {
         }
         self.menu = None;
         let categories = self.defined_categories.clone();
-        let dialog = cx.new(|cx| AddDialog::with_categories(categories, cx));
+        let default_save_path = crate::daemon::DaemonPaths::for_current_user()
+            .map(|p| p.downloads.to_string_lossy().into_owned());
+        let dialog = cx.new(|cx| AddDialog::with_defaults(categories, default_save_path, cx));
         let events = cx.subscribe(
             &dialog,
             |screen: &mut Self, dialog: Entity<AddDialog>, event: &AddDialogEvent, cx| match event {
@@ -539,7 +559,7 @@ impl MainScreen {
     }
 
     /// Open a category dialog to create a new category (editable name).
-    fn open_new_category_dialog(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_new_category_dialog(&mut self, cx: &mut Context<Self>) {
         if self.refuse_if_lost(cx) {
             return;
         }
@@ -1925,18 +1945,47 @@ impl MainScreen {
         modal::overlay(keys, card, window)
     }
 
-    /// The bottom split: the detail pane under a top rule, at a fixed height.
+    /// Current height of the bottom detail pane.
+    #[must_use]
+    pub fn detail_height(&self) -> f32 {
+        self.detail_height
+    }
+
+    /// Set the bottom detail pane height, clamped to sensible bounds.
+    pub fn set_detail_height(&mut self, height: f32, cx: &mut Context<Self>) {
+        let height = clamp_detail_height(height);
+        if (height - self.detail_height).abs() > f32::EPSILON {
+            self.detail_height = height;
+            cx.notify();
+        }
+    }
+
+    /// The bottom split: the detail pane under a drag-resizable top splitter.
     fn detail_split(&self, cx: &App) -> impl IntoElement {
         let colors = &cx.theme().colors;
+        let hover = colors.accent;
         div()
             .id("detail-split")
+            .relative()
             .flex()
             .flex_col()
             .flex_none()
-            .h(px(DETAIL_HEIGHT))
+            .h(px(self.detail_height))
             .min_h_0()
             .border_t_1()
             .border_color(colors.stroke_neutral)
+            .child(
+                div()
+                    .id("detail-splitter-grip")
+                    .absolute()
+                    .top(px(-3.0))
+                    .left_0()
+                    .w_full()
+                    .h(px(7.0))
+                    .cursor_row_resize()
+                    .hover(move |style| style.bg(hover.opacity(0.4)))
+                    .on_drag(DetailDrag, |drag, _, _, cx| cx.new(|_| *drag)),
+            )
             .child(self.detail.clone())
     }
 }
@@ -2193,7 +2242,14 @@ impl Render for MainScreen {
             );
         #[cfg(test)]
         let table_area = table_area.debug_selector(|| "torrent-table-area".into());
-        root = root.child(table_area);
+        root = root
+            .on_drag_move(
+                cx.listener(|screen, event: &DragMoveEvent<DetailDrag>, _, cx| {
+                    let height = event.bounds.bottom() - event.event.position.y;
+                    screen.set_detail_height(f32::from(height), cx);
+                }),
+            )
+            .child(table_area);
         if self.detail_open {
             root = root.child(self.detail_split(cx));
         }

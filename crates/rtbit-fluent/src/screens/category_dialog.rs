@@ -1,7 +1,8 @@
 use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{Button, ButtonAppearance, Label, TextInput};
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, KeyDownEvent, Render, Window, div, prelude::*,
+    AsyncApp, Context, Entity, EventEmitter, IntoElement, KeyDownEvent, PathPromptOptions, Render,
+    Task, WeakEntity, Window, div, prelude::*,
 };
 use rtbit_client::{Category, CategoryBody, CategoryLimits};
 
@@ -25,6 +26,7 @@ pub struct CategoryDialog {
     inactive: Entity<TextInput>,
     error: Option<String>,
     submitted: bool,
+    _pick: Option<Task<()>>,
 }
 
 impl EventEmitter<CategoryDialogEvent> for CategoryDialog {}
@@ -66,6 +68,7 @@ impl CategoryDialog {
             inactive: cx.new(|_| TextInput::new().placeholder("use global").value(inactive)),
             error: None,
             submitted: false,
+            _pick: None,
         }
     }
 
@@ -80,6 +83,7 @@ impl CategoryDialog {
             inactive: cx.new(|_| TextInput::new().placeholder("use global")),
             error: None,
             submitted: false,
+            _pick: None,
         }
     }
 
@@ -122,6 +126,32 @@ impl CategoryDialog {
             Err(error) => self.set_error(error, cx),
         }
     }
+
+    fn pick_folder(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        self._pick = Some(
+            cx.spawn(async move |view: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(path) = paths.into_iter().next() else {
+                    return;
+                };
+                let text = path.to_string_lossy().into_owned();
+                let _ = view.update(cx, |dialog, cx| {
+                    dialog
+                        .save_path_input
+                        .update(cx, |field, cx| field.set_value(text, cx));
+                    cx.notify();
+                });
+            }),
+        );
+    }
 }
 
 fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
@@ -137,6 +167,7 @@ impl Render for CategoryDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cancel = cx.entity();
         let submit = cx.entity();
+        let browse = cx.entity();
         let title = if self.creating {
             "New category".to_owned()
         } else {
@@ -146,11 +177,28 @@ impl Render for CategoryDialog {
         if self.creating {
             card = card.child(field("Name", self.name_input.clone()));
         }
+        let save_path_row = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(Label::new("Default save path (optional)"))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(self.save_path_input.clone()))
+                    .child(
+                        Button::new("category-browse-folder")
+                            .label("Browse…")
+                            .on_click(move |_, _, app| {
+                                browse.update(app, |dialog, cx| dialog.pick_folder(cx));
+                            }),
+                    ),
+            );
         card = card
-            .child(field(
-                "Default save path (optional)",
-                self.save_path_input.clone(),
-            ))
+            .child(save_path_row)
             .child(field("Ratio limit (blank = global)", self.ratio.clone()))
             .child(field(
                 "Seeding time limit, minutes (blank = global)",

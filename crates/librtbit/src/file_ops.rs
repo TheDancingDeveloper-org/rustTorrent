@@ -123,10 +123,8 @@ impl<'a> FileOps<'a> {
             let mut computed_hash = Sha1::new();
             let mut piece_remaining = piece_info.len as usize;
             let mut some_files_broken = false;
+            let mut bytes_read_from_disk = 0u64;
             progress.fetch_add(piece_info.len as u64, Ordering::Relaxed);
-            if let Some(t) = throttle {
-                t.wait(piece_info.len as u64);
-            }
 
             while piece_remaining > 0 {
                 let mut to_read_in_file: usize =
@@ -151,7 +149,8 @@ impl<'a> FileOps<'a> {
                 current_file.mark_processed_bytes(to_read_in_file as u64);
 
                 if current_file.is_broken {
-                    // no need to read.
+                    // File is already known to be missing/empty/unreadable; skip disk I/O and hashing.
+                    some_files_broken = true;
                     continue;
                 }
 
@@ -170,7 +169,15 @@ impl<'a> FileOps<'a> {
                     );
                     current_file.is_broken = true;
                     some_files_broken = true;
+                } else if !current_file.fi.attrs.padding {
+                    bytes_read_from_disk += to_read_in_file as u64;
                 }
+            }
+
+            if bytes_read_from_disk > 0
+                && let Some(t) = throttle
+            {
+                t.wait(bytes_read_from_disk);
             }
 
             if some_files_broken {

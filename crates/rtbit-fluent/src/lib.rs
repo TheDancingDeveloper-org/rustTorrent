@@ -35,7 +35,7 @@ pub const APP_ICON: &str = "icons/logo.svg";
 /// `fluent_app::workspace` (title bar following `WindowTitle`, modal host) with the app
 /// icon in the title bar.
 pub fn workspace(cx: &mut gpui::Context<fluent_layout::Workspace>) -> fluent_layout::Workspace {
-    let bar = cx.new(|cx| fluent_app::TitleBar::from_window_title(cx).icon(APP_ICON));
+    let bar = cx.new(|_| widgets::title_bar::AppTitleBar::new(APP_ICON));
     fluent_app::workspace(cx).title_bar(bar.into())
 }
 
@@ -53,9 +53,14 @@ pub fn run() {
         .map(WindowState::load)
         .unwrap_or_default();
     let restore_screen = saved.screen;
+    let restore_detail_height = saved.detail_height;
     let ((w, h), position) = launch_geometry(&saved);
     let close_path = state_path.clone();
-    let save_window: lifecycle::SaveWindow = std::rc::Rc::new(move |window, _cx| {
+    let main_for_save: std::rc::Rc<
+        std::cell::RefCell<Option<gpui::WeakEntity<screens::MainScreen>>>,
+    > = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let main_for_save_cb = main_for_save.clone();
+    let save_window: lifecycle::SaveWindow = std::rc::Rc::new(move |window, cx| {
         if let Some(path) = &close_path {
             let mut state = WindowState::load(path);
             state.maximized = window.is_maximized();
@@ -63,6 +68,13 @@ pub fn run() {
             // size and position are always the windowed ones to come back to.
             let (x, y, w, h) = fluent_app::window_bounds(window);
             state.bounds = Some(Rect::new(x, y, w, h));
+            if let Some(main) = main_for_save_cb
+                .borrow()
+                .as_ref()
+                .and_then(gpui::WeakEntity::upgrade)
+            {
+                state.detail_height = Some(main.read(cx).detail_height());
+            }
             let _ = state.save(path);
         }
     });
@@ -83,6 +95,10 @@ pub fn run() {
             cx.set_global(store);
             let status = cx.new(|_| widgets::status_bar::StatusBar::new());
             let main = cx.new(|cx| screens::MainScreen::new(status.clone(), cx));
+            if let Some(height) = restore_detail_height {
+                main.update(cx, |m, cx| m.set_detail_height(height, cx));
+            }
+            *main_for_save.borrow_mut() = Some(main.downgrade());
             let shell = cx.new(|cx| shell::Shell::new(status.clone(), main, cx));
             WindowTitle::set_status(cx, Connection::Disconnected.label());
             shell.update(cx, |shell, cx| {

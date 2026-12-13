@@ -70,6 +70,7 @@ pub struct WindowState {
     pub bounds: Option<Rect>,
     pub maximized: bool,
     pub screen: Option<Screen>,
+    pub detail_height: Option<f32>,
 }
 
 fn screen_name(screen: Screen) -> Option<&'static str> {
@@ -120,7 +121,8 @@ impl WindowState {
             .bounds
             .map(|b| json!({ "x": b.x, "y": b.y, "w": b.w, "h": b.h }));
         json!({ "bounds": bounds, "maximized": self.maximized,
-            "screen": self.screen.and_then(screen_name) })
+            "screen": self.screen.and_then(screen_name),
+            "detail_height": self.detail_height })
     }
 
     fn from_json(value: &Value) -> Self {
@@ -138,6 +140,11 @@ impl WindowState {
                 .get("screen")
                 .and_then(Value::as_str)
                 .and_then(screen_from_name),
+            detail_height: value
+                .get("detail_height")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32)
+                .filter(|v| v.is_finite() && *v > 0.0),
         }
     }
 }
@@ -217,6 +224,7 @@ mod tests {
             bounds: Some(Rect::new(10.5, 20.0, 900.0, 700.0)),
             maximized: true,
             screen: Some(Screen::Rss),
+            detail_height: Some(320.0),
         };
         state.save(&path).unwrap();
         assert_eq!(WindowState::load(&path), state);

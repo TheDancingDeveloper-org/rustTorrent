@@ -9,8 +9,8 @@ use rtbit_ui_core::{Connection, Screen, Snapshot, StatusFilter};
 
 use fluent_core::ThemeProvider as _;
 use fluent_layout::{
-    ContextMenuItem, MenuBar, MenuItemDef, MessageBar, MessageDialog, MessageIntent, ModalSize,
-    Toast, ToastStack, Toolbar, ToolbarItem,
+    ContextMenuItem, MenuBar, MenuItemDef, MessageBar, MessageIntent, ModalSize, ModalStack, Toast,
+    ToastStack, Toolbar, ToolbarItem,
 };
 use fluent_primitives::{Button, ButtonAppearance, Divider, Label, LabelSize};
 
@@ -92,6 +92,132 @@ impl Render for SidebarDrag {
 /// A sidebar width the user may drag to, clamped to sensible bounds.
 fn clamp_sidebar_width(width: f32) -> f32 {
     width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+}
+
+/// Enriched "About rustTorrent" modal with version, build/system info, license,
+/// repository link, credits, and a one-click copy-build-info button.
+struct AboutDialog {
+    copied: bool,
+}
+
+impl AboutDialog {
+    fn build_info_text() -> String {
+        let profile = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
+        format!(
+            "rustTorrent v{}\nPlatform: {}-{}\nProfile: {}\nLicense: Apache-2.0\nRepository: https://github.com/TheDancingDeveloper-org/rustTorrent",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            profile,
+        )
+    }
+
+    fn show(cx: &mut App) {
+        let entity = cx.new(|_| Self { copied: false });
+        ModalStack::push(entity.into(), ModalSize::Fit, cx);
+    }
+}
+
+impl Render for AboutDialog {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let profile = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        };
+        let copy_label = if self.copied {
+            "Copied!"
+        } else {
+            "Copy build info"
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(px(420.0))
+            .p_5()
+            .bg(colors.surface)
+            .text_color(colors.on_neutral)
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(colors.stroke_neutral)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(Label::new("About rustTorrent").size(LabelSize::Title))
+                    .child(
+                        Label::new(format!("Version {} ({profile})", env!("CARGO_PKG_VERSION")))
+                            .size(LabelSize::Body)
+                            .color(colors.on_subtle),
+                    ),
+            )
+            .child(Divider::horizontal())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Label::new(format!(
+                            "Platform: {} ({})",
+                            std::env::consts::OS,
+                            std::env::consts::ARCH
+                        ))
+                        .size(LabelSize::Caption),
+                    )
+                    .child(Label::new("License: Apache-2.0").size(LabelSize::Caption))
+                    .child(
+                        Label::new(
+                            "Repository: https://github.com/TheDancingDeveloper-org/rustTorrent",
+                        )
+                        .size(LabelSize::Caption)
+                        .color(colors.on_subtle),
+                    )
+                    .child(
+                        Label::new(
+                            "Built with Rust, librtbit, GPUI, fluent-gpui, Tokio, and Axum.",
+                        )
+                        .size(LabelSize::Caption)
+                        .color(colors.on_subtle),
+                    ),
+            )
+            .child(Divider::horizontal())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("about-copy-info")
+                            .label(copy_label)
+                            .appearance(ButtonAppearance::Neutral)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    Self::build_info_text(),
+                                ));
+                                this.copied = true;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("about-close")
+                            .label("Close")
+                            .appearance(ButtonAppearance::Accent)
+                            .on_click(|_, _, cx| {
+                                ModalStack::pop(cx);
+                            }),
+                    ),
+            )
+    }
 }
 
 /// Width of the filter box at the right end of the toolbar.
@@ -686,18 +812,12 @@ impl Shell {
             Command::ShowTorrents => self.select_screen("torrents", cx),
             Command::ShowRss => self.select_screen("rss", cx),
             Command::ShowSettings | Command::OpenSettings => self.select_screen("settings", cx),
-            Command::DesktopSettings => {
-                self.select_screen("settings", cx);
-                self.settings
-                    .update(cx, |settings, cx| settings.select_tab("desktop", cx));
+            Command::NewCategory => {
+                self.select_screen("torrents", cx);
+                self.main.update(cx, |m, cx| m.open_new_category_dialog(cx));
             }
             Command::About => {
-                MessageDialog::new(
-                    "About rustTorrent",
-                    format!("rustTorrent {}", env!("CARGO_PKG_VERSION")),
-                )
-                .dismiss_label("Close")
-                .show(ModalSize::Fit, cx);
+                AboutDialog::show(cx);
             }
             // The same path as the tray's Quit: stop the managed engine, then exit. Deferred
             // because quit reads this shell, which is being updated now.
@@ -1981,7 +2101,7 @@ mod tests {
             Command::SelectAll,
             Command::Refresh,
             Command::OpenSettings,
-            Command::DesktopSettings,
+            Command::NewCategory,
             Command::ShowTorrents,
             Command::ShowRss,
             Command::ShowSettings,
@@ -2061,10 +2181,10 @@ mod tests {
             );
         }
         shell.update(vcx, |s, cx| s.run_command(Command::ShowTorrents, cx));
-        shell.update(vcx, |s, cx| s.run_command(Command::DesktopSettings, cx));
+        shell.update(vcx, |s, cx| s.run_command(Command::OpenSettings, cx));
         assert_eq!(shell.read_with(vcx, |s, _| s.screen()), Screen::Settings);
         let tab = shell.read_with(vcx, |s, cx| s.settings.read(cx).tab());
-        assert_eq!(tab, crate::screens::settings::SettingsTab::Desktop);
+        assert_eq!(tab, crate::screens::settings::SettingsTab::General);
     }
 
     #[gpui::test]
@@ -2391,7 +2511,7 @@ mod tests {
             Command::ShowRss,
             Command::ShowTorrents,
             Command::OpenSettings,
-            Command::DesktopSettings,
+            Command::NewCategory,
         ] {
             shell.update(cx, |s, cx| s.run_command(command, cx));
             assert_eq!(

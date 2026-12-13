@@ -6,8 +6,9 @@
 //! [`plan_web_ui`](crate::local::plan_web_ui), asks the user to confirm, then hands the plan to
 //! [`LocalDaemon::apply`](crate::local::LocalDaemon::apply).
 
+use crate::widgets::toggle_switch::ToggleSwitch as Switch;
 use fluent_layout::{MessageBar, MessageIntent};
-use fluent_primitives::{Button, ButtonAppearance, Field, Label, Switch, TextInput};
+use fluent_primitives::{Button, ButtonAppearance, Field, Label, TextInput};
 use gpui::{App, AsyncApp, ClickEvent, Context, Div, Entity, WeakEntity, Window, div, prelude::*};
 
 use super::settings::{SettingsEvent, SettingsScreen};
