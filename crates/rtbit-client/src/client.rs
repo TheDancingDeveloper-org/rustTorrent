@@ -155,6 +155,83 @@ impl Client {
             .await
     }
 
+    /// `POST /torrents/{id}/{toggle}` with `{"enabled": ..}`.
+    pub async fn set_torrent_toggle(
+        &mut self,
+        id: u64,
+        toggle: crate::types::TorrentToggle,
+        enabled: bool,
+    ) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/{}", toggle.route()),
+            &serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+    }
+
+    /// `POST /torrents/{id}/reannounce`. Announces to every tracker now.
+    pub async fn reannounce_torrent(&mut self, id: u64) -> Result<(), Error> {
+        self.authed_post_empty(&format!("torrents/{id}/reannounce"))
+            .await
+    }
+
+    /// `POST /torrents/{id}/queue/{top|up|down|bottom}`.
+    pub async fn move_in_queue(
+        &mut self,
+        id: u64,
+        movement: crate::types::QueueMove,
+    ) -> Result<(), Error> {
+        self.authed_post_empty(&format!("torrents/{id}/queue/{}", movement.route()))
+            .await
+    }
+
+    /// `GET /torrents/{id}/limits`.
+    pub async fn torrent_rate_limits(
+        &mut self,
+        id: u64,
+    ) -> Result<crate::types::TorrentRateLimits, Error> {
+        self.authed_get(&format!("torrents/{id}/limits")).await
+    }
+
+    /// `GET /torrents/{id}/seed_limits`.
+    pub async fn torrent_share_limits(
+        &mut self,
+        id: u64,
+    ) -> Result<crate::types::TorrentShareLimits, Error> {
+        self.authed_get(&format!("torrents/{id}/seed_limits")).await
+    }
+
+    /// `POST /torrents/{id}/seed_limits`.
+    pub async fn set_torrent_share_limits(
+        &mut self,
+        id: u64,
+        limits: &crate::types::TorrentShareLimits,
+    ) -> Result<(), Error> {
+        self.authed_post_json(&format!("torrents/{id}/seed_limits"), limits)
+            .await
+    }
+
+    /// `GET /torrents/{id}/metadata`: the raw `.torrent` file.
+    pub async fn torrent_file(&mut self, id: u64) -> Result<Vec<u8>, Error> {
+        let path = format!("torrents/{id}/metadata");
+        let response = self.get_once(&path).await?;
+        let response = if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            self.get_once(&path).await?
+        } else {
+            response
+        };
+        let status = response.status();
+        if !status.is_success() {
+            return Err(error_with_body(status, response).await);
+        }
+        response
+            .bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(|err| Error::Unreachable(format!("bad body: {err}")))
+    }
+
     /// `GET /torrents/categories`, sorted by name.
     pub async fn list_categories(&mut self) -> Result<Vec<crate::types::Category>, Error> {
         let map: std::collections::HashMap<String, crate::types::Category> =

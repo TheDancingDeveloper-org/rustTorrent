@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use rtbit_client::{Client, Error};
+use rtbit_client::{Client, Error, QueueMove, TorrentShareLimits, TorrentToggle};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1318,4 +1318,161 @@ async fn resolve_magnet_returns_the_torrent_bytes() {
     client.login("ada", "secret").await.unwrap();
     assert_eq!(client.resolve_magnet(magnet).await.unwrap(), b"d4:infoe");
     server.verify().await;
+}
+
+#[tokio::test]
+async fn toggles_post_enabled_to_their_native_routes() {
+    let server = MockServer::start().await;
+    let mut client = logged_in(&server).await;
+    for (toggle, route, enabled) in [
+        (TorrentToggle::Sequential, "/torrents/4/sequential", true),
+        (
+            TorrentToggle::FirstLastPiece,
+            "/torrents/4/first_last_piece",
+            false,
+        ),
+        (TorrentToggle::ForceStart, "/torrents/4/force_start", true),
+        (
+            TorrentToggle::SuperSeeding,
+            "/torrents/4/super_seeding",
+            false,
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .and(header("authorization", "Bearer access-1"))
+            .and(body_json(serde_json::json!({ "enabled": enabled })))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        client.set_torrent_toggle(4, toggle, enabled).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn reannounce_and_queue_moves_post_the_native_routes() {
+    let server = MockServer::start().await;
+    let mut client = logged_in(&server).await;
+    for route in [
+        "/torrents/4/reannounce",
+        "/torrents/4/queue/top",
+        "/torrents/4/queue/up",
+        "/torrents/4/queue/down",
+        "/torrents/4/queue/bottom",
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    client.reannounce_torrent(4).await.unwrap();
+    for movement in [
+        QueueMove::Top,
+        QueueMove::Up,
+        QueueMove::Down,
+        QueueMove::Bottom,
+    ] {
+        client.move_in_queue(4, movement).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn per_torrent_limits_read_and_write() {
+    let server = MockServer::start().await;
+    let mut client = logged_in(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/torrents/4/limits"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(r#"{"download_bps":1024}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/torrents/4/seed_limits"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"ratio_limit":1.5,"time_limit_secs":null,"inactive_time_limit_secs":60}"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/torrents/4/limits"))
+        .and(body_json(
+            serde_json::json!({ "download_bps": null, "upload_bps": 2048 }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/torrents/4/seed_limits"))
+        .and(body_json(serde_json::json!({
+            "ratio_limit": 2.0,
+            "time_limit_secs": null,
+            "inactive_time_limit_secs": 0
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let rate = client.torrent_rate_limits(4).await.unwrap();
+    assert_eq!(rate.download_bps, Some(1024));
+    assert_eq!(rate.upload_bps, None);
+    let share = client.torrent_share_limits(4).await.unwrap();
+    assert_eq!(share.ratio_limit, Some(1.5));
+    assert_eq!(share.inactive_time_limit_secs, Some(60));
+    client
+        .set_torrent_rate_limits(4, None, Some(2048))
+        .await
+        .unwrap();
+    client
+        .set_torrent_share_limits(
+            4,
+            &TorrentShareLimits {
+                ratio_limit: Some(2.0),
+                time_limit_secs: None,
+                inactive_time_limit_secs: Some(0),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn torrent_file_returns_the_raw_bytes() {
+    let server = MockServer::start().await;
+    let mut client = logged_in(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/torrents/4/metadata"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(b"d4:infod4:name1:aee".to_vec(), "application/x-bittorrent"),
+        )
+        .mount(&server)
+        .await;
+    assert_eq!(
+        client.torrent_file(4).await.unwrap(),
+        b"d4:infod4:name1:aee"
+    );
+}
+
+#[test]
+fn list_flags_parse_and_default_when_absent() {
+    let list: rtbit_client::TorrentList = serde_json::from_str(
+        r#"{"torrents":[
+            {"id":1,"info_hash":"a","name":"a","output_folder":"/d",
+             "flags":{"sequential":true,"first_last_piece":false,"force_start":true,"super_seeding":false,"queue_position":3}},
+            {"id":2,"info_hash":"b","name":"b","output_folder":"/d"}
+        ],"total":2}"#,
+    )
+    .unwrap();
+    let flags = list.torrents[0].flags.unwrap();
+    assert!(flags.sequential && flags.force_start && !flags.super_seeding);
+    assert_eq!(flags.queue_position, 3);
+    assert!(TorrentToggle::Sequential.is_on(&flags));
+    assert!(list.torrents[1].flags.is_none());
 }
