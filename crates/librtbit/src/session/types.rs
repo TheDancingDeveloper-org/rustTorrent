@@ -162,6 +162,15 @@ pub struct AddTorrentOptions {
     /// is the save path itself.
     #[serde(default)]
     pub output_folder_root_from_name: bool,
+    /// Incomplete-download directory: the torrent downloads here and its data
+    /// moves to the save path when it completes. Unset falls back to the
+    /// category's download path, then the session's incomplete folder, for a
+    /// torrent placed by the defaults.
+    #[serde(default)]
+    pub download_path: Option<String>,
+    /// Automatic torrent management. Unset uses the session default.
+    #[serde(default)]
+    pub auto_tmm: Option<bool>,
     /// Sub-folder within session's default output folder. Will error if "output_folder" if also set.
     /// By default, multi-torrent files are downloaded to a sub-folder.
     pub sub_folder: Option<String>,

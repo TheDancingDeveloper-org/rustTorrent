@@ -17,13 +17,13 @@ pub use types::{
     AutobrrRelease, AutobrrVerdict, BulkEditFailure, BulkEditResponse, Category, CategoryBody,
     CategoryLimits, ConnectionFamily, ConnectionKindStats, Connections, ContentLayout,
     DownloadsConfig, EncryptionMode, FoldersConfig, HookActionConfig, IpFilterConfig, LiveSnapshot,
-    LiveSpeeds, NetworkConfig, NetworkSettings, OnCompleteConfig, PeerCounts, PeerList,
-    PeerTransport, PeerView, PieceProgress, ProxyConfig, QueueConfig, QueueMove, RateLimits, Role,
-    RssFeed, RssItem, RssRule, RssRuleBody, RssRuleEpisode, RssSnapshot, SavedNetworkStatus,
-    SeedLimits, SessionCounters, SessionStats, SettingsSnapshot, ShareLimitAction, Speed,
-    TimeRemaining, TokenPair, Torrent, TorrentFile, TorrentFlags, TorrentList, TorrentRateLimits,
-    TorrentShareLimits, TorrentState, TorrentStats, TorrentToggle, TrackerList, TrackerState,
-    TrackerStatus, WatchFileAction, WatchFolder,
+    LiveSpeeds, MoveProgress, NetworkConfig, NetworkSettings, OnCompleteConfig, PeerCounts,
+    PeerList, PeerTransport, PeerView, PieceProgress, ProxyConfig, QueueConfig, QueueMove,
+    RateLimits, Role, RssFeed, RssItem, RssRule, RssRuleBody, RssRuleEpisode, RssSnapshot,
+    SavedNetworkStatus, SeedLimits, SessionCounters, SessionStats, SettingsSnapshot,
+    ShareLimitAction, Speed, TimeRemaining, TokenPair, Torrent, TorrentFile, TorrentFlags,
+    TorrentList, TorrentRateLimits, TorrentShareLimits, TorrentState, TorrentStats, TorrentToggle,
+    TrackerList, TrackerState, TrackerStatus, WatchFileAction, WatchFolder,
 };
 
 /// Caps for `AdvancedConfig`, matching the daemon's limits.

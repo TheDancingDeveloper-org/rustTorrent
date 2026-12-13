@@ -53,6 +53,11 @@ pub fn is_missing_files(stats: Option<&rtbit_client::TorrentStats>) -> bool {
 pub fn row_state_label(stats: Option<&rtbit_client::TorrentStats>) -> String {
     if is_missing_files(stats) {
         "Files missing".to_owned()
+    } else if let Some(moving) = stats.and_then(|s| s.moving.as_ref()) {
+        match (moving.moved_bytes.min(moving.total_bytes) * 100).checked_div(moving.total_bytes) {
+            Some(pct) => format!("Moving {pct}%"),
+            None => "Moving".to_owned(),
+        }
     } else if let Some(stats) = stats.filter(|s| s.state == Some(TorrentState::Initializing)) {
         if stats.queued_for_init == Some(true) {
             "Queued for check".to_owned()
@@ -146,6 +151,16 @@ mod tests {
         assert_eq!(row_state_label(Some(&checking)), "Checking 42%");
         checking.queued_for_init = Some(true);
         assert_eq!(row_state_label(Some(&checking)), "Queued for check");
+        let moving = rtbit_client::TorrentStats {
+            state: Some(TorrentState::Paused),
+            moving: Some(rtbit_client::MoveProgress {
+                destination: "/data".into(),
+                total_bytes: 200,
+                moved_bytes: 50,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(row_state_label(Some(&moving)), "Moving 25%");
     }
 
     #[test]

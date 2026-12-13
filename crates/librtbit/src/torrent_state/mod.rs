@@ -326,6 +326,16 @@ pub struct ManagedTorrentShared {
     /// persisted across restarts.
     pub(crate) output_folder_override: RwLock<std::path::PathBuf>,
 
+    /// Per-torrent incomplete-download directory (`setDownloadPath`). While
+    /// the torrent is incomplete its data lives under it; on completion the
+    /// data moves to `pending_save_path`.
+    pub(crate) download_path: RwLock<Option<std::path::PathBuf>>,
+    /// Where the data goes once the download finishes, set while the torrent
+    /// is kept in its download path.
+    pub(crate) pending_save_path: RwLock<Option<std::path::PathBuf>>,
+    /// Progress of an in-flight storage move; `None` when not moving.
+    pub(crate) move_progress: parking_lot::Mutex<Option<stats::MoveProgress>>,
+
     /// Live per-tracker announce status (seeds/peers per tracker etc).
     pub tracker_status: Arc<tracker_comms::TrackerStatusRegistry>,
 
@@ -1135,6 +1145,7 @@ impl ManagedTorrent {
             finished: false,
             live: None,
             queued_for_init: None,
+            moving: self.shared.move_progress.lock().clone(),
         };
 
         resp.uploaded_bytes = self.shared.uploaded_bytes_base.load(Ordering::Relaxed);

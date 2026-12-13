@@ -62,6 +62,13 @@ pub struct SessionSettings {
     /// On-complete hook: auto-extract, command and webhook. Absent means disabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_complete: Option<OnCompleteHook>,
+    /// Session-wide incomplete-download folder ("keep incomplete torrents
+    /// in"). Absent means torrents download straight to their save path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete_folder: Option<PathBuf>,
+    /// Automatic torrent management default for new torrents. Absent means off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_tmm_default: Option<bool>,
     /// Manually banned peer IPs (WebUI `transfer/banPeers`, desktop ban action).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub banned_peers: Vec<std::net::IpAddr>,
@@ -308,6 +315,13 @@ pub struct SerializedTorrent {
     auto_management: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     super_seeding: bool,
+    /// Incomplete-download directory set on the torrent. Absent in older state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    download_path: Option<PathBuf>,
+    /// Save path the data moves to on completion while it sits in the
+    /// download path. Absent when the torrent is already at its save path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_save_path: Option<PathBuf>,
 }
 
 /// The per-torrent speed limits kept in session state. `None` is unlimited.
@@ -363,6 +377,8 @@ impl SerializedTorrent {
             auto_management: self.auto_management,
             super_seeding: self.super_seeding,
             web_seed_urls: self.web_seed_urls.clone(),
+            download_path: self.download_path.clone(),
+            pending_save_path: self.pending_save_path.clone(),
         }
     }
 
@@ -446,6 +462,8 @@ pub(crate) struct RestoredState {
     auto_management: bool,
     super_seeding: bool,
     web_seed_urls: Option<Vec<String>>,
+    download_path: Option<PathBuf>,
+    pending_save_path: Option<PathBuf>,
 }
 
 impl RestoredState {
@@ -481,6 +499,8 @@ impl RestoredState {
         shared
             .super_seeding
             .store(self.super_seeding, std::sync::atomic::Ordering::Relaxed);
+        *shared.download_path.write() = self.download_path;
+        *shared.pending_save_path.write() = self.pending_save_path;
     }
 }
 

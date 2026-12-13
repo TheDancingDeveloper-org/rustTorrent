@@ -4868,6 +4868,7 @@ mod tests {
                 rtbit_client::Category {
                     name: "movies".into(),
                     save_path: Some("/data/movies".into()),
+                    download_path: None,
                     ratio_limit: None,
                     seeding_time_limit: None,
                     inactive_seeding_time_limit: None,
@@ -4876,6 +4877,7 @@ mod tests {
                 rtbit_client::Category {
                     name: "tv".into(),
                     save_path: None,
+                    download_path: None,
                     ratio_limit: None,
                     seeding_time_limit: None,
                     inactive_seeding_time_limit: None,
@@ -4969,6 +4971,7 @@ mod tests {
             screen.defined_categories = vec![rtbit_client::Category {
                 name: "movies".into(),
                 save_path: None,
+                download_path: None,
                 ratio_limit: None,
                 seeding_time_limit: None,
                 inactive_seeding_time_limit: None,
@@ -4989,6 +4992,7 @@ mod tests {
             rtbit_client::Category {
                 name: "movies".into(),
                 save_path: Some("/data/movies".into()),
+                download_path: None,
                 ratio_limit: None,
                 seeding_time_limit: None,
                 inactive_seeding_time_limit: None,
@@ -4997,6 +5001,7 @@ mod tests {
             rtbit_client::Category {
                 name: "tv".into(),
                 save_path: None,
+                download_path: None,
                 ratio_limit: None,
                 seeding_time_limit: None,
                 inactive_seeding_time_limit: None,
@@ -5018,6 +5023,7 @@ mod tests {
         let categories = vec![rtbit_client::Category {
             name: "movies".into(),
             save_path: Some("/data/movies".into()),
+            download_path: None,
             ratio_limit: None,
             seeding_time_limit: None,
             inactive_seeding_time_limit: None,

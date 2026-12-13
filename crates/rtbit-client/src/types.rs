@@ -230,6 +230,20 @@ pub struct TorrentStats {
     /// hashing. Absent otherwise.
     #[serde(default)]
     pub queued_for_init: Option<bool>,
+    /// Set while the torrent's storage is being moved.
+    #[serde(default)]
+    pub moving: Option<MoveProgress>,
+}
+
+/// Progress of a storage move.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct MoveProgress {
+    #[serde(default)]
+    pub destination: String,
+    #[serde(default)]
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub moved_bytes: u64,
 }
 
 /// One row of `GET /torrents`. Extra daemon fields are ignored.
@@ -991,6 +1005,13 @@ pub struct IpFilterConfig {
 pub struct FoldersConfig {
     pub download_folder: String,
     pub completed_folder: Option<String>,
+    /// Keep incomplete torrents here; they move to their save path when done.
+    #[serde(default)]
+    pub incomplete_folder: Option<String>,
+    /// Automatic torrent management default for new torrents. Absent on a
+    /// write leaves it unchanged.
+    #[serde(default)]
+    pub auto_tmm_default: Option<bool>,
 }
 
 /// `GET /torrents/limits`. `None` is unlimited.
@@ -1235,6 +1256,9 @@ pub struct Category {
     pub name: String,
     #[serde(default)]
     pub save_path: Option<String>,
+    /// Incomplete-download directory for the category's torrents.
+    #[serde(default)]
+    pub download_path: Option<String>,
     #[serde(default)]
     pub ratio_limit: Option<f64>,
     #[serde(default, deserialize_with = "secs_or_duration")]
@@ -1265,6 +1289,8 @@ pub struct CategoryBody {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ratio_limit: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1324,6 +1350,7 @@ impl CategoryLimits {
         CategoryBody {
             name: name.to_owned(),
             save_path,
+            download_path: None,
             ratio_limit: self.ratio,
             seeding_time_limit: self.seeding_minutes.map(|m| m * 60),
             inactive_seeding_time_limit: self.inactive_minutes.map(|m| m * 60),

@@ -48,6 +48,9 @@ pub(super) fn qbit_state_for(
     queued: bool,
     forced: bool,
 ) -> &'static str {
+    if stats.moving.is_some() {
+        return "moving";
+    }
     if matches!(stats.state, TorrentStatsState::Paused)
         && stats
             .error
@@ -228,7 +231,13 @@ pub(super) fn build_torrent_info(
         content_path,
         dl_limit: qbit_torrent_limit(limits.download_bps),
         dlspeed: dl_speed,
-        download_path: String::new(),
+        download_path: handle
+            .shared()
+            .download_path
+            .read()
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         downloaded: stats.progress_bytes,
         downloaded_session: 0,
         eta,

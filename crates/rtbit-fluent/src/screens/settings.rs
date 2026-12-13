@@ -139,6 +139,7 @@ pub struct SettingsDraft {
     pub ip_filter: String,
     pub download_folder: String,
     pub completed_folder: String,
+    pub incomplete_folder: String,
     pub download_bps: String,
     pub upload_bps: String,
     pub peer_limit: String,
@@ -204,6 +205,7 @@ impl SettingsDraft {
             ip_filter: snap.ip_filter.filter.clone(),
             download_folder: snap.folders.download_folder.clone(),
             completed_folder: snap.folders.completed_folder.clone().unwrap_or_default(),
+            incomplete_folder: snap.folders.incomplete_folder.clone().unwrap_or_default(),
             download_bps: opt_num(snap.limits.download_bps),
             upload_bps: opt_num(snap.limits.upload_bps),
             peer_limit: opt_num(snap.limits.peer_limit),
@@ -558,6 +560,8 @@ impl SettingsDraft {
         let folders = FoldersConfig {
             download_folder: self.download_folder.trim().to_owned(),
             completed_folder: non_empty(&self.completed_folder),
+            incomplete_folder: non_empty(&self.incomplete_folder),
+            auto_tmm_default: base.folders.auto_tmm_default,
         };
         if folders != base.folders {
             out.folders = Some(folders);
@@ -824,6 +828,7 @@ struct Form {
     proxy_edit: Entity<TextInput>,
     download_folder: Entity<TextInput>,
     completed_folder: Entity<TextInput>,
+    incomplete_folder: Entity<TextInput>,
     download_bps: Entity<TextInput>,
     upload_bps: Entity<TextInput>,
     peer_limit: Entity<TextInput>,
@@ -869,6 +874,7 @@ impl Form {
         let proxy_edit = input();
         let download_folder = input();
         let completed_folder = input();
+        let incomplete_folder = input();
         let download_bps = input();
         let upload_bps = input();
         let peer_limit = input();
@@ -908,6 +914,7 @@ impl Form {
             proxy_edit,
             download_folder,
             completed_folder,
+            incomplete_folder,
             download_bps,
             upload_bps,
             peer_limit,
@@ -937,7 +944,7 @@ impl Form {
 
     /// Copy a draft into the inputs (a load).
     fn write(&self, draft: &SettingsDraft, cx: &mut Context<SettingsScreen>) {
-        let pairs: [(&Entity<TextInput>, &str); 35] = [
+        let pairs: [(&Entity<TextInput>, &str); 36] = [
             (&self.excluded_names, &draft.excluded_names),
             (&self.auto_trackers, &draft.auto_trackers),
             (&self.max_active_downloads, &draft.max_active_downloads),
@@ -959,6 +966,7 @@ impl Form {
             (&self.ip_filter, &draft.ip_filter),
             (&self.download_folder, &draft.download_folder),
             (&self.completed_folder, &draft.completed_folder),
+            (&self.incomplete_folder, &draft.incomplete_folder),
             (&self.download_bps, &draft.download_bps),
             (&self.upload_bps, &draft.upload_bps),
             (&self.peer_limit, &draft.peer_limit),
@@ -1118,6 +1126,7 @@ impl SettingsScreen {
             ip_filter: text(&self.form.ip_filter),
             download_folder: text(&self.form.download_folder),
             completed_folder: text(&self.form.completed_folder),
+            incomplete_folder: text(&self.form.incomplete_folder),
             download_bps: text(&self.form.download_bps),
             upload_bps: text(&self.form.upload_bps),
             peer_limit: text(&self.form.peer_limit),
@@ -2151,6 +2160,17 @@ impl SettingsScreen {
                             "completed_folder",
                         )
                         .helper_text("Optional. Finished torrents move here."),
+                    )
+                    .child(
+                        text_field(
+                            "Incomplete folder",
+                            &self.form.incomplete_folder,
+                            errors,
+                            "incomplete_folder",
+                        )
+                        .helper_text(
+                            "Optional. Torrents download here and move to their save path when done.",
+                        ),
                     ),
             ),
             SettingsTab::Downloads => col().child(
@@ -2543,6 +2563,7 @@ mod tests {
             folders: FoldersConfig {
                 download_folder: "/downloads".into(),
                 completed_folder: None,
+                ..FoldersConfig::default()
             },
             network: NetworkConfig {
                 listen_port: Some(6881),
@@ -2601,6 +2622,7 @@ mod tests {
             Some(FoldersConfig {
                 download_folder: "/data".into(),
                 completed_folder: None,
+                ..FoldersConfig::default()
             })
         );
         assert!(changes.limits.is_none());

@@ -20,6 +20,7 @@ pub struct CategoryDialog {
     name: String,
     name_input: Entity<TextInput>,
     save_path_input: Entity<TextInput>,
+    download_path_input: Entity<TextInput>,
     ratio: Entity<TextInput>,
     seeding: Entity<TextInput>,
     inactive: Entity<TextInput>,
@@ -54,6 +55,9 @@ impl CategoryDialog {
         let save_path = current
             .and_then(|c| c.save_path.clone())
             .unwrap_or_default();
+        let download_path = current
+            .and_then(|c| c.download_path.clone())
+            .unwrap_or_default();
         Self {
             creating: false,
             name: name.clone(),
@@ -62,6 +66,11 @@ impl CategoryDialog {
                 TextInput::new()
                     .placeholder("Default save path")
                     .value(save_path)
+            }),
+            download_path_input: cx.new(|_| {
+                TextInput::new()
+                    .placeholder("Download here while incomplete")
+                    .value(download_path)
             }),
             ratio: cx.new(|_| TextInput::new().placeholder("use global").value(ratio)),
             seeding: cx.new(|_| TextInput::new().placeholder("use global").value(seeding)),
@@ -78,6 +87,8 @@ impl CategoryDialog {
             name: String::new(),
             name_input: cx.new(|_| TextInput::new().placeholder("Category name")),
             save_path_input: cx.new(|_| TextInput::new().placeholder("Default save path")),
+            download_path_input: cx
+                .new(|_| TextInput::new().placeholder("Download here while incomplete")),
             ratio: cx.new(|_| TextInput::new().placeholder("use global")),
             seeding: cx.new(|_| TextInput::new().placeholder("use global")),
             inactive: cx.new(|_| TextInput::new().placeholder("use global")),
@@ -120,6 +131,8 @@ impl CategoryDialog {
         ) {
             Ok(mut body) => {
                 body.share_limit_action = self.action;
+                let text = self.download_path_input.read(cx).text().trim().to_owned();
+                body.download_path = (!text.is_empty()).then_some(text);
                 self.submitted = true;
                 self.error = None;
                 cx.emit(CategoryDialogEvent::Submit(body));
@@ -187,6 +200,10 @@ impl Render for CategoryDialog {
             .child(field(
                 "Default save path (optional)",
                 self.save_path_input.clone(),
+            ))
+            .child(field(
+                "Incomplete download path (optional)",
+                self.download_path_input.clone(),
             ))
             .child(field("Ratio limit (blank = global)", self.ratio.clone()))
             .child(field(

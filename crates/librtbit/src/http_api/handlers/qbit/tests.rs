@@ -1186,6 +1186,154 @@ async fn session_set_location_pauses_live_torrent_and_resumes_it() {
 }
 
 #[tokio::test]
+async fn session_set_location_copies_live_torrent_across_filesystems() {
+    let (_state, session, output) = qbit_state().await;
+    let payload = vec![0x5a; 48 * 1024];
+    std::fs::write(output.path().join("payload.bin"), &payload).unwrap();
+    let handle = add_single_file_torrent(&session, output.path(), false, Vec::new()).await;
+    assert!(handle.live().is_some(), "torrent should be live");
+    // Act as if the new root were on another volume.
+    session
+        .force_copy_fallback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let rel = handle
+        .with_metadata(|m| m.file_infos[0].relative_filename.clone())
+        .unwrap();
+    let new_root = output.path().join("other-volume");
+    session
+        .set_location(&handle, new_root.clone())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(new_root.join(&rel)).unwrap(), payload);
+    assert!(!output.path().join(&rel).exists(), "source is deleted");
+    assert_eq!(handle.output_folder(), new_root);
+    assert!(handle.stats().moving.is_none(), "move progress is cleared");
+    assert!(!handle.is_paused(), "torrent resumes after the move");
+    // No recheck: the torrent is still complete.
+    handle.wait_until_initialized().await.unwrap();
+    assert!(handle.stats().finished);
+}
+
+#[tokio::test]
+async fn download_path_stages_incomplete_torrent_and_clearing_moves_it_back() {
+    let (_state, session, output) = qbit_state().await;
+    let src = output.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("payload.bin"), vec![0x33; 32 * 1024]).unwrap();
+    let torrent = create_torrent(
+        &src,
+        CreateTorrentOptions {
+            piece_length: Some(16_384),
+            ..Default::default()
+        },
+        &BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap()
+    .as_bytes()
+    .unwrap()
+    .to_vec();
+    // A torrent made from a directory is multi-file: it keeps its `src`
+    // folder under both the save path and the download path.
+    let save = output.path().join("save");
+    let incomplete_root = output.path().join("incomplete");
+    let incomplete = incomplete_root.join("src");
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent),
+            Some(AddTorrentOptions {
+                paused: true,
+                overwrite: true,
+                output_folder: Some(save.to_string_lossy().into_owned()),
+                download_path: Some(incomplete_root.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    assert_eq!(
+        handle.output_folder(),
+        incomplete,
+        "stages in the download path"
+    );
+    assert_eq!(
+        handle.shared().pending_save_path.read().clone(),
+        Some(save.clone())
+    );
+
+    // A new save path while staged only retargets the completion move.
+    let save2 = output.path().join("save2").join("src");
+    session.set_save_path(&handle, save2.clone()).await.unwrap();
+    assert_eq!(handle.output_folder(), incomplete);
+    assert_eq!(
+        handle.shared().pending_save_path.read().clone(),
+        Some(save2.clone())
+    );
+
+    // Clearing the download path moves the data to the save path.
+    session.set_download_path(&handle, None).await.unwrap();
+    assert_eq!(handle.output_folder(), save2);
+    assert!(handle.shared().pending_save_path.read().is_none());
+    assert!(handle.shared().download_path.read().is_none());
+
+    // Setting one again stages it there.
+    session
+        .set_download_path(&handle, Some(incomplete_root.clone()))
+        .await
+        .unwrap();
+    assert_eq!(handle.output_folder(), incomplete);
+    assert_eq!(
+        handle.shared().pending_save_path.read().clone(),
+        Some(save2)
+    );
+}
+
+#[tokio::test]
+async fn auto_management_follows_category_save_path() {
+    let (state, session, output) = qbit_state().await;
+    let data = output.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("payload.bin"), vec![0x44; 32 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, &data, true, Vec::new()).await;
+    let rel = handle
+        .with_metadata(|m| m.file_infos[0].relative_filename.clone())
+        .unwrap();
+    let movies_root = output.path().join("movies");
+    // Multi-file (made from a directory): keeps its `data` folder.
+    let movies = movies_root.join("data");
+    let api = &state.api_state.api;
+    api.api_create_or_edit_category("movies".into(), Some(movies_root), Default::default())
+        .await
+        .unwrap();
+    *handle.shared().category.write() = Some("movies".into());
+
+    session.set_auto_management(&handle, true).await.unwrap();
+    assert_eq!(handle.output_folder(), movies);
+    assert!(movies.join(&rel).exists());
+
+    // Editing the category's save path moves its auto-managed torrents.
+    let films_root = output.path().join("films");
+    let films = films_root.join("data");
+    api.api_create_or_edit_category("movies".into(), Some(films_root), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(handle.output_folder(), films);
+    assert!(films.join(&rel).exists());
+    assert!(!movies.join(&rel).exists());
+
+    // A manual torrent stays put when the category path changes again.
+    session.set_auto_management(&handle, false).await.unwrap();
+    let other = output.path().join("other");
+    api.api_create_or_edit_category("movies".into(), Some(other), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(handle.output_folder(), films);
+}
+
+#[tokio::test]
 async fn session_rename_files_works_on_live_torrent_and_reports_renames() {
     let (_state, session, output) = qbit_state().await;
     std::fs::write(output.path().join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
@@ -2042,6 +2190,7 @@ fn incomplete_read_only_payload_reports_missing_files() {
         finished: false,
         live: None,
         queued_for_init: None,
+        moving: None,
     };
     let mut checking = stats(None);
     checking.state = TorrentStatsState::Initializing;

@@ -90,6 +90,8 @@ impl TorrentsTableRecord {
                 comment: None,
                 auto_management: false,
                 super_seeding: false,
+                download_path: None,
+                pending_save_path: None,
                 added_on: None,
                 completion_on: None,
                 queued: self.queued,

@@ -199,6 +199,8 @@ impl JsonSessionPersistenceStore {
                 .shared()
                 .super_seeding
                 .load(std::sync::atomic::Ordering::Relaxed),
+            download_path: torrent.shared().download_path.read().clone(),
+            pending_save_path: torrent.shared().pending_save_path.read().clone(),
             added_on: Some(torrent.shared().added_on),
             completion_on: match torrent
                 .shared()
@@ -595,6 +597,8 @@ mod tests {
                 ..Default::default()
             }),
             on_complete: None,
+            incomplete_folder: Some(dir.path().join("incomplete")),
+            auto_tmm_default: Some(true),
             banned_peers: vec!["10.1.2.3".parse().unwrap(), "2001:db8::7".parse().unwrap()],
             downloads: Some(crate::session::DownloadsSettings {
                 excluded_file_names: vec!["*.nfo".to_owned()],

@@ -12,6 +12,9 @@ pub struct TorrentCategory {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save_path: Option<PathBuf>,
+    /// Incomplete-download directory for torrents in this category.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ratio_limit: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +81,7 @@ impl CategoryManager {
             TorrentCategory {
                 name,
                 save_path,
+                download_path: None,
                 ratio_limit: limits.max_ratio,
                 seeding_time_limit: limits.max_seeding_time,
                 inactive_seeding_time_limit: limits.max_inactive_seeding_time,
@@ -102,6 +106,17 @@ impl CategoryManager {
                 cat.seeding_time_limit = limits.max_seeding_time;
                 cat.inactive_seeding_time_limit = limits.max_inactive_seeding_time;
                 cat.share_limit_action = limits.action;
+                Ok(())
+            }
+            None => bail!("category '{name}' does not exist"),
+        }
+    }
+
+    /// Set the category's incomplete-download directory (`None` clears it).
+    pub fn set_download_path(&self, name: &str, path: Option<PathBuf>) -> anyhow::Result<()> {
+        match self.categories.write().get_mut(name) {
+            Some(cat) => {
+                cat.download_path = path;
                 Ok(())
             }
             None => bail!("category '{name}' does not exist"),

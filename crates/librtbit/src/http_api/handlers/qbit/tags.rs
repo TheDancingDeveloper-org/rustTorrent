@@ -165,7 +165,73 @@ pub(super) async fn h_torrents_set_location(
         let Ok(handle) = api.mgr_handle(idx) else {
             continue;
         };
-        if let Err(error) = api.session().set_location(&handle, new_root.clone()).await {
+        // A cross-filesystem move copies in the background, shown as moving.
+        if let Err(error) = api
+            .session()
+            .spawn_set_location(&handle, new_root.clone())
+            .await
+        {
+            last_error = Some(error);
+        }
+    }
+    match last_error {
+        Some(error) => rename_conflict(error),
+        None => (StatusCode::OK, "Ok.").into_response(),
+    }
+}
+
+/// `torrents/setSavePath`: like `setLocation`, but a torrent still in its
+/// download path only has its save path retargeted.
+pub(super) async fn h_torrents_set_save_path(
+    State(state): State<Arc<QbitState>>,
+    body: Bytes,
+) -> axum::response::Response {
+    let form: SetLocationForm = serde_urlencoded::from_bytes(&body).unwrap_or_default();
+    let api = &state.api_state.api;
+    let location = form.location.trim();
+    if location.is_empty() {
+        return qbit_error(StatusCode::BAD_REQUEST, "path is required");
+    }
+    let new_root = PathBuf::from(location);
+    if let Err(error) = api.validate_download_location(&new_root) {
+        return qbit_error(StatusCode::BAD_REQUEST, error.to_string());
+    }
+    let mut last_error = None;
+    for idx in resolve_hashes(api, &form.hashes) {
+        let Ok(handle) = api.mgr_handle(idx) else {
+            continue;
+        };
+        if let Err(error) = api.session().set_save_path(&handle, new_root.clone()).await {
+            last_error = Some(error);
+        }
+    }
+    match last_error {
+        Some(error) => rename_conflict(error),
+        None => (StatusCode::OK, "Ok.").into_response(),
+    }
+}
+
+/// `torrents/setDownloadPath` (`id`, `path`): set the incomplete-download
+/// directory. An empty path clears it, moving unfinished data to its save path.
+pub(super) async fn h_torrents_set_download_path(
+    State(state): State<Arc<QbitState>>,
+    body: Bytes,
+) -> axum::response::Response {
+    let form: SetLocationForm = serde_urlencoded::from_bytes(&body).unwrap_or_default();
+    let api = &state.api_state.api;
+    let location = form.location.trim();
+    let path = (!location.is_empty()).then(|| PathBuf::from(location));
+    if let Some(path) = &path
+        && let Err(error) = api.validate_download_location(path)
+    {
+        return qbit_error(StatusCode::BAD_REQUEST, error.to_string());
+    }
+    let mut last_error = None;
+    for idx in resolve_hashes(api, &form.hashes) {
+        let Ok(handle) = api.mgr_handle(idx) else {
+            continue;
+        };
+        if let Err(error) = api.session().set_download_path(&handle, path.clone()).await {
             last_error = Some(error);
         }
     }

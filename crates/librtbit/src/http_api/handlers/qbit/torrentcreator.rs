@@ -140,6 +140,9 @@ pub(super) struct QbitCategory {
     pub(super) name: String,
     #[serde(rename = "savePath")]
     pub(super) save_path: String,
+    /// The category's incomplete-download directory; absent when it has none.
+    #[serde(rename = "downloadPath", skip_serializing_if = "Option::is_none")]
+    pub(super) download_path: Option<String>,
     #[serde(rename = "ratioLimit")]
     pub(super) ratio_limit: f64,
     #[serde(rename = "seedingTimeLimit")]
