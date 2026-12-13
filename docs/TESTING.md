@@ -106,6 +106,29 @@ The harness (`harness.rs`) provides `Daemon` (lifecycle), `StubTracker`
 `create_torrent_file` (bencode with SHA1 piece hashing), and
 `create_test_payload` (deterministic data with known SHA256).
 
+### Live-network ISO tests
+
+`test_live_iso.rs` runs the same API against the public swarm, using the
+official Debian amd64 netinst `.torrent` (found from Debian's `bt-cd`
+listing). They are `#[ignore]` and also skip unless `RTBIT_E2E_LIVE_ISOS=1`,
+so the merge-queue run above stays offline and deterministic.
+
+| Test | What it covers |
+|---|---|
+| `live_iso_torrent_file_lifecycle` | Add by `.torrent` file; `on_added` / `on_removed` (and, with full download, on-complete) hooks; tracker `Working` and live peers over TCP + uTP with DHT/LSD on; pieces downloaded and marked have; pause holds progress; recheck re-verifies pieces on disk; download rate limit enforced on resume; delete with files |
+| `live_iso_magnet_via_dht` | Bare `magnet:` with no trackers: peers from the DHT, metadata over BEP 9, then pieces downloaded; delete |
+
+```sh
+RTBIT_E2E_LIVE_ISOS=1 cargo nextest run -p rtbit --test api_e2e --run-ignored only \
+  -E 'test(live_iso)' --no-capture --no-default-features --features default-tls
+```
+
+Set `RTBIT_E2E_LIVE_FULL=1` to download the whole ISO (~800 MB) and check its
+SHA-256 against Debian's `SHA256SUMS`. `RTBIT_E2E_LIVE_TORRENT_URL`,
+`RTBIT_E2E_LIVE_SHA256SUMS_URL` and `RTBIT_E2E_LIVE_TIMEOUT_SECS` (default
+300) override the defaults. CI runs them nightly and on demand in
+`.github/workflows/live-iso-e2e.yml`; it is never a required check.
+
 ## WebUI API v2 compatibility: client replay and differential testing
 
 Beyond the shape checks in `qbit_parity.rs`, two layers test the compat API the

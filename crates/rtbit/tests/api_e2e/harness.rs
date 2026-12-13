@@ -65,6 +65,7 @@ pub struct Daemon {
     pub persistence_dir: PathBuf,
     global_args: Vec<String>,
     start_args: Vec<String>,
+    live: bool,
 }
 
 impl Daemon {
@@ -72,6 +73,17 @@ impl Daemon {
     /// --ratelimit-download, --tracker-refresh-interval). `start_args` go after
     /// `server start` (e.g. --completed-folder).
     pub fn start(home: &Path, global_args: &[&str], start_args: &[&str]) -> Self {
+        Self::start_inner(home, global_args, start_args, false)
+    }
+
+    /// Start a daemon for the live-network suite: DHT, LSD and outbound
+    /// fetches stay at their defaults (on), so the daemon can find real peers.
+    /// UPnP stays off; tests must not touch the runner's router.
+    pub fn start_live(home: &Path, global_args: &[&str], start_args: &[&str]) -> Self {
+        Self::start_inner(home, global_args, start_args, true)
+    }
+
+    fn start_inner(home: &Path, global_args: &[&str], start_args: &[&str], live: bool) -> Self {
         let download_dir = home.join("downloads");
         let persistence_dir = home.join("session");
         std::fs::create_dir_all(&download_dir).unwrap();
@@ -79,17 +91,19 @@ impl Daemon {
 
         let log_file = home.join("rtbit.log");
         let mut cmd = rtbit_cmd(home);
-        cmd.args([
-            "--disable-dht",
-            "--disable-dht-persistence",
-            "--disable-upnp-port-forward",
-            "--disable-lsd",
-            "--http-api-listen-addr",
-            "127.0.0.1:0",
-            "--fetch-allowlist",
-            "127.0.0.1,localhost",
-            "--log-file",
-        ]);
+        if live {
+            cmd.args(["--disable-upnp-port-forward"]);
+        } else {
+            cmd.args([
+                "--disable-dht",
+                "--disable-dht-persistence",
+                "--disable-upnp-port-forward",
+                "--disable-lsd",
+                "--fetch-allowlist",
+                "127.0.0.1,localhost",
+            ]);
+        }
+        cmd.args(["--http-api-listen-addr", "127.0.0.1:0", "--log-file"]);
         cmd.arg(&log_file);
         for arg in global_args {
             cmd.arg(arg);
@@ -114,6 +128,7 @@ impl Daemon {
             persistence_dir,
             global_args: global_args.iter().map(|s| s.to_string()).collect(),
             start_args: start_args.iter().map(|s| s.to_string()).collect(),
+            live,
         };
         // Read the actual listening addr from daemon.json once it appears.
         let state_path = daemon.persistence_dir.join("daemon.json");
@@ -181,6 +196,17 @@ impl Daemon {
         client
     }
 
+    /// A fresh access token for raw HTTP calls the client does not cover.
+    #[allow(dead_code)]
+    pub async fn access_token(&self) -> String {
+        let mut client = rtbit_client::Client::new(self.base_url()).unwrap();
+        client
+            .login(ADMIN_USER, ADMIN_PASS)
+            .await
+            .unwrap()
+            .access_token
+    }
+
     pub fn sigkill(&mut self) {
         if let Some(ref child) = self.child {
             unsafe {
@@ -199,13 +225,23 @@ impl Daemon {
         let global: Vec<String> = self.global_args.clone();
         let start: Vec<String> = self.start_args.clone();
         let home = self.home.clone();
+        let live = self.live;
         // Remove stale daemon.json so the wait logic picks up the new one
         let _ = std::fs::remove_file(self.persistence_dir.join("daemon.json"));
         drop(self);
 
         let g: Vec<&str> = global.iter().map(|s| s.as_str()).collect();
         let s: Vec<&str> = start.iter().map(|s| s.as_str()).collect();
-        Daemon::start(&home, &g, &s)
+        Daemon::start_inner(&home, &g, &s, live)
+    }
+
+    /// The last `n` lines of the daemon log, for failure messages.
+    #[allow(dead_code)]
+    pub fn log_tail(&self, n: usize) -> String {
+        let log = std::fs::read_to_string(self.home.join("rtbit.log")).unwrap_or_default();
+        let mut lines: Vec<&str> = log.lines().rev().take(n).collect();
+        lines.reverse();
+        lines.join("\n")
     }
 }
 

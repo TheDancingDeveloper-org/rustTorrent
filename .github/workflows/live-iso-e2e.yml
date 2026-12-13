@@ -1,0 +1,58 @@
+name: Live ISO E2E
+
+# Real-world end-to-end tests against the public BitTorrent swarm, using the
+# Debian netinst ISO torrent (crates/rtbit/tests/api_e2e/test_live_iso.rs).
+# They need internet and real peers, so they never gate a PR or the merge
+# queue: they run nightly and on demand. Deterministic API E2E tests stay in
+# ci.yml's merge-queue lane; there the live tests skip themselves because
+# RTBIT_E2E_LIVE_ISOS is unset.
+
+on:
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Download the whole ISO and check its SHA-256
+        type: boolean
+        default: false
+      torrent_url:
+        description: Override the .torrent URL (default: current Debian amd64 netinst)
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-iso-e2e
+  cancel-in-progress: true
+
+jobs:
+  live-iso:
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci
+          save-if: false
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-nextest
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: "1.100"
+      - name: Live ISO tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          RTBIT_E2E_LIVE_ISOS: '1'
+          RTBIT_E2E_LIVE_FULL: ${{ inputs.full && '1' || '0' }}
+          RTBIT_E2E_LIVE_TORRENT_URL_INPUT: ${{ inputs.torrent_url }}
+        run: |
+          if [ -n "$RTBIT_E2E_LIVE_TORRENT_URL_INPUT" ]; then
+            export RTBIT_E2E_LIVE_TORRENT_URL="$RTBIT_E2E_LIVE_TORRENT_URL_INPUT"
+          fi
+          cargo nextest run -p rtbit --test api_e2e --run-ignored only \
+            -E 'test(live_iso)' --no-capture --locked \
+            --no-default-features --features default-tls
