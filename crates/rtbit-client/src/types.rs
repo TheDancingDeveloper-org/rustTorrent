@@ -781,6 +781,29 @@ pub struct SeedLimits {
     pub time_limit_secs: Option<u64>,
 }
 
+/// Query options for `POST /torrents` beyond the source itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AddParams {
+    /// `output_folder`. Blank is omitted.
+    pub save_path: Option<String>,
+    /// `paused=true`.
+    pub paused: bool,
+    /// `only_files`: the file indices to download. `None` downloads every file.
+    pub only_files: Option<Vec<usize>>,
+    /// `list_only=true`: read the metadata and file list without adding.
+    pub list_only: bool,
+}
+
+/// Reply of `POST /torrents`. `id` is absent for a `list_only` preview.
+/// An empty reply reads as the default.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct AddedTorrent {
+    #[serde(default)]
+    pub id: Option<u64>,
+    #[serde(default)]
+    pub details: Option<Torrent>,
+}
+
 /// Everything the settings tabs read, in one round trip.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SettingsSnapshot {

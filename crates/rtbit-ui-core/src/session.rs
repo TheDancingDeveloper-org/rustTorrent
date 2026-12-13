@@ -6,7 +6,7 @@ use rtbit_client::{
     SessionStats, SettingsSnapshot, Torrent, TorrentList, TrackerList,
 };
 
-use crate::actions::{AddRequest, AddSource, DetailAction, RowAction, SettingsChanges};
+use crate::actions::{AddRequest, DetailAction, RowAction, SettingsChanges};
 
 /// Which screen is showing. Later items add setup, detail, add and settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,34 +286,8 @@ impl LoginAttempt for DaemonLogin {
     }
 
     fn add(&self, request: &AddRequest) -> Result<(), Error> {
-        let source = request.source.clone();
-        let save_path = request.save_path.clone();
-        let category = request.category.clone();
-        let start_paused = request.start_paused;
-        on_session(move |session| {
-            session.runtime.block_on(async {
-                let path = Some(save_path.as_str());
-                let category = if category.is_empty() {
-                    None
-                } else {
-                    Some(category.as_str())
-                };
-                match source {
-                    AddSource::Magnet(magnet) => {
-                        session
-                            .client
-                            .add_magnet(&magnet, path, category, start_paused)
-                            .await
-                    }
-                    AddSource::File { bytes, .. } => {
-                        session
-                            .client
-                            .add_torrent_file(&bytes, path, category, start_paused)
-                            .await
-                    }
-                }
-            })
-        })
+        let request = request.clone();
+        on_session(move |session| session.runtime.block_on(request.send(&mut session.client)))
     }
     fn detail(&self, id: u64) -> Result<DetailSnapshot, Error> {
         on_session(|session| {

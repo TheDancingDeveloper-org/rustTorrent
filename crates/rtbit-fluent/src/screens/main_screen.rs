@@ -151,6 +151,8 @@ pub struct MainScreen {
     add: Option<Entity<AddDialog>>,
     _add_events: Option<Subscription>,
     _add_send: Option<Task<()>>,
+    _add_preview: Option<Task<()>>,
+    _add_tags: Option<Task<()>>,
     bulk_edit: Option<Entity<BulkEditDialog>>,
     _bulk_edit_events: Option<Subscription>,
     category_dialog: Option<Entity<CategoryDialog>>,
@@ -237,6 +239,8 @@ impl MainScreen {
             add: None,
             _add_events: None,
             _add_send: None,
+            _add_preview: None,
+            _add_tags: None,
             bulk_edit: None,
             category_dialog: None,
             _category_events: None,
@@ -345,8 +349,10 @@ impl MainScreen {
             |screen: &mut Self, dialog: Entity<AddDialog>, event: &AddDialogEvent, cx| match event {
                 AddDialogEvent::Cancel => screen.close_add(cx),
                 AddDialogEvent::Submit(requests) => screen.send_add(dialog, requests.clone(), cx),
+                AddDialogEvent::Preview(source) => screen.preview_add(dialog, source.clone(), cx),
             },
         );
+        self.load_add_tags(&dialog, cx);
         self.add = Some(dialog);
         self._add_events = Some(events);
         cx.notify();
@@ -431,6 +437,8 @@ impl MainScreen {
     fn close_add(&mut self, cx: &mut Context<Self>) {
         self.add = None;
         self._add_events = None;
+        self._add_preview = None;
+        self._add_tags = None;
         self.autofocused = false;
         cx.notify();
     }
@@ -451,36 +459,8 @@ impl MainScreen {
         }
         let rx = cx.global::<Bridge>().call(move |client| async move {
             let mut client = client.lock().await;
-            for AddRequest {
-                source,
-                save_path,
-                category,
-                start_paused,
-            } in requests
-            {
-                let category = (!category.is_empty()).then_some(category);
-                match source {
-                    AddSource::Magnet(magnet) => {
-                        client
-                            .add_magnet(
-                                &magnet,
-                                Some(&save_path),
-                                category.as_deref(),
-                                start_paused,
-                            )
-                            .await?
-                    }
-                    AddSource::File { bytes, .. } => {
-                        client
-                            .add_torrent_file(
-                                &bytes,
-                                Some(&save_path),
-                                category.as_deref(),
-                                start_paused,
-                            )
-                            .await?
-                    }
-                }
+            for request in requests {
+                request.send(&mut client).await?;
             }
             Ok(())
         });
@@ -505,6 +485,58 @@ impl MainScreen {
                 });
             }),
         );
+    }
+
+    /// Read a torrent's metadata and file list without adding it: a magnet is
+    /// resolved first, then the `.torrent` bytes go through `list_only`.
+    fn preview_add(
+        &mut self,
+        dialog: Entity<AddDialog>,
+        source: AddSource,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bridge) = cx.try_global::<Bridge>() else {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_preview(Err("not connected to a daemon".to_owned()), cx);
+            });
+            return;
+        };
+        let rx = bridge.call(move |client| async move {
+            let mut client = client.lock().await;
+            let bytes = match source {
+                AddSource::Magnet(magnet) => client.resolve_magnet(&magnet).await?,
+                AddSource::File { bytes, .. } => bytes,
+            };
+            let params = rtbit_client::AddParams {
+                list_only: true,
+                ..Default::default()
+            };
+            client.add_with(&bytes, false, &params).await
+        });
+        self._add_preview = Some(cx.spawn(async move |_, cx: &mut AsyncApp| {
+            let reply = match rx.await {
+                Ok(Ok(added)) => added
+                    .details
+                    .ok_or_else(|| "the daemon sent no metadata".to_owned()),
+                Ok(Err(err)) => Err(map_error(&err)),
+                Err(_) => Err("request cancelled".to_owned()),
+            };
+            dialog.update(cx, |dialog, cx| dialog.set_preview(reply, cx));
+        }));
+    }
+
+    /// Fill the add dialog's tag chips from the daemon's tag registry.
+    fn load_add_tags(&mut self, dialog: &Entity<AddDialog>, cx: &mut Context<Self>) {
+        let Some(bridge) = cx.try_global::<Bridge>() else {
+            return;
+        };
+        let rx = bridge.call(move |client| async move { client.lock().await.list_tags().await });
+        let dialog = dialog.downgrade();
+        self._add_tags = Some(cx.spawn(async move |_, cx: &mut AsyncApp| {
+            if let Ok(Ok(tags)) = rx.await {
+                let _ = dialog.update(cx, |dialog, cx| dialog.set_known_tags(tags, cx));
+            }
+        }));
     }
 
     /// Fetch the daemon's category list in the background, without blocking the poll.
@@ -4256,5 +4288,124 @@ mod tests {
             assert_eq!(d.save_path.read(cx).text(), "/data/movies");
             assert_eq!(d.category_save_path_hint.as_deref(), Some("/data/movies"));
         });
+    }
+
+    // ── add dialog file preview ──────────────────────────────────────
+
+    const PREVIEW: &str = r#"{"details":{"info_hash":"aa","name":"Show","output_folder":"","total_pieces":4,
+        "files":[{"name":"a.mkv","components":["Show","a.mkv"],"length":700,"included":true},
+                 {"name":"b.nfo","components":["Show","b.nfo"],"length":10,"included":true}]},
+        "output_folder":""}"#;
+
+    #[gpui::test]
+    fn a_magnet_lists_its_files_without_being_added(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx);
+        runtime.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/torrents/resolve_magnet"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_raw(b"d4:infoe".to_vec(), "application/x-bittorrent"),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/torrents"))
+                .and(wiremock::matchers::query_param("list_only", "true"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(PREVIEW, "application/json"))
+                .expect(1)
+                .mount(&server)
+                .await;
+        });
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status.clone(), cx));
+        screen.update(cx, |screen, cx| screen.open_add(cx));
+        let dialog = screen.read_with(cx, |s, _| s.add.clone()).unwrap();
+        dialog.update(cx, |dialog, cx| {
+            dialog.fill_for_test(cx, HASH_MAGNET, "/data");
+            dialog.request_preview(cx);
+        });
+        drive(cx, |cx| {
+            dialog.read_with(cx, |d, _| {
+                matches!(
+                    d.preview_for_test(),
+                    crate::screens::add_dialog::Preview::Ready(_)
+                )
+            })
+        });
+        dialog.read_with(cx, |d, _| match d.preview_for_test() {
+            crate::screens::add_dialog::Preview::Ready(t) => {
+                assert_eq!(t.files.as_ref().map(Vec::len), Some(2));
+            }
+            other => panic!("expected a preview, got {other:?}"),
+        });
+        runtime.block_on(server.verify());
+        let added = runtime
+            .block_on(server.received_requests())
+            .unwrap()
+            .into_iter()
+            .any(|r| {
+                r.url.path() == "/torrents" && !r.url.query().unwrap_or("").contains("list_only")
+            });
+        assert!(!added, "a preview must not add the torrent");
+    }
+
+    #[gpui::test]
+    fn an_excluded_file_is_left_out_of_the_add(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx);
+        cx.update(ToastStack::init);
+        runtime.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/torrents"))
+                .and(wiremock::matchers::query_param("list_only", "true"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(PREVIEW, "application/json"))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/torrents"))
+                .and(wiremock::matchers::query_param("only_files", "0"))
+                .and(wiremock::matchers::query_param_is_missing("list_only"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(
+                    r#"{"id":9,"details":{"info_hash":"aa","output_folder":"/data"},"output_folder":"/data"}"#,
+                    "application/json",
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/torrents/bulk/tags/add"))
+                .and(wiremock::matchers::body_json(
+                    serde_json::json!({"ids": [9], "tags": ["hd"]}),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+                .expect(1)
+                .mount(&server)
+                .await;
+        });
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status.clone(), cx));
+        screen.update(cx, |screen, cx| screen.open_add(cx));
+        let dialog = screen.read_with(cx, |s, _| s.add.clone()).unwrap();
+        dialog.update(cx, |dialog, cx| {
+            dialog.set_file_for_test("show.torrent", b"d4:infoe");
+            dialog.fill_for_test(cx, "", "/data");
+            dialog.request_preview(cx);
+        });
+        drive(cx, |cx| {
+            dialog.read_with(cx, |d, _| {
+                matches!(
+                    d.preview_for_test(),
+                    crate::screens::add_dialog::Preview::Ready(_)
+                )
+            })
+        });
+        dialog.update(cx, |dialog, cx| {
+            dialog.toggle_file(1, cx);
+            dialog.fill_options_for_test(cx, "hd", "", ("", ""), ("", ""), false);
+            dialog.submit(cx);
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.add.is_none()));
+        runtime.block_on(server.verify());
     }
 }
