@@ -291,4 +291,10 @@ impl Session {
         let pf = librtbit_upnp::UpnpPortForwarder::new(vec![port], None, bind_device)?;
         pf.run_forever().await
     }
+
+    pub(super) async fn task_natpmp_port_forwarder(port: u16) -> anyhow::Result<()> {
+        librtbit_upnp::natpmp::NatPmpPortForwarder::new(port)
+            .run_forever()
+            .await
+    }
 }

@@ -1,3 +1,5 @@
+pub mod natpmp;
+
 use anyhow::{Context, bail};
 use bstr::BStr;
 use futures::{StreamExt, TryFutureExt, stream::FuturesUnordered};

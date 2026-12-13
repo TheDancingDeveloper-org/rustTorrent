@@ -858,6 +858,12 @@ impl Session {
                         "upnp_forward",
                         Self::task_upnp_port_forwarder(announce_port, bind_device),
                     );
+                    info!(port = announce_port, "starting NAT-PMP port forwarder");
+                    session.spawn(
+                        debug_span!(parent: session.rs(), "natpmp_forward", port = announce_port),
+                        "natpmp_forward",
+                        Self::task_natpmp_port_forwarder(announce_port),
+                    );
                 }
             }
 
