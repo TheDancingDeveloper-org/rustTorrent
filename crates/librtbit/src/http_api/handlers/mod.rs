@@ -1,3 +1,4 @@
+pub(crate) mod autobrr;
 pub(crate) mod configure;
 pub(crate) mod dht;
 #[cfg(test)]
@@ -341,7 +342,22 @@ pub fn make_api_router(state: ApiState) -> Router {
             .route("/rss/items/{id}/download", post(rss::h_rss_item_download))
             .route("/rss/rules", post(rss::h_rss_rule_add))
             .route("/rss/rules/{id}", put(rss::h_rss_rule_update))
-            .route("/rss/rules/{id}", delete(rss::h_rss_rule_delete));
+            .route("/rss/rules/{id}", delete(rss::h_rss_rule_delete))
+            .route(
+                "/autobrr/networks/{id}",
+                put(autobrr::h_network_put).delete(autobrr::h_network_delete),
+            )
+            .route(
+                "/autobrr/indexers/{id}",
+                put(autobrr::h_indexer_put).delete(autobrr::h_indexer_delete),
+            )
+            .route(
+                "/autobrr/filters/{id}",
+                put(autobrr::h_filter_put).delete(autobrr::h_filter_delete),
+            )
+            .route("/autobrr/filters/test", post(autobrr::h_filter_test))
+            .route("/autobrr/announce", post(autobrr::h_announce))
+            .route("/autobrr/releases", delete(autobrr::h_releases_clear));
     }
 
     // Indexarr integration proxy endpoints
@@ -379,6 +395,14 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/rss/rules", get(rss::h_rss_rules_list))
         .route("/rss/rules/{id}/episodes", get(rss::h_rss_rule_episodes))
         .route("/rss/settings", get(rss::h_rss_settings_get));
+
+    // autobrr reads; writes are registered above, inside the read-only gate.
+    api_router = api_router
+        .route("/autobrr/networks", get(autobrr::h_networks_list))
+        .route("/autobrr/networks/status", get(autobrr::h_networks_status))
+        .route("/autobrr/indexers", get(autobrr::h_indexers_list))
+        .route("/autobrr/filters", get(autobrr::h_filters_list))
+        .route("/autobrr/releases", get(autobrr::h_releases_list));
 
     // Auth endpoints — status is always available; login/refresh/logout need token store;
     // setup and change_credentials need credential store.

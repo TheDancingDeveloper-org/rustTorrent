@@ -76,6 +76,7 @@ fn screen_name(screen: Screen) -> Option<&'static str> {
     match screen {
         Screen::Main => Some("main"),
         Screen::Rss => Some("rss"),
+        Screen::Autobrr => Some("autobrr"),
         Screen::Settings => Some("settings"),
         // Sign-in screens are never worth returning to.
         _ => None,
@@ -86,6 +87,7 @@ fn screen_from_name(name: &str) -> Option<Screen> {
     match name {
         "main" => Some(Screen::Main),
         "rss" => Some(Screen::Rss),
+        "autobrr" => Some(Screen::Autobrr),
         "settings" => Some(Screen::Settings),
         _ => None,
     }

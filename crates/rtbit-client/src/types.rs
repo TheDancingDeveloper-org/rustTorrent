@@ -1104,3 +1104,94 @@ pub struct OnCompleteConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_url: Option<String>,
 }
+
+/// Connection state of one autobrr IRC network (`GET /autobrr/networks/status`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct AutobrrNetworkStatus {
+    pub network_id: String,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub joined: Vec<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_line_at: Option<i64>,
+}
+
+/// A parsed announce, as the daemon reports it.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(default)]
+pub struct AutobrrRelease {
+    pub indexer_id: String,
+    pub indexer_name: String,
+    pub channel: String,
+    pub name: String,
+    pub category: Option<String>,
+    pub size: Option<u64>,
+    pub uploader: Option<String>,
+    pub tags: Vec<String>,
+    pub freeleech: bool,
+    pub resolution: Option<String>,
+    pub source: Option<String>,
+    pub codec: Option<String>,
+    pub hdr: Vec<String>,
+    pub group: Option<String>,
+    pub year: Option<u16>,
+}
+
+/// Why one filter did or did not take a release.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+#[serde(default)]
+pub struct AutobrrVerdict {
+    pub filter_id: String,
+    pub filter_name: String,
+    pub matched: bool,
+    pub reasons: Vec<String>,
+}
+
+/// One entry of the release history / live feed (`GET /autobrr/releases`).
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(default)]
+pub struct AutobrrEvent {
+    pub id: i64,
+    /// Unix seconds.
+    pub at: i64,
+    /// `grabbed`, `rejected`, `error` or `dry_run`.
+    pub status: String,
+    pub release: AutobrrRelease,
+    pub filter_id: Option<String>,
+    pub filter_name: Option<String>,
+    pub verdicts: Vec<AutobrrVerdict>,
+    pub error: Option<String>,
+    pub torrent_id: Option<u64>,
+}
+
+impl AutobrrEvent {
+    /// One line on why the release was grabbed or rejected.
+    #[must_use]
+    pub fn reason(&self) -> String {
+        match self.status.as_str() {
+            "grabbed" | "dry_run" => format!(
+                "matched {}",
+                self.filter_name.as_deref().unwrap_or("a filter")
+            ),
+            "error" => self.error.clone().unwrap_or_else(|| "grab failed".into()),
+            _ if self.verdicts.is_empty() => "no filters".into(),
+            _ => self
+                .verdicts
+                .iter()
+                .map(|v| format!("{}: {}", v.filter_name, v.reasons.join(", ")))
+                .collect::<Vec<_>>()
+                .join("; "),
+        }
+    }
+}
+
+/// The daemon's reply to `POST /autobrr/filters/test`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(default)]
+pub struct AutobrrFilterTest {
+    pub release: AutobrrRelease,
+    pub verdict: AutobrrVerdict,
+}

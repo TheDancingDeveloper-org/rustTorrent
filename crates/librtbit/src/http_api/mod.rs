@@ -116,6 +116,8 @@ pub struct HttpApiOptions {
     pub rss_db: Option<Arc<parking_lot::Mutex<RssDatabase>>>,
     /// RSS feed history limit (max items to keep). None = unlimited, default 500.
     pub rss_history_limit: Option<usize>,
+    /// Native autobrr service. None = autobrr disabled.
+    pub autobrr: Option<Arc<crate::autobrr::service::AutobrrService>>,
     pub shutdown_token: Option<tokio_util::sync::CancellationToken>,
 }
 

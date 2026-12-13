@@ -559,6 +559,88 @@ impl Client {
         })
     }
 
+    /// `GET /autobrr/networks/status`.
+    pub async fn autobrr_network_status(
+        &mut self,
+    ) -> Result<Vec<crate::types::AutobrrNetworkStatus>, Error> {
+        self.authed_get("autobrr/networks/status").await
+    }
+
+    /// `GET /autobrr/releases`, newest first. `after_id` returns only newer events.
+    pub async fn autobrr_releases(
+        &mut self,
+        after_id: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<crate::types::AutobrrEvent>, Error> {
+        let mut path = format!("autobrr/releases?limit={limit}");
+        if let Some(id) = after_id {
+            path.push_str(&format!("&after_id={id}"));
+        }
+        self.authed_get(&path).await
+    }
+
+    /// `GET /autobrr/{kind}` for `networks`, `indexers` or `filters`, as raw
+    /// JSON so the editor round-trips fields this client does not know.
+    /// Secrets come back as `<redacted>` and are kept when sent back unchanged.
+    pub async fn autobrr_list(&mut self, kind: &str) -> Result<Vec<serde_json::Value>, Error> {
+        self.authed_get(&format!("autobrr/{}", urlencoding_minimal(kind)))
+            .await
+    }
+
+    /// `PUT /autobrr/{kind}/{id}`. The daemon validates and returns 400 on a bad pattern.
+    pub async fn autobrr_put(
+        &mut self,
+        kind: &str,
+        id: &str,
+        body: &serde_json::Value,
+    ) -> Result<(), Error> {
+        let path = format!(
+            "autobrr/{}/{}",
+            urlencoding_minimal(kind),
+            urlencoding_minimal(id)
+        );
+        self.send_json_authed(reqwest::Method::PUT, &path, Some(body))
+            .await
+    }
+
+    /// `DELETE /autobrr/{kind}/{id}`.
+    pub async fn autobrr_delete(&mut self, kind: &str, id: &str) -> Result<(), Error> {
+        let path = format!(
+            "autobrr/{}/{}",
+            urlencoding_minimal(kind),
+            urlencoding_minimal(id)
+        );
+        self.send_json_authed::<()>(reqwest::Method::DELETE, &path, None)
+            .await
+    }
+
+    /// `POST /autobrr/filters/test`: dry-run `filter` against a release name.
+    pub async fn autobrr_test_filter(
+        &mut self,
+        filter: &serde_json::Value,
+        release_name: &str,
+    ) -> Result<crate::types::AutobrrFilterTest, Error> {
+        let body = serde_json::json!({ "filter": filter, "release_name": release_name });
+        self.authed_post_json_as("autobrr/filters/test", &body)
+            .await
+    }
+
+    /// Send with one refresh-and-retry on 401, expecting no body back.
+    async fn send_json_authed<B: Serialize>(
+        &mut self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&B>,
+    ) -> Result<(), Error> {
+        let response = self.send_json_once(method.clone(), path, body).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_empty(self.send_json_once(method, path, body).await?).await
+        } else {
+            decode_empty(response).await
+        }
+    }
+
     /// `GET /rss/rules`.
     pub async fn rss_rules(&mut self) -> Result<Vec<crate::types::RssRule>, Error> {
         self.authed_get("rss/rules").await

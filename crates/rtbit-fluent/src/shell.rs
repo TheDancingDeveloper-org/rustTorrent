@@ -18,6 +18,7 @@ use crate::app_settings::SettingsStore;
 use crate::daemon::DaemonNotice;
 use crate::local::{LocalDaemon, LocalEvent, LocalPhase};
 use crate::screens::MainScreen;
+use crate::screens::autobrr::AutobrrScreen;
 use crate::screens::connect::{ConnectEvent, ConnectScreen};
 use crate::screens::main_screen::{MainCommand, MainEvent};
 use crate::screens::rss::RssScreen;
@@ -63,9 +64,10 @@ pub(crate) fn classify_drop(paths: Option<&ExternalPaths>, text: Option<&str>) -
 }
 
 /// Screens reachable from the sidebar. Connect and Setup come before login and are not listed.
-const NAV: [(&str, &str, Screen); 3] = [
+const NAV: [(&str, &str, Screen); 4] = [
     ("torrents", "Torrents", Screen::Main),
     ("rss", "RSS", Screen::Rss),
+    ("autobrr", "Autobrr", Screen::Autobrr),
     ("settings", "Settings", Screen::Settings),
 ];
 
@@ -74,6 +76,7 @@ fn nav_icon(id: &str) -> &'static str {
     match id {
         "torrents" => "icons/download.svg",
         "rss" => "icons/rss.svg",
+        "autobrr" => "icons/signal.svg",
         _ => "icons/settings.svg",
     }
 }
@@ -176,6 +179,7 @@ pub struct Shell {
     status: Entity<StatusBar>,
     connect: Entity<ConnectScreen>,
     rss: Entity<RssScreen>,
+    autobrr: Entity<AutobrrScreen>,
     settings: Entity<SettingsScreen>,
     main: Entity<MainScreen>,
     /// Seconds until the next retry while the daemon is lost; `None` when reachable.
@@ -259,6 +263,7 @@ impl Shell {
             status,
             connect,
             rss: cx.new(RssScreen::new),
+            autobrr: cx.new(AutobrrScreen::new),
             settings,
             main,
             lost_retry_secs: None,
@@ -287,6 +292,9 @@ impl Shell {
         self.screen = screen;
         if screen == Screen::Rss {
             self.rss.update(cx, |rss, cx| rss.load(cx));
+        }
+        if screen == Screen::Autobrr {
+            self.autobrr.update(cx, |screen, cx| screen.load(cx));
         }
         if screen == Screen::Settings {
             self.settings.update(cx, |settings, cx| settings.load(cx));
@@ -969,6 +977,14 @@ impl Shell {
                 .size_full()
                 .min_h_0()
                 .child(self.rss.clone())
+                .into_any_element(),
+            Screen::Autobrr => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .size_full()
+                .min_h_0()
+                .child(self.autobrr.clone())
                 .into_any_element(),
             Screen::Settings => div()
                 .flex()
