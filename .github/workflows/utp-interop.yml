@@ -1,0 +1,30 @@
+name: uTP interop
+
+# rtbit with --peer-transport utp against qBittorrent (libtorrent) and
+# Transmission, downloading both ways with MSE prefer and required, with a
+# pcap check. Merge queue and manual dispatch only; not a required check
+# (docs/ci.md).
+on:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: utp-interop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  interop:
+    name: rtbit uTP x qBittorrent, Transmission
+    runs-on: [self-hosted, linux, docker]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run the interop matrix
+        shell: bash
+        env:
+          UTP_INTEROP_PROJECT: utp-interop-${{ github.run_id }}-${{ github.run_attempt }}
+          UTP_INTEROP_WORKDIR: ${{ runner.temp }}/utp-interop
+        run: tests/utp-interop/run.sh
