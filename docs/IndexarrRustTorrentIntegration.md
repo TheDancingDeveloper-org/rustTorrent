@@ -63,6 +63,12 @@ The integration is **fully optional** — controlled by env vars, defaulting to 
 | `RTBIT_INDEXARR_URL` | _(none)_ | Indexarr base URL (e.g. `http://indexarr:8080`). Required when enabled. |
 | `RTBIT_INDEXARR_API_KEY` | _(none)_ | API key injected into all proxied requests. Must match Indexarr's `INDEXARR_TORZNAB_API_KEY`. |
 
+### Changing it at runtime
+
+`GET /indexarr/config` returns `{"enabled", "url", "api_key_set"}`; the key itself is never returned. `POST /indexarr/config` takes any of `enabled`, `url` and `api_key`: an omitted field keeps its value and `""` clears it. The change applies at once, without a restart, and is saved to `indexarr.json` (owner-only) in the credentials directory (`RTBIT_CREDENTIALS_DIR`).
+
+Once that file exists it wins over the variables above, the command line and the config file. Delete it and restart to go back to them.
+
 When disabled:
 - All `/indexarr/*` proxy endpoints return `{"enabled": false}` or 404
 - The "Browse Index" tab is hidden in the UI
@@ -83,7 +89,7 @@ Indexarr should run with `--workers http_server,sync` (sync-only relay mode):
 
 File: `crates/librtbit/src/http_api/handlers/indexarr.rs`
 
-All endpoints extract `indexarr_url` and `indexarr_api_key` from `HttpApiOptions`, inject the API key as an `X-Api-Key` header, and forward the request to Indexarr.
+All proxy endpoints take the current connection from `HttpApiOptions::indexarr`, inject the API key as an `X-Api-Key` header, and forward the request to Indexarr.
 
 | rustTorrent Endpoint | Proxied To (Indexarr) | Purpose |
 |-----|-----|-----|

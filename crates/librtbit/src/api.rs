@@ -14,7 +14,6 @@ use dht::{DhtStats, Id20};
 use http::StatusCode;
 use librtbit_core::torrent_metainfo::{FileDetailsAttrs, ValidatedTorrentMetaV1Info};
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     WithStatus, WithStatusError,
@@ -74,12 +73,47 @@ mod download_location_tests {
     }
 }
 
+type ApplyLogFilter = dyn Fn(&str) -> anyhow::Result<()> + Send + Sync;
+
+/// Reads and changes the process's log filter (`RUST_LOG` syntax) while it runs.
+#[derive(Clone)]
+pub struct LogFilterHandle {
+    current: Arc<parking_lot::Mutex<String>>,
+    apply: Arc<ApplyLogFilter>,
+}
+
+impl LogFilterHandle {
+    /// `apply` installs a filter, or fails and leaves the old one in place.
+    pub fn new(
+        initial: String,
+        apply: impl Fn(&str) -> anyhow::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            current: Arc::new(parking_lot::Mutex::new(initial)),
+            apply: Arc::new(apply),
+        }
+    }
+
+    /// The filter in effect.
+    pub fn get(&self) -> String {
+        self.current.lock().clone()
+    }
+
+    pub fn set(&self, filter: &str) -> anyhow::Result<()> {
+        // Held across `apply`, so two concurrent changes cannot record the wrong winner.
+        let mut current = self.current.lock();
+        (self.apply)(filter)?;
+        *current = filter.to_owned();
+        Ok(())
+    }
+}
+
 /// Library API for use in different web frameworks.
 /// Contains all methods you might want to expose with (de)serializable inputs/outputs.
 #[derive(Clone)]
 pub struct Api {
     session: Arc<Session>,
-    rust_log_reload_tx: Option<UnboundedSender<String>>,
+    log_filter: Option<LogFilterHandle>,
     #[cfg(feature = "tracing-subscriber-utils")]
     line_broadcast: Option<LineBroadcast>,
 }
@@ -224,12 +258,12 @@ pub struct ApiTorrentListOpts {
 impl Api {
     pub fn new(
         session: Arc<Session>,
-        rust_log_reload_tx: Option<UnboundedSender<String>>,
+        log_filter: Option<LogFilterHandle>,
         #[cfg(feature = "tracing-subscriber-utils")] line_broadcast: Option<LineBroadcast>,
     ) -> Self {
         Self {
             session,
-            rust_log_reload_tx,
+            log_filter,
             #[cfg(feature = "tracing-subscriber-utils")]
             line_broadcast,
         }
@@ -567,13 +601,21 @@ impl Api {
         Ok(Default::default())
     }
 
-    pub fn api_set_rust_log(&self, new_value: String) -> Result<EmptyJsonResponse> {
-        let tx = self
-            .rust_log_reload_tx
+    fn log_filter(&self) -> Result<&LogFilterHandle> {
+        Ok(self
+            .log_filter
             .as_ref()
-            .context("rust_log_reload_tx was not set")?;
-        tx.send(new_value)
-            .context("noone is listening to RUST_LOG changes")?;
+            .context("the log filter cannot be changed in this process")?)
+    }
+
+    pub fn api_get_rust_log(&self) -> Result<String> {
+        Ok(self.log_filter()?.get())
+    }
+
+    pub fn api_set_rust_log(&self, new_value: &str) -> Result<EmptyJsonResponse> {
+        self.log_filter()?
+            .set(new_value.trim())
+            .map_err(|e| ApiError::from((StatusCode::BAD_REQUEST, e)))?;
         Ok(Default::default())
     }
 

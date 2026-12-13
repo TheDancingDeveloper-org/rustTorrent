@@ -11,6 +11,11 @@ upgrade notes in each release describe what to back up and check.
 
 ### Added
 
+- API: `GET`/`POST /indexarr/config` change the Indexarr connection without a restart.
+  The change is saved in `indexarr.json` next to the credentials and then wins over the
+  command line, environment and config file.
+- API: `POST /rss/settings` saves the RSS history limit (100 to 100000 items), and
+  `GET /rust_log` returns the log filter in effect.
 - `POST /session/network` switches uploading, trackers and the UPnP media server on or
   off, forces a tracker refresh interval and renames the media server, all without a
   restart (`disable_upload`, `disable_trackers`, `tracker_interval_secs`,
@@ -30,6 +35,8 @@ upgrade notes in each release describe what to back up and check.
 
 ### Changed
 
+- API: `POST /rust_log` answers 400 for a filter that does not parse. It used to answer 200
+  and keep the old filter.
 - rtbit-fluent: the RSS screen's Add rule and Download buttons now sit in a compact,
   borderless in-page action row aligned with the content instead of a second grey
   toolbar bar.

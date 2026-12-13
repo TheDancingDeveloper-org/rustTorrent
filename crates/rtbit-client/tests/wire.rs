@@ -1732,6 +1732,74 @@ async fn tag_peer_log_and_credential_routes_post_their_bodies() {
     server.verify().await;
 }
 
+#[tokio::test]
+async fn runtime_settings_read_and_write_their_routes() {
+    let server = MockServer::start().await;
+    let mut client = logged_in(&server).await;
+    for (route, body) in [
+        ("/rust_log", serde_json::json!({"filter": "info"})),
+        (
+            "/rss/settings",
+            serde_json::json!({"rss_history_limit": 500}),
+        ),
+        (
+            "/indexarr/config",
+            serde_json::json!({"enabled": false, "url": null, "api_key_set": true}),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/rss/settings"))
+        .and(body_json(serde_json::json!({"rss_history_limit": 250})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"rss_history_limit": 250})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Unset fields stay out of the body, so the daemon keeps them.
+    Mock::given(method("POST"))
+        .and(path("/indexarr/config"))
+        .and(body_json(
+            serde_json::json!({"enabled": true, "url": "http://one"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"enabled": true, "url": "http://one", "api_key_set": true}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    assert_eq!(client.log_filter().await.unwrap(), "info");
+    let rss = client.rss_settings().await.unwrap();
+    assert_eq!(rss.rss_history_limit, 500);
+    client
+        .set_rss_settings(&rtbit_client::RssSettings {
+            rss_history_limit: 250,
+        })
+        .await
+        .unwrap();
+    let config = client.indexarr_config().await.unwrap();
+    assert!(!config.enabled && config.api_key_set);
+    let config = client
+        .set_indexarr_config(&rtbit_client::IndexarrConfigUpdate {
+            enabled: Some(true),
+            url: Some("http://one".into()),
+            api_key: None,
+        })
+        .await
+        .unwrap();
+    assert!(config.enabled);
+    assert_eq!(config.url.as_deref(), Some("http://one"));
+    server.verify().await;
+}
+
 /// WI-5577: the read-only user, API keys and torrent creation.
 #[tokio::test]
 async fn account_key_and_create_routes_match_the_daemon() {

@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use tracing::{info, warn};
 
 use super::config::RssFeedConfig;
-use super::db::RssDatabase;
+use super::db::{HISTORY_LIMIT_DEFAULT, RssDatabase};
 use super::fetch;
 use super::models::RssItem;
 use super::rules::{self, RuleDecision};
@@ -75,8 +75,17 @@ impl RssMonitor {
     }
 
     fn prune_items(&self) {
-        let limit = self.rss_history_limit.unwrap_or(500);
         let db = self.db.lock();
+        // Read every time, so a change made through the API applies on the next poll.
+        let limit = match db.history_limit() {
+            Ok(saved) => saved
+                .or(self.rss_history_limit)
+                .unwrap_or(HISTORY_LIMIT_DEFAULT),
+            Err(e) => {
+                warn!(error = %e, "could not read the RSS history limit; not pruning");
+                return;
+            }
+        };
         if let Ok(count) = db.rss_item_count()
             && count > limit
             && let Ok(pruned) = db.rss_items_prune(limit)
@@ -397,6 +406,46 @@ mod tests {
         let body = RssMonitor::read_feed_body(&client, &url).await.unwrap();
 
         assert_eq!(body, b"<rss version=\"2.0\"></rss>");
+    }
+
+    #[cfg(feature = "http-api")]
+    #[tokio::test]
+    async fn pruning_follows_the_saved_history_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let session =
+            crate::http_api::handlers::remote_add_guard_tests::session_in(dir.path()).await;
+        let api = Api::new(
+            session,
+            None,
+            #[cfg(feature = "tracing-subscriber-utils")]
+            None,
+        );
+        let db = Arc::new(Mutex::new(
+            RssDatabase::open(&dir.path().join("rss.db")).unwrap(),
+        ));
+        for id in ["a", "b", "c"] {
+            db.lock()
+                .rss_item_upsert(&RssItem {
+                    id: id.into(),
+                    feed_name: "feed".into(),
+                    title: id.into(),
+                    url: None,
+                    published_at: None,
+                    first_seen_at: Timestamp::now(),
+                    downloaded: false,
+                    downloaded_at: None,
+                    category: None,
+                    size_bytes: 0,
+                })
+                .unwrap();
+        }
+        let monitor = RssMonitor::new(db.clone(), api, Some(500));
+        monitor.prune_items();
+        assert_eq!(db.lock().rss_item_count().unwrap(), 3);
+
+        db.lock().set_history_limit(2).unwrap();
+        monitor.prune_items();
+        assert_eq!(db.lock().rss_item_count().unwrap(), 2);
     }
 
     #[cfg(feature = "http-api")]

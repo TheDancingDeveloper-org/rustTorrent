@@ -24,6 +24,9 @@ pub mod auth;
 #[cfg(test)]
 mod auth_middleware_tests;
 pub(crate) mod handlers;
+pub mod indexarr_config;
+#[cfg(test)]
+mod runtime_config_tests;
 pub use handlers::healthz::{INSTANCE_ID_HEADER, instance_id};
 mod timeout;
 #[cfg(feature = "webui")]
@@ -64,6 +67,7 @@ mod webui;
         handlers::configure::h_get_session_ratelimits,
         handlers::dht::h_dht_stats,
         handlers::dht::h_dht_table,
+        handlers::logging::h_get_rust_log,
         handlers::logging::h_set_rust_log,
         handlers::streaming::h_torrent_stream_file,
         handlers::playlist::h_torrent_playlist,
@@ -108,13 +112,11 @@ pub struct HttpApiOptions {
     pub web_ui_port: Option<u16>,
     #[cfg(feature = "prometheus")]
     pub prometheus_handle: Option<metrics_exporter_prometheus::PrometheusHandle>,
-    /// Indexarr integration: base URL (e.g. "http://indexarr:8080"). None = disabled.
-    pub indexarr_url: Option<String>,
-    /// Indexarr API key for authenticated requests.
-    pub indexarr_api_key: Option<String>,
+    /// Indexarr integration settings. The default is disabled and not saved.
+    pub indexarr: indexarr_config::IndexarrStore,
     /// RSS database for feed management. None = RSS disabled.
     pub rss_db: Option<Arc<parking_lot::Mutex<RssDatabase>>>,
-    /// RSS feed history limit (max items to keep). None = unlimited, default 500.
+    /// RSS feed history limit (max items to keep) until one is saved in `rss_db`. None = 500.
     pub rss_history_limit: Option<usize>,
     /// Native autobrr service. None = autobrr disabled.
     pub autobrr: Option<Arc<crate::autobrr::service::AutobrrService>>,

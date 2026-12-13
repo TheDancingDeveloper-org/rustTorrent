@@ -11,6 +11,14 @@ use super::models::{RssItem, RssRule, RssRuleEpisode};
 /// Matched-episode history kept per rule; older entries are pruned on insert.
 pub const RULE_EPISODES_KEEP: usize = 200;
 
+/// Bounds for the saved history limit. The stored items are how the monitor knows an entry is
+/// not new, so a limit below the size of a feed would re-add (and re-download) its older
+/// entries on every poll. The minimum stays above a usual feed page.
+pub const HISTORY_LIMIT_MIN: usize = 100;
+pub const HISTORY_LIMIT_MAX: usize = 100_000;
+/// Items kept when neither the API nor the embedder sets a limit.
+pub const HISTORY_LIMIT_DEFAULT: usize = 500;
+
 /// Database handle for RSS feed item and rule persistence.
 pub struct RssDatabase {
     conn: Connection,
@@ -154,6 +162,23 @@ impl RssDatabase {
                     ON rss_rule_episodes(rule_id, id DESC);
 
                 UPDATE schema_version SET version = 4;
+                ",
+            )?;
+            tx.commit()?;
+        }
+
+        // Settings changed through the API.
+        if version < 5 {
+            info!("Applying RSS database migration v5");
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS rss_settings (
+                    key TEXT PRIMARY KEY,
+                    value INTEGER NOT NULL
+                );
+
+                UPDATE schema_version SET version = 5;
                 ",
             )?;
             tx.commit()?;
@@ -325,6 +350,27 @@ impl RssDatabase {
             .conn
             .query_row("SELECT COUNT(*) FROM rss_items", [], |row| row.get(0))?;
         Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// The history limit saved through the API, if any.
+    pub fn history_limit(&self) -> anyhow::Result<Option<usize>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value FROM rss_settings WHERE key = 'history_limit'")?;
+        match stmt.query_row([], |row| row.get::<_, i64>(0)) {
+            Ok(limit) => Ok(usize::try_from(limit).ok()),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Save the history limit. The monitor applies it on its next poll.
+    pub fn set_history_limit(&self, limit: usize) -> anyhow::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO rss_settings (key, value) VALUES ('history_limit', ?1)",
+            params![i64::try_from(limit)?],
+        )?;
+        Ok(())
     }
 
     /// Prune RSS items to keep only the N most recent.
@@ -574,6 +620,17 @@ mod tests {
     }
 
     #[test]
+    fn history_limit_is_unset_until_saved_and_survives_a_reopen() {
+        let (dir, db) = test_db();
+        assert_eq!(db.history_limit().unwrap(), None);
+        db.set_history_limit(200).unwrap();
+        db.set_history_limit(300).unwrap();
+        drop(db);
+        let db = RssDatabase::open(&dir.path().join("rss.db")).unwrap();
+        assert_eq!(db.history_limit().unwrap(), Some(300));
+    }
+
+    #[test]
     fn feed_delete_removes_items_and_rule_references() {
         let (_dir, db) = test_db();
         db.feed_upsert(&RssFeedConfig {
@@ -765,7 +822,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5, "later migrations run too");
         assert!(db.rule_episodes_list("any", 10).unwrap().is_empty());
         drop(db);
         RssDatabase::open(&path).unwrap();

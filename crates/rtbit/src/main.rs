@@ -19,7 +19,11 @@ use librtbit::{
     AddTorrent, AddTorrentOptions, AddTorrentResponse, Api, ConnectionOptions,
     CreateTorrentOptions, ListOnlyResponse, ListenerMode, ListenerOptions, PeerConnectionOptions,
     Session, SessionOptions, SessionPersistenceConfig, TorrentStatsState, dht,
-    http_api::{HttpApi, HttpApiOptions, auth::CredentialStore},
+    http_api::{
+        HttpApi, HttpApiOptions,
+        auth::CredentialStore,
+        indexarr_config::{IndexarrConfig, IndexarrStore},
+    },
     librtbit_spawn,
     limits::LimitsConfig,
     storage::{
@@ -1257,7 +1261,16 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         None
     };
 
-    let indexarr_url = indexarr_url_from_opts(&opts)?;
+    indexarr_url_from_opts(&opts)?;
+    // Settings changed through the API are saved next to the credentials and win over these.
+    let indexarr = IndexarrStore::load(
+        credentials_dir(),
+        IndexarrConfig {
+            enabled: opts.indexarr_enabled,
+            url: opts.indexarr_url.clone().filter(|s| !s.trim().is_empty()),
+            api_key: opts.indexarr_api_key.clone().filter(|s| !s.is_empty()),
+        },
+    );
 
     // Sessions are saved next to the credentials, so logins survive a restart.
     let token_store = Some(std::sync::Arc::new(
@@ -1288,8 +1301,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
             }
         },
 
-        indexarr_url,
-        indexarr_api_key: opts.indexarr_api_key.clone(),
+        indexarr,
 
         ..Default::default()
     };
@@ -1870,7 +1882,7 @@ async fn start_http_api(
 )> {
     let api = Api::new(
         session.clone(),
-        Some(log_config.rust_log_reload_tx),
+        Some(log_config.log_filter),
         Some(log_config.line_broadcast),
     );
 

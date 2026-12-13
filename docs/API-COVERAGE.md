@@ -20,11 +20,11 @@ separately in `QBIT-API-PARITY.md`.
 | On-complete actions | `/session/on_complete` | covered |
 | Queue settings | `/session/queue` | covered |
 | Alt speed and schedule | `/speed/alt`, `/speed/schedule` | covered |
-| Log filter | `POST /rust_log` | write only; GET is WI-5575 |
+| Log filter | `/rust_log` | covered |
 | Announce port | `/session/network` | covered (applies at once, saved) |
 | Minimum free disk space | `/session/queue` | covered (applies at once, saved) |
-| Indexarr enabled/URL/API key | status only | gap: WI-5575 |
-| RSS settings | GET only | gap: WI-5575 |
+| Indexarr enabled/URL/API key | `/indexarr/config` | covered; the key is write-only |
+| RSS settings | `/rss/settings` | covered |
 | Disable upload, disable trackers, tracker refresh interval, UPnP media server | `/session/network` | covered, applies at once (WI-5576) |
 | Admin credentials (`auth reset-password`) | `/auth/change_credentials` | covered; needs the current password |
 | Read-only user (`auth set-read-only-user`, `auth remove-read-only-user`) | `GET`/`POST`/`DELETE /auth/read_only_user` | covered (admin only) |
@@ -50,10 +50,12 @@ posted to `/super_seed` instead of `/super_seeding`.
 
 WI-5572 added `banned_peers`, `unban_peers`, `create_tags`, `delete_tags`,
 `rename_tag`, `set_torrents_tags`, `set_log_filter` and `change_credentials`.
+WI-5575 added `log_filter`, `rss_settings`, `set_rss_settings`,
+`indexarr_config` and `set_indexarr_config`.
 WI-5577 added `read_only_user`, `set_read_only_user`, `remove_read_only_user`,
 `api_keys`, `create_api_key`, `delete_api_key` and `create_torrent`.
 
 Routes still without a binding:
 - `/dht/*`, `/stream_logs`, `/healthz`, `/fs/browse`
 - `stats/v1`, `playlist`, `stream`, `peer_stats/prometheus` (consumed by browsers and scrapers)
-- `/indexarr/*`, `/rss/settings`
+- `/indexarr/*` except `/indexarr/config`

@@ -17,14 +17,15 @@ pub use types::{
     AutobrrRelease, AutobrrVerdict, BindLinkState, BindStatus, BulkEditFailure, BulkEditResponse,
     Category, CategoryBody, CategoryLimits, ConnectionFamily, ConnectionKindStats, Connections,
     ContentLayout, CreatedApiKey, CreatedTorrent, DownloadsConfig, EncryptionMode, FoldersConfig,
-    HookActionConfig, IpFilterConfig, LiveSnapshot, LiveSpeeds, MixedMode, MoveProgress,
-    NetworkConfig, NetworkInterface, NetworkSettings, OnCompleteConfig, PeerCounts, PeerList,
-    PeerTransport, PeerView, PieceProgress, ProxyConfig, QueueConfig, QueueMove, RateLimits, Role,
-    RssFeed, RssItem, RssRule, RssRuleBody, RssRuleEpisode, RssSnapshot, SavedNetworkStatus,
-    SeedLimits, SessionCounters, SessionStats, SettingsSnapshot, ShareLimitAction, Speed,
-    TimeRemaining, TokenPair, Torrent, TorrentFile, TorrentFlags, TorrentList, TorrentRateLimits,
-    TorrentShareLimits, TorrentState, TorrentStats, TorrentToggle, TrackerList, TrackerState,
-    TrackerStatus, WatchFileAction, WatchFolder,
+    HookActionConfig, IndexarrConfig, IndexarrConfigUpdate, IpFilterConfig, LiveSnapshot,
+    LiveSpeeds, MixedMode, MoveProgress, NetworkConfig, NetworkInterface, NetworkSettings,
+    OnCompleteConfig, PeerCounts, PeerList, PeerTransport, PeerView, PieceProgress, ProxyConfig,
+    QueueConfig, QueueMove, RateLimits, Role, RssFeed, RssItem, RssRule, RssRuleBody,
+    RssRuleEpisode, RssSettings, RssSnapshot, SavedNetworkStatus, SeedLimits, SessionCounters,
+    SessionStats, SettingsSnapshot, ShareLimitAction, Speed, TimeRemaining, TokenPair, Torrent,
+    TorrentFile, TorrentFlags, TorrentList, TorrentRateLimits, TorrentShareLimits, TorrentState,
+    TorrentStats, TorrentToggle, TrackerList, TrackerState, TrackerStatus, WatchFileAction,
+    WatchFolder,
 };
 
 /// Caps for `AdvancedConfig`, matching the daemon's limits.

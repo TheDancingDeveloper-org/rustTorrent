@@ -1057,7 +1057,7 @@ fn verify_password(password: &str, phc: &str) -> bool {
 
 /// Writes `contents` to `path` through a temporary file, so a crash never leaves a
 /// half-written credentials file. The file is owner-only on unix.
-fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(super) fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
