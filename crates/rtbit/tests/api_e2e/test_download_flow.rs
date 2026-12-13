@@ -101,6 +101,7 @@ async fn download_extract_forget_delete() {
             extract_to_subfolder: false,
             command: None,
             webhook_url: None,
+            ..Default::default()
         })
         .await
         .unwrap();

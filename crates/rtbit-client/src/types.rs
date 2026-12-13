@@ -1238,8 +1238,38 @@ pub struct OnCompleteConfig {
     pub extract_to_subfolder: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// Program run directly (no shell) on completion, with `args`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook_url: Option<String>,
+    /// Run when a torrent is added.
+    #[serde(default, skip_serializing_if = "HookActionConfig::is_empty")]
+    pub on_added: HookActionConfig,
+    /// Run when a torrent is removed.
+    #[serde(default, skip_serializing_if = "HookActionConfig::is_empty")]
+    pub on_removed: HookActionConfig,
+}
+
+/// One event's program and/or webhook inside [`OnCompleteConfig`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HookActionConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
+}
+
+impl HookActionConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Connection state of one autobrr IRC network (`GET /autobrr/networks/status`).

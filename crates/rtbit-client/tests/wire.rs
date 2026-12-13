@@ -1213,6 +1213,7 @@ async fn on_complete_round_trips_through_get_and_post() {
         extract_to_subfolder: true,
         command: None,
         webhook_url: Some("https://hooks.example/done".into()),
+        ..Default::default()
     };
     Mock::given(method("POST"))
         .and(path("/session/on_complete"))

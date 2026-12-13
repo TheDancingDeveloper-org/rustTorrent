@@ -30,10 +30,10 @@ use rtbit_client::{
     CONCURRENT_INIT_LIMIT_MIN, CONCURRENT_RECHECK_LIMIT_MAX, CONCURRENT_RECHECK_LIMIT_MIN,
     CONNECT_TIMEOUT_SECS_MAX, CONNECT_TIMEOUT_SECS_MIN, Client, DownloadsConfig, EncryptionMode,
     Error, FASTRESUME_VALIDATION_DENOM_MAX, FASTRESUME_VALIDATION_DENOM_MIN, FoldersConfig,
-    IpFilterConfig, KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX,
-    MAGNET_RESOLUTION_TIMEOUT_SECS_MIN, MAX_CONCURRENT_HANDSHAKES_MAX,
-    MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings, OnCompleteConfig,
-    PEER_LIMIT_MAX, PEER_LIMIT_MIN, PeerTransport, ProxyConfig, QueueConfig,
+    HookActionConfig, IpFilterConfig, KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN,
+    MAGNET_RESOLUTION_TIMEOUT_SECS_MAX, MAGNET_RESOLUTION_TIMEOUT_SECS_MIN,
+    MAX_CONCURRENT_HANDSHAKES_MAX, MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings,
+    OnCompleteConfig, PEER_LIMIT_MAX, PEER_LIMIT_MIN, PeerTransport, ProxyConfig, QueueConfig,
     READ_WRITE_TIMEOUT_SECS_MAX, READ_WRITE_TIMEOUT_SECS_MIN, RECHECK_READ_MIBPS_MAX,
     RECHECK_READ_MIBPS_MIN, RateLimits, SeedLimits, SettingsSnapshot, ShareLimitAction,
     UPLOAD_SLOTS_MAX, UPLOAD_SLOTS_MIN, WatchFileAction, WatchFolder,
@@ -158,6 +158,10 @@ pub struct SettingsDraft {
     pub extract_to_subfolder: bool,
     pub on_complete_command: String,
     pub on_complete_webhook: String,
+    pub on_added_command: String,
+    pub on_added_webhook: String,
+    pub on_removed_command: String,
+    pub on_removed_webhook: String,
     /// Comma-separated glob patterns.
     pub excluded_names: String,
     /// Tracker URLs separated by spaces, commas or new lines.
@@ -225,6 +229,30 @@ impl SettingsDraft {
             extract_to_subfolder: snap.on_complete.extract_to_subfolder,
             on_complete_command: snap.on_complete.command.clone().unwrap_or_default(),
             on_complete_webhook: snap.on_complete.webhook_url.clone().unwrap_or_default(),
+            on_added_command: snap
+                .on_complete
+                .on_added
+                .command
+                .clone()
+                .unwrap_or_default(),
+            on_added_webhook: snap
+                .on_complete
+                .on_added
+                .webhook_url
+                .clone()
+                .unwrap_or_default(),
+            on_removed_command: snap
+                .on_complete
+                .on_removed
+                .command
+                .clone()
+                .unwrap_or_default(),
+            on_removed_webhook: snap
+                .on_complete
+                .on_removed
+                .webhook_url
+                .clone()
+                .unwrap_or_default(),
             excluded_names: snap.downloads.excluded_file_names.join(", "),
             auto_trackers: snap.downloads.auto_trackers.join("\n"),
             add_to_top: snap.downloads.add_to_top_of_queue,
@@ -573,11 +601,23 @@ impl SettingsDraft {
             out.seed_limits = Some(seed);
         }
 
+        // Program/args forms are set through the API or config file; keep them.
         let on_complete = OnCompleteConfig {
             auto_extract: self.auto_extract,
             extract_to_subfolder: self.extract_to_subfolder,
             command: non_empty(&self.on_complete_command),
             webhook_url: non_empty(&self.on_complete_webhook),
+            on_added: HookActionConfig {
+                command: non_empty(&self.on_added_command),
+                webhook_url: non_empty(&self.on_added_webhook),
+                ..base.on_complete.on_added.clone()
+            },
+            on_removed: HookActionConfig {
+                command: non_empty(&self.on_removed_command),
+                webhook_url: non_empty(&self.on_removed_webhook),
+                ..base.on_complete.on_removed.clone()
+            },
+            ..base.on_complete.clone()
         };
         if on_complete != base.on_complete {
             out.on_complete = Some(on_complete);
@@ -785,6 +825,10 @@ struct Form {
     seed_minutes: Entity<TextInput>,
     on_complete_command: Entity<TextInput>,
     on_complete_webhook: Entity<TextInput>,
+    on_added_command: Entity<TextInput>,
+    on_added_webhook: Entity<TextInput>,
+    on_removed_command: Entity<TextInput>,
+    on_removed_webhook: Entity<TextInput>,
     excluded_names: Entity<TextInput>,
     auto_trackers: Entity<TextInput>,
     max_active_downloads: Entity<TextInput>,
@@ -824,6 +868,10 @@ impl Form {
         let seed_minutes = input();
         let on_complete_command = input();
         let on_complete_webhook = input();
+        let on_added_command = input();
+        let on_added_webhook = input();
+        let on_removed_command = input();
+        let on_removed_webhook = input();
         let excluded_names = input();
         let auto_trackers = input();
         let max_active_downloads = input();
@@ -861,6 +909,10 @@ impl Form {
             seed_minutes,
             on_complete_command,
             on_complete_webhook,
+            on_added_command,
+            on_added_webhook,
+            on_removed_command,
+            on_removed_webhook,
             excluded_names,
             auto_trackers,
             max_active_downloads,
@@ -874,7 +926,7 @@ impl Form {
 
     /// Copy a draft into the inputs (a load).
     fn write(&self, draft: &SettingsDraft, cx: &mut Context<SettingsScreen>) {
-        let pairs: [(&Entity<TextInput>, &str); 31] = [
+        let pairs: [(&Entity<TextInput>, &str); 35] = [
             (&self.excluded_names, &draft.excluded_names),
             (&self.auto_trackers, &draft.auto_trackers),
             (&self.max_active_downloads, &draft.max_active_downloads),
@@ -909,6 +961,10 @@ impl Form {
             (&self.proxy_edit, &draft.proxy_edit),
             (&self.on_complete_command, &draft.on_complete_command),
             (&self.on_complete_webhook, &draft.on_complete_webhook),
+            (&self.on_added_command, &draft.on_added_command),
+            (&self.on_added_webhook, &draft.on_added_webhook),
+            (&self.on_removed_command, &draft.on_removed_command),
+            (&self.on_removed_webhook, &draft.on_removed_webhook),
         ];
         for (entity, value) in pairs {
             entity.update(cx, |field, cx| field.set_value(value, cx));
@@ -1065,6 +1121,10 @@ impl SettingsScreen {
             extract_to_subfolder: self.extract_to_subfolder,
             on_complete_command: text(&self.form.on_complete_command),
             on_complete_webhook: text(&self.form.on_complete_webhook),
+            on_added_command: text(&self.form.on_added_command),
+            on_added_webhook: text(&self.form.on_added_webhook),
+            on_removed_command: text(&self.form.on_removed_command),
+            on_removed_webhook: text(&self.form.on_removed_webhook),
             excluded_names: text(&self.form.excluded_names),
             auto_trackers: text(&self.form.auto_trackers),
             add_to_top: self.add_to_top,
@@ -1779,7 +1839,8 @@ impl SettingsScreen {
                         )
                         .helper_text(
                             "Shell command run after each torrent completes. \
-                             Receives RTBIT_TORRENT_NAME and other env vars.",
+                             Expands %N, %F, %D, %L, %G, %I and the other WebUI \
+                             placeholders, and receives RTBIT_* env vars.",
                         ),
                     )
                     .child(
@@ -1792,6 +1853,46 @@ impl SettingsScreen {
                         .helper_text(
                             "URL that receives a JSON POST with the completed torrent's details.",
                         ),
+                    )
+                    .child(
+                        text_field(
+                            "Added command",
+                            &self.form.on_added_command,
+                            errors,
+                            "on_added_command",
+                        )
+                        .helper_text(
+                            "Shell command run when a torrent is added. Same placeholders.",
+                        ),
+                    )
+                    .child(
+                        text_field(
+                            "Added webhook URL",
+                            &self.form.on_added_webhook,
+                            errors,
+                            "on_added_webhook",
+                        )
+                        .helper_text("URL that receives a JSON POST when a torrent is added."),
+                    )
+                    .child(
+                        text_field(
+                            "Removed command",
+                            &self.form.on_removed_command,
+                            errors,
+                            "on_removed_command",
+                        )
+                        .helper_text(
+                            "Shell command run when a torrent is removed. Same placeholders.",
+                        ),
+                    )
+                    .child(
+                        text_field(
+                            "Removed webhook URL",
+                            &self.form.on_removed_webhook,
+                            errors,
+                            "on_removed_webhook",
+                        )
+                        .helper_text("URL that receives a JSON POST when a torrent is removed."),
                     ),
                 )
                 .child(
