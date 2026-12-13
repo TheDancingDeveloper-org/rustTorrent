@@ -27,19 +27,38 @@ use super::Session;
 use super::types::CheckedIncomingConnection;
 
 impl Session {
-    /// Ban peers by IP for the rest of this session's life. New connections
-    /// to or from a banned IP are refused. Returns how many were newly added.
+    /// Ban peers by IP. New connections to or from a banned IP are refused
+    /// and live connections to it are dropped at once. Returns how many were
+    /// newly added. Call [`Session::persist_session_settings`] afterwards to
+    /// make the ban survive a restart.
     pub fn ban_peers(&self, ips: impl IntoIterator<Item = IpAddr>) -> usize {
-        let mut banned = self.banned_peers.write();
-        let mut added = 0;
-        for ip in ips {
-            let ip = ip.to_canonical();
-            if banned.insert(ip) {
-                added += 1;
-                crate::log_ring::global().push_peer(ip, true, "manually banned");
+        let mut newly = Vec::new();
+        {
+            let mut banned = self.banned_peers.write();
+            for ip in ips {
+                let ip = ip.to_canonical();
+                if banned.insert(ip) {
+                    newly.push(ip);
+                    crate::log_ring::global().push_peer(ip, true, "manually banned");
+                }
             }
         }
-        added
+        if !newly.is_empty() {
+            let lives =
+                self.with_torrents(|it| it.filter_map(|(_, h)| h.live()).collect::<Vec<_>>());
+            for live in lives {
+                live.disconnect_peers_with_ips(&newly);
+            }
+        }
+        newly.len()
+    }
+
+    /// Lift bans. Returns how many were removed.
+    pub fn unban_peers(&self, ips: impl IntoIterator<Item = IpAddr>) -> usize {
+        let mut banned = self.banned_peers.write();
+        ips.into_iter()
+            .filter(|ip| banned.remove(&ip.to_canonical()))
+            .count()
     }
 
     pub fn is_peer_banned(&self, ip: IpAddr) -> bool {
@@ -170,6 +189,7 @@ impl Session {
                 .counters
                 .blocked_incoming
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::log_ring::global().push_peer(incoming_ip, true, "IP blocklist (incoming)");
             bail!("Incoming ip {incoming_ip} is in blocklist");
         }
         if this.allowlist.as_ref().is_some_and(|l| !l.has(incoming_ip)) {

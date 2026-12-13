@@ -181,6 +181,8 @@ pub struct DetailSnapshot {
     pub trackers: TrackerList,
     pub peers: PeerList,
     pub pieces: PieceProgress,
+    /// HTTP source (BEP 19 web seed) URLs. Empty on daemons without the route.
+    pub web_seeds: Vec<String>,
 }
 
 /// The real attempt: `rtbit-client` on a private current-thread runtime.
@@ -298,11 +300,13 @@ impl LoginAttempt for DaemonLogin {
                 let trackers = session.client.trackers(id).await?;
                 let peers = session.client.peers(id).await?;
                 let pieces = session.client.haves(id).await?;
+                let web_seeds = session.client.web_seeds(id).await.unwrap_or_default();
                 Ok(DetailSnapshot {
                     torrent,
                     trackers,
                     peers,
                     pieces,
+                    web_seeds,
                 })
             })
         })

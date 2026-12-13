@@ -27,6 +27,8 @@ pub(crate) struct Peer {
     state: PeerState,
     pub stats: stats::atomic::PeerStats,
     pub outgoing_address: Option<SocketAddr>,
+    /// Where we learned about this peer.
+    pub source: PeerSource,
     /// Tracks when the peer last transitioned to a terminal state (Dead/NotNeeded).
     /// Used by the pruning task to remove stale entries from the peer map.
     pub last_state_change: Instant,
@@ -49,13 +51,15 @@ impl Peer {
             state,
             stats: Default::default(),
             outgoing_address: None,
+            source: PeerSource::Incoming,
             last_state_change: Instant::now(),
         }
     }
 
-    pub fn new_with_outgoing_address(addr: SocketAddr) -> Self {
+    pub fn new_with_outgoing_address(addr: SocketAddr, source: PeerSource) -> Self {
         Self {
             addr,
+            source,
             outgoing_address: Some(addr),
             stats: Default::default(),
             state: Default::default(),
@@ -87,6 +91,23 @@ impl Peer {
             None
         }
     }
+}
+
+/// How a peer was discovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerSource {
+    /// Trackers, DHT or LSD (the merged discovery stream).
+    #[default]
+    Discovery,
+    /// Peer exchange (BEP 11).
+    Pex,
+    /// Holepunch rendezvous (BEP 55).
+    Holepunch,
+    /// Added by hand through an API.
+    Manual,
+    /// The peer connected to us.
+    Incoming,
 }
 
 #[derive(Debug, Default)]
@@ -253,11 +274,13 @@ impl Peer {
 
 #[derive(Debug)]
 pub(crate) struct LivePeerState {
-    #[expect(
-        dead_code,
-        reason = "stored with the peer state but not read by any code path yet"
-    )]
-    peer_id: Id20,
+    pub peer_id: Id20,
+
+    /// Whether the connection was initiated by the peer.
+    pub incoming: bool,
+
+    /// Client name from the BEP 10 extended handshake `v` field.
+    pub client_version: Option<String>,
 
     pub peer_interested: bool,
 
@@ -285,6 +308,8 @@ impl LivePeerState {
     ) -> Self {
         LivePeerState {
             peer_id,
+            incoming: initial_interested,
+            client_version: None,
             peer_interested: initial_interested,
             bitfield: BF::default(),
             inflight_requests: Default::default(),

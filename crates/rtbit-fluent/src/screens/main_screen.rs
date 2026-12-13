@@ -4003,7 +4003,7 @@ mod tests {
         });
         vcx.run_until_parked();
         let tab = vcx
-            .debug_bounds("tab-4")
+            .debug_bounds("tab-5")
             .expect("the detail pane's Pieces tab was painted");
         let at = tab.center();
         vcx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::none());

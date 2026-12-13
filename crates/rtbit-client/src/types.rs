@@ -434,6 +434,47 @@ pub struct PeerView {
     pub fetched_bytes: u64,
     #[serde(default)]
     pub uploaded_bytes: u64,
+    /// Client name (extended handshake `v`, else decoded from the peer id).
+    #[serde(default)]
+    pub client: String,
+    /// Share of the torrent the peer has, 0.0..=1.0.
+    #[serde(default)]
+    pub progress: f64,
+    #[serde(default)]
+    pub download_speed: u64,
+    #[serde(default)]
+    pub upload_speed: u64,
+    /// Short flag letters, e.g. `D U I P X`.
+    #[serde(default)]
+    pub flags: String,
+}
+
+/// Flag letters for a peer's `flags` object and `source` in `peer_stats`.
+fn peer_flag_letters(peer: &serde_json::Value) -> String {
+    let flag = |name: &str| {
+        peer.pointer(&format!("/flags/{name}"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+    let mut out = Vec::new();
+    if flag("i_am_interested") {
+        out.push(if flag("i_am_choked") { "d" } else { "D" });
+    }
+    if flag("peer_interested") {
+        out.push("U");
+    }
+    if flag("incoming") {
+        out.push("I");
+    }
+    if flag("utp") {
+        out.push("P");
+    }
+    match peer.get("source").and_then(serde_json::Value::as_str) {
+        Some("pex") => out.push("X"),
+        Some("holepunch") => out.push("H"),
+        _ => {}
+    }
+    out.join(" ")
 }
 
 /// `GET /torrents/{id}/peer_stats`.
@@ -466,6 +507,24 @@ impl PeerList {
                     .pointer("/counters/uploaded_bytes")
                     .and_then(|n| n.as_u64())
                     .unwrap_or(0),
+                client: peer
+                    .get("client")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+                progress: peer
+                    .get("progress")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0),
+                download_speed: peer
+                    .get("download_speed")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                upload_speed: peer
+                    .get("upload_speed")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                flags: peer_flag_letters(peer),
             });
         }
         peers.sort_by(|a, b| a.addr.cmp(&b.addr));

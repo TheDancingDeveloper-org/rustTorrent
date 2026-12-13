@@ -826,6 +826,84 @@ impl Client {
         .await
     }
 
+    /// `POST /torrents/{id}/trackers/remove`.
+    pub async fn remove_trackers(&mut self, id: u64, trackers: &[String]) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/trackers/remove"),
+            &TrackersBody { trackers },
+        )
+        .await
+    }
+
+    /// `POST /torrents/{id}/trackers/edit`. Replaces one announce URL.
+    pub async fn edit_tracker(&mut self, id: u64, orig: &str, new: &str) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/trackers/edit"),
+            &serde_json::json!({ "orig_url": orig, "new_url": new }),
+        )
+        .await
+    }
+
+    /// `GET /torrents/{id}/web_seeds`. The HTTP source URLs.
+    pub async fn web_seeds(&mut self, id: u64) -> Result<Vec<String>, Error> {
+        let value: serde_json::Value = self.authed_get(&format!("torrents/{id}/web_seeds")).await?;
+        Ok(value
+            .as_array()
+            .map(|seeds| {
+                seeds
+                    .iter()
+                    .filter_map(|s| s.get("url").and_then(|u| u.as_str()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// `POST /torrents/{id}/web_seeds`.
+    pub async fn add_web_seeds(&mut self, id: u64, urls: &[String]) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/web_seeds"),
+            &serde_json::json!({ "urls": urls }),
+        )
+        .await
+    }
+
+    /// `POST /torrents/{id}/web_seeds/remove`.
+    pub async fn remove_web_seeds(&mut self, id: u64, urls: &[String]) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/web_seeds/remove"),
+            &serde_json::json!({ "urls": urls }),
+        )
+        .await
+    }
+
+    /// `POST /torrents/{id}/web_seeds/edit`.
+    pub async fn edit_web_seed(&mut self, id: u64, orig: &str, new: &str) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/web_seeds/edit"),
+            &serde_json::json!({ "orig_url": orig, "new_url": new }),
+        )
+        .await
+    }
+
+    /// `POST /torrents/{id}/add_peers`. `peers` are `ip:port` socket addresses.
+    pub async fn add_peers(&mut self, id: u64, peers: &[String]) -> Result<(), Error> {
+        let path = format!("torrents/{id}/add_peers");
+        let body = peers.join("\n");
+        let response = self.post_body_once(&path, body.as_bytes(), true).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_empty(self.post_body_once(&path, body.as_bytes(), true).await?).await
+        } else {
+            decode_empty(response).await
+        }
+    }
+
+    /// `POST /peers/ban`. Bans IPs (`ip` or `ip:port`) and drops their connections.
+    pub async fn ban_peers(&mut self, peers: &[String]) -> Result<(), Error> {
+        self.authed_post_json("peers/ban", &serde_json::json!({ "peers": peers }))
+            .await
+    }
+
     /// `POST /torrents` with the bytes of a `.torrent` file.
     pub async fn add_torrent_file(
         &mut self,

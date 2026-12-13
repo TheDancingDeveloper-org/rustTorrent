@@ -68,6 +68,7 @@ mod listen;
 pub mod log_ring;
 mod merge_streams;
 mod mse_stream;
+pub mod peer_client;
 mod peer_connection;
 mod peer_info_reader;
 mod piece_tracker;

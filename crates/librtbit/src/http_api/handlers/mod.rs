@@ -149,6 +149,7 @@ pub fn make_api_router(state: ApiState) -> Router {
             get(torrents::h_torrent_web_seeds),
         )
         .route("/torrents/{id}/peer_stats", get(torrents::h_peer_stats))
+        .route("/peers/banned", get(torrents::h_banned_peers))
         .route(
             "/torrents/{id}/peer_stats/prometheus",
             get(torrents::h_peer_stats_prometheus),
@@ -273,6 +274,17 @@ pub fn make_api_router(state: ApiState) -> Router {
                 post(torrents::h_torrent_file_set_priority),
             )
             .route("/torrents/{id}/add_peers", post(torrents::h_add_peers))
+            .route("/peers/ban", post(torrents::h_ban_peers))
+            .route("/torrents/{id}/web_seeds", post(torrents::h_add_web_seeds))
+            .route(
+                "/torrents/{id}/web_seeds/remove",
+                post(torrents::h_remove_web_seeds),
+            )
+            .route(
+                "/torrents/{id}/web_seeds/edit",
+                post(torrents::h_edit_web_seed),
+            )
+            .route("/peers/unban", post(torrents::h_unban_peers))
             .route("/torrents/create", post(torrents::h_create_torrent))
             .route(
                 "/torrents/categories",

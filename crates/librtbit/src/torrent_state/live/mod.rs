@@ -91,8 +91,8 @@ use crate::{
 
 use self::{
     peer::{
-        PeerState,
-        stats::snapshot::{PeerStatsFilter, PeerStatsSnapshot},
+        PeerSource, PeerState,
+        stats::snapshot::{PeerStats, PeerStatsFilter, PeerStatsSnapshot},
     },
     peers::PeerStates,
     stats::{atomic::AtomicStats, snapshot::StatsSnapshot},
@@ -567,7 +567,15 @@ impl TorrentStateLive {
     }
 
     pub(crate) fn add_peer_if_not_seen(&self, addr: SocketAddr) -> crate::Result<bool> {
-        match self.peers.add_if_not_seen(addr) {
+        self.add_peer_if_not_seen_from(addr, PeerSource::Discovery)
+    }
+
+    pub(crate) fn add_peer_if_not_seen_from(
+        &self,
+        addr: SocketAddr,
+        source: PeerSource,
+    ) -> crate::Result<bool> {
+        match self.peers.add_if_not_seen(addr, source) {
             Some(handle) => handle,
             None => return Ok(false),
         };
@@ -603,7 +611,12 @@ impl TorrentStateLive {
                 .states
                 .iter()
                 .filter(|e| filter.state.matches(e.value().get_state()))
-                .map(|e| (e.key().to_string(), e.value().into()))
+                .map(|e| {
+                    (
+                        e.key().to_string(),
+                        PeerStats::from_peer(e.value(), self.lengths.total_pieces()),
+                    )
+                })
                 .collect(),
         }
     }
@@ -802,6 +815,30 @@ impl TorrentStateLive {
             }
         }
         Ok(())
+    }
+
+    /// Drop live and connecting peers whose IP is in `ips` (canonical form).
+    /// They are marked dead, so they are not re-queued. Returns how many were dropped.
+    pub(crate) fn disconnect_peers_with_ips(&self, ips: &[std::net::IpAddr]) -> usize {
+        let mut dropped = 0;
+        for mut pe in self.peers.states.iter_mut() {
+            if !ips.contains(&pe.key().ip().to_canonical()) {
+                continue;
+            }
+            let tx = match pe.value().get_state() {
+                PeerState::Live(l) => Some(l.tx.clone()),
+                PeerState::Connecting(tx) => Some(tx.clone()),
+                _ => None,
+            };
+            if let Some(tx) = tx {
+                pe.value_mut().set_state(PeerState::Dead, &self.peers);
+                let _ = tx.send(WriterRequest::Disconnect(Err(anyhow::anyhow!(
+                    "peer banned"
+                ))));
+                dropped += 1;
+            }
+        }
+        dropped
     }
 
     fn disconnect_all_peers_that_have_full_torrent(&self) {

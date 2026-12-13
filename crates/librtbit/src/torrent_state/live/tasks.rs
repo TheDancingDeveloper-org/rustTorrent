@@ -243,6 +243,7 @@ impl TorrentStateLive {
                     .counters
                     .blocked_outgoing
                     .fetch_add(1, Ordering::Relaxed);
+                crate::log_ring::global().push_peer(addr.ip(), true, "IP blocklist (outgoing)");
                 debug!(?addr, "blocked outgoing connection (by the blacklist)");
                 continue;
             }

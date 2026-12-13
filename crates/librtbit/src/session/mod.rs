@@ -203,7 +203,7 @@ pub struct Session {
     /// What this start did with the saved network settings.
     saved_network_status: Option<SavedNetworkStatus>,
     pub allowlist: Option<IpRanges>,
-    /// IPs banned at runtime (WebUI `transfer/banPeers`); not persisted.
+    /// Manually banned IPs, saved in the session settings.
     banned_peers: RwLock<HashSet<IpAddr>>,
 
     // Monitoring / tracing / logging
@@ -498,6 +498,7 @@ impl Session {
             let mut pending_network: Option<NetworkSettings> = None;
             let mut saved_advanced = AdvancedSettings::default();
             let mut restored_on_complete = OnCompleteHook::default();
+            let mut restored_bans: HashSet<IpAddr> = HashSet::new();
             let mut restored_downloads = DownloadsSettings::default();
             if let Some(p) = persistence.as_ref() {
                 match p.load_session_settings().await {
@@ -520,6 +521,11 @@ impl Session {
                         if let Some(hook) = settings.on_complete {
                             restored_on_complete = hook;
                         }
+                        restored_bans = settings
+                            .banned_peers
+                            .iter()
+                            .map(|ip| ip.to_canonical())
+                            .collect();
                         if let Some(d) = settings.downloads {
                             restored_downloads = d.sanitized();
                         }
@@ -879,7 +885,7 @@ impl Session {
                 pending_network: parking_lot::RwLock::new(pending_network),
                 saved_network_status,
                 allowlist,
-                banned_peers: Default::default(),
+                banned_peers: RwLock::new(restored_bans),
                 lsd,
                 fastresume_validation_denom,
                 category_manager,
@@ -2225,6 +2231,7 @@ impl Session {
                 network,
                 advanced,
                 on_complete,
+                banned_peers: self.banned_peers(),
                 downloads,
             })
             .await

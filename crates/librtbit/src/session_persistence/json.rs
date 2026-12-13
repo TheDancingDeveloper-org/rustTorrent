@@ -594,6 +594,7 @@ mod tests {
                 ..Default::default()
             }),
             on_complete: None,
+            banned_peers: vec!["10.1.2.3".parse().unwrap(), "2001:db8::7".parse().unwrap()],
             downloads: Some(crate::session::DownloadsSettings {
                 excluded_file_names: vec!["*.nfo".to_owned()],
                 auto_trackers: vec!["udp://tracker.example:80/announce".to_owned()],

@@ -1234,7 +1234,8 @@ pub(super) async fn h_torrents_add_peers(
             continue;
         };
         for addr in &peers {
-            let _ = live.add_peer_if_not_seen(*addr);
+            let _ = live
+                .add_peer_if_not_seen_from(*addr, crate::torrent_state::peer::PeerSource::Manual);
         }
     }
     "Ok."
