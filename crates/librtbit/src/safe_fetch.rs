@@ -187,6 +187,20 @@ pub async fn get_with_cookie(
     limits: &FetchLimits,
     cookie: Option<&str>,
 ) -> anyhow::Result<Response> {
+    let headers: Vec<(String, String)> = cookie
+        .map(|c| vec![(header::COOKIE.as_str().to_owned(), c.to_owned())])
+        .unwrap_or_default();
+    get_with_headers(url, &headers, limits).await
+}
+
+/// [`get`] with extra request headers (cookies, API keys). Like the cookie,
+/// they are sent only to the original host: a redirect to another host drops
+/// them, so tracker credentials never leak to a third party.
+pub async fn get_with_headers(
+    url: &str,
+    headers: &[(String, String)],
+    limits: &FetchLimits,
+) -> anyhow::Result<Response> {
     let mut current = Url::parse(url).context("invalid URL")?;
     let origin_host = current.host_str().map(str::to_owned);
     for _ in 0..=limits.max_redirects {
@@ -201,10 +215,10 @@ pub async fn get_with_cookie(
             builder = builder.resolve(&host, SocketAddr::new(ip, port));
         }
         let mut request = builder.build()?.get(current.clone());
-        if let Some(cookie) = cookie
-            && current.host_str().map(str::to_owned) == origin_host
-        {
-            request = request.header(header::COOKIE, cookie);
+        if current.host_str().map(str::to_owned) == origin_host {
+            for (k, v) in headers {
+                request = request.header(k.as_str(), v.as_str());
+            }
         }
         let response = request.send().await?;
         if response.status().is_redirection() {
@@ -238,6 +252,19 @@ pub async fn read_capped(mut response: Response, max_bytes: usize) -> anyhow::Re
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// [`fetch_bytes`] with extra request headers; see [`get_with_headers`].
+pub async fn fetch_bytes_with_headers(
+    url: &str,
+    headers: &[(String, String)],
+    limits: &FetchLimits,
+) -> anyhow::Result<Vec<u8>> {
+    let response = get_with_headers(url, headers, limits).await?;
+    if !response.status().is_success() {
+        bail!("GET {url} returned {}", response.status());
+    }
+    read_capped(response, limits.max_bytes).await
 }
 
 /// GET `url` and return its body, enforcing every limit. Non-2xx is an error.

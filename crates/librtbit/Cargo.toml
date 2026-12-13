@@ -29,6 +29,8 @@ webui = []
 timed_existence = []
 default-tls = [
     "reqwest/native-tls",
+    "dep:native-tls",
+    "dep:tokio-native-tls",
     "sha1w/sha1-crypto-hash",
     "librtbit-core/sha1-crypto-hash",
     "librtbit-lsd/sha1-crypto-hash",
@@ -138,6 +140,8 @@ librqbit-dualstack-sockets = { version = "0.7", features = ["axum"] }
 socket2 = "0.6"
 nix = { version = "0.32", features = ["uio", "fs"] }
 thiserror = "2"
+native-tls = { version = "0.2", optional = true }
+tokio-native-tls = { version = "0.3", optional = true }
 utoipa = { version = "6", optional = true }
 utoipa-axum = { version = "0.3", optional = true }
 utoipa-swagger-ui = { version = "10", features = ["axum"], optional = true }
