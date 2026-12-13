@@ -100,6 +100,9 @@ impl HttpApiClient {
                 sub_folder: opts.sub_folder,
                 list_only: Some(opts.list_only),
                 initial_peers: opts.initial_peers.map(InitialPeers),
+                category: opts.category,
+                sequential_download: opts.sequential_download.then_some(true),
+                first_last_piece_priority: opts.first_last_piece_priority.then_some(true),
                 ..Default::default()
             };
             let qs = serde_urlencoded::to_string(&params).unwrap();

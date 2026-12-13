@@ -5097,6 +5097,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn order_and_layout_options_ride_on_the_add(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx);
+        cx.update(ToastStack::init);
+        runtime.block_on(async {
+            Mock::given(method("POST"))
+                .and(path("/torrents"))
+                .and(wiremock::matchers::query_param("sequential_download", "true"))
+                .and(wiremock::matchers::query_param("first_last_piece_priority", "true"))
+                .and(wiremock::matchers::query_param("content_layout", "NoSubfolder"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(
+                    r#"{"id":9,"details":{"info_hash":"aa","output_folder":"/data"},"output_folder":"/data"}"#,
+                    "application/json",
+                ))
+                .expect(1)
+                .mount(&server)
+                .await;
+        });
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status.clone(), cx));
+        screen.update(cx, |screen, cx| screen.open_add(cx));
+        let dialog = screen.read_with(cx, |s, _| s.add.clone()).unwrap();
+        dialog.update(cx, |dialog, cx| {
+            dialog.fill_for_test(cx, HASH_MAGNET, "/data");
+            dialog.set_order_for_test(true, true, rtbit_client::ContentLayout::NoSubfolder);
+            dialog.submit(cx);
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.add.is_none()));
+        runtime.block_on(server.verify());
+    }
+
+    #[gpui::test]
     fn an_excluded_file_is_left_out_of_the_add(cx: &mut TestAppContext) {
         let (runtime, server) = daemon(cx);
         cx.update(ToastStack::init);

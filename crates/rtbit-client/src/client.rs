@@ -1193,7 +1193,12 @@ fn add_path(
 }
 
 fn add_with_path(is_url: bool, params: &AddParams) -> String {
-    let mut path = add_path(is_url, params.save_path.as_deref(), None, params.paused);
+    let mut path = add_path(
+        is_url,
+        params.save_path.as_deref(),
+        params.category.as_deref(),
+        params.paused,
+    );
     if let Some(files) = &params.only_files {
         let list = files
             .iter()
@@ -1205,6 +1210,16 @@ fn add_with_path(is_url: bool, params: &AddParams) -> String {
     }
     if params.list_only {
         path.push_str("&list_only=true");
+    }
+    if params.sequential_download {
+        path.push_str("&sequential_download=true");
+    }
+    if params.first_last_piece_priority {
+        path.push_str("&first_last_piece_priority=true");
+    }
+    if let Some(layout) = params.content_layout {
+        path.push_str("&content_layout=");
+        path.push_str(layout.as_str());
     }
     path
 }

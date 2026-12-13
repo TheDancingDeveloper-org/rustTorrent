@@ -40,6 +40,12 @@ pub struct AddOptions {
     pub seed_time_limit_secs: Option<u64>,
     /// Move the new torrent to the top of the queue.
     pub top_of_queue: bool,
+    /// Download pieces in order.
+    pub sequential_download: bool,
+    /// Fetch each file's first and last piece first.
+    pub first_last_piece_priority: bool,
+    /// Where the payload goes under the save path.
+    pub content_layout: rtbit_client::ContentLayout,
 }
 
 impl AddRequest {
@@ -55,16 +61,17 @@ impl AddRequest {
             paused: self.start_paused,
             only_files: self.options.only_files.clone(),
             list_only: false,
+            category: Some(self.category.trim().to_owned()).filter(|c| !c.is_empty()),
+            sequential_download: self.options.sequential_download,
+            first_last_piece_priority: self.options.first_last_piece_priority,
+            content_layout: (self.options.content_layout != rtbit_client::ContentLayout::Original)
+                .then_some(self.options.content_layout),
         };
         let added = client.add_with(&body, is_url, &params).await?;
         let Some(id) = added.id.or(added.details.and_then(|d| d.id)) else {
             return Ok(());
         };
         let options = &self.options;
-        let category = self.category.trim();
-        if !category.is_empty() {
-            client.set_torrent_category(id, Some(category)).await?;
-        }
         if !options.tags.is_empty() {
             client.add_torrents_tags(&[id], &options.tags).await?;
         }

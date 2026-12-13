@@ -60,7 +60,11 @@ pub async fn h_torrents_post(
     data: Bytes,
 ) -> Result<impl IntoResponse> {
     let is_url = params.is_url;
-    let opts = params.into_add_torrent_options();
+    let content_layout = params
+        .content_layout
+        .as_deref()
+        .map(super::qbit::ContentLayout::parse);
+    let mut opts = params.into_add_torrent_options();
     let data = data.to_vec();
     let maybe_magnet = |data: &[u8]| -> bool {
         std::str::from_utf8(data)
@@ -88,10 +92,32 @@ pub async fn h_torrents_post(
         }
         _ => AddTorrent::TorrentFileBytes(data.into()),
     };
+    if let Some(layout) = content_layout {
+        apply_native_content_layout(&mut opts, layout, &add, || state.api.api_output_folder());
+    }
     tokio::time::timeout(timeout, state.api.api_add_torrent(add, Some(opts)))
         .await
         .context("timeout")?
         .map(axum::Json)
+}
+
+/// Native add `content_layout`: the save path is `output_folder` (else the
+/// session default) and the layout decides whether the torrent gets its own
+/// folder under it, as on the WebUI API v2 add.
+pub(crate) fn apply_native_content_layout(
+    opts: &mut crate::AddTorrentOptions,
+    layout: super::qbit::ContentLayout,
+    add: &AddTorrent<'_>,
+    default_root: impl FnOnce() -> String,
+) {
+    let save_root = opts.output_folder.take().unwrap_or_else(default_root);
+    opts.sub_folder = None;
+    opts.output_folder_root_from_name = false;
+    let single_file_name = match add {
+        AddTorrent::TorrentFileBytes(bytes) => super::qbit::single_file_torrent_name(bytes),
+        _ => None,
+    };
+    layout.apply(opts, &save_root, single_file_name.as_deref());
 }
 
 #[cfg_attr(feature = "swagger", utoipa::path(
@@ -1798,5 +1824,53 @@ mod tests {
             .map_err(move_err)?;
         assert_eq!(order(), vec![first_id, second_id]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod native_content_layout_tests {
+    use super::{AddTorrent, apply_native_content_layout};
+    use crate::http_api::handlers::qbit::ContentLayout;
+
+    fn opts(folder: Option<&str>) -> crate::AddTorrentOptions {
+        crate::AddTorrentOptions {
+            output_folder: folder.map(str::to_owned),
+            sub_folder: Some("ignored".into()),
+            output_folder_root_from_name: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn no_subfolder_uses_the_save_path_itself() {
+        let mut o = opts(Some("/dl"));
+        let add = AddTorrent::Url("magnet:?xt=urn:btih:00".into());
+        apply_native_content_layout(&mut o, ContentLayout::NoSubfolder, &add, || "/def".into());
+        assert_eq!(o.output_folder.as_deref(), Some("/dl"));
+        assert_eq!(o.output_folder_root, None);
+        assert_eq!(o.sub_folder, None);
+        assert!(!o.output_folder_root_from_name);
+    }
+
+    #[test]
+    fn original_roots_under_the_session_default() {
+        let mut o = opts(None);
+        let add = AddTorrent::Url("magnet:?xt=urn:btih:00".into());
+        apply_native_content_layout(&mut o, ContentLayout::Original, &add, || "/def".into());
+        assert_eq!(o.output_folder, None);
+        assert_eq!(o.output_folder_root.as_deref(), Some("/def"));
+    }
+
+    #[test]
+    fn subfolder_gives_a_single_file_its_own_folder() {
+        // d4:infod6:lengthi1e4:name8:show.mkv12:piece lengthi16384e6:pieces20:...ee
+        let mut bytes =
+            b"d4:infod6:lengthi1e4:name8:show.mkv12:piece lengthi16384e6:pieces20:".to_vec();
+        bytes.extend_from_slice(&[0u8; 20]);
+        bytes.extend_from_slice(b"ee");
+        let add = AddTorrent::TorrentFileBytes(bytes.into());
+        let mut o = opts(Some("/dl"));
+        apply_native_content_layout(&mut o, ContentLayout::Subfolder, &add, || "/def".into());
+        assert_eq!(o.output_folder.as_deref(), Some("/dl/show"));
     }
 }

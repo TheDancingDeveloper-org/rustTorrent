@@ -32,6 +32,15 @@ pub struct TorrentAddQueryParams {
     /// Will force interpreting the content as a URL.
     pub is_url: Option<bool>,
     pub list_only: Option<bool>,
+    /// Category to assign on add.
+    pub category: Option<String>,
+    /// Download pieces in order.
+    pub sequential_download: Option<bool>,
+    /// Fetch each file's first and last piece first.
+    pub first_last_piece_priority: Option<bool>,
+    /// `Original` (default), `Subfolder` or `NoSubfolder`: where the payload
+    /// goes under the save path (`output_folder`, else the session default).
+    pub content_layout: Option<String>,
 }
 
 impl Serialize for OnlyFiles {
@@ -111,6 +120,9 @@ impl TorrentAddQueryParams {
             output_folder_root_from_name: self.output_folder_root_from_name.unwrap_or(false),
             sub_folder: self.sub_folder,
             list_only: self.list_only.unwrap_or(false),
+            category: self.category.filter(|c| !c.is_empty()),
+            sequential_download: self.sequential_download.unwrap_or(false),
+            first_last_piece_priority: self.first_last_piece_priority.unwrap_or(false),
             initial_peers: self.initial_peers.map(|i| i.0),
             peer_opts: Some(PeerConnectionOptions {
                 connect_timeout: self.peer_connect_timeout.map(Duration::from_secs),
@@ -146,5 +158,31 @@ mod root_from_name_tests {
                 .into_add_torrent_options()
                 .output_folder_root_from_name
         );
+    }
+}
+
+#[cfg(test)]
+mod add_fields_tests {
+    use super::*;
+
+    #[test]
+    fn category_and_piece_order_reach_the_add_options() {
+        let params: TorrentAddQueryParams = serde_urlencoded::from_str(
+            "category=tv&sequential_download=true&first_last_piece_priority=true",
+        )
+        .unwrap();
+        let opts = params.into_add_torrent_options();
+        assert_eq!(opts.category.as_deref(), Some("tv"));
+        assert!(opts.sequential_download);
+        assert!(opts.first_last_piece_priority);
+    }
+
+    #[test]
+    fn absent_or_blank_fields_change_nothing() {
+        let params: TorrentAddQueryParams = serde_urlencoded::from_str("category=").unwrap();
+        let opts = params.into_add_torrent_options();
+        assert_eq!(opts.category, None);
+        assert!(!opts.sequential_download);
+        assert!(!opts.first_last_piece_priority);
     }
 }

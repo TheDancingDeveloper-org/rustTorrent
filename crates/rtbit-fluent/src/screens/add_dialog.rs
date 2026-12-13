@@ -19,6 +19,7 @@ use gpui::{
     AsyncApp, Context, Entity, EventEmitter, Focusable as _, IntoElement, KeyDownEvent,
     PathPromptOptions, Render, Task, WeakEntity, Window, div, prelude::*,
 };
+use rtbit_client::ContentLayout;
 use rtbit_client::{Category, Torrent};
 use rtbit_ui_core::{AddOptions, AddRequest, AddSource, format};
 
@@ -59,6 +60,9 @@ pub struct AddDialog {
     ratio_limit: Entity<TextInput>,
     seed_minutes: Entity<TextInput>,
     top_of_queue: bool,
+    sequential_download: bool,
+    first_last_piece_priority: bool,
+    content_layout: ContentLayout,
     preview: Preview,
     /// The source the preview was read from; a different source drops the selection.
     previewed: Option<AddSource>,
@@ -106,6 +110,9 @@ impl AddDialog {
             ratio_limit: cx.new(|_| TextInput::new().placeholder("Global")),
             seed_minutes: cx.new(|_| TextInput::new().placeholder("Global")),
             top_of_queue: false,
+            sequential_download: false,
+            first_last_piece_priority: false,
+            content_layout: ContentLayout::Original,
             preview: Preview::None,
             previewed: None,
             included: Vec::new(),
@@ -225,6 +232,9 @@ impl AddDialog {
             ratio_limit: parse_ratio(self.ratio_limit.read(cx).text())?,
             seed_time_limit_secs: parse_minutes(self.seed_minutes.read(cx).text())?,
             top_of_queue: self.top_of_queue,
+            sequential_download: self.sequential_download,
+            first_last_piece_priority: self.first_last_piece_priority,
+            content_layout: self.content_layout,
         })
     }
 
@@ -448,6 +458,19 @@ impl AddDialog {
         self.top_of_queue = top_of_queue;
     }
 
+    /// Set the download-order and layout options, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_order_for_test(
+        &mut self,
+        sequential: bool,
+        first_last: bool,
+        layout: ContentLayout,
+    ) {
+        self.sequential_download = sequential;
+        self.first_last_piece_priority = first_last;
+        self.content_layout = layout;
+    }
+
     /// Type a magnet and a save path, for tests outside this module.
     #[cfg(test)]
     pub(crate) fn fill_for_test(&self, cx: &mut gpui::App, magnet: &str, save_path: &str) {
@@ -635,6 +658,35 @@ impl AddDialog {
                     .child(div().flex_1().child(field(b, eb)))
             };
         let queue_me = cx.entity();
+        let seq_me = cx.entity();
+        let fl_me = cx.entity();
+        let mut layouts = div().flex().flex_row().gap_1();
+        for (i, (layout, label)) in [
+            (ContentLayout::Original, "Original"),
+            (ContentLayout::Subfolder, "Create subfolder"),
+            (ContentLayout::NoSubfolder, "Don't create subfolder"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let me = cx.entity();
+            let appearance = if self.content_layout == layout {
+                ButtonAppearance::Accent
+            } else {
+                ButtonAppearance::Subtle
+            };
+            layouts = layouts.child(
+                Button::new(("add-layout", i))
+                    .label(label)
+                    .appearance(appearance)
+                    .on_click(move |_, _, app| {
+                        me.update(app, |dialog, cx| {
+                            dialog.content_layout = layout;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
         div()
             .flex()
             .flex_col()
@@ -670,6 +722,36 @@ impl AddDialog {
                     )
                     .child(Label::new("Add to top of queue")),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(Label::new("Content layout"))
+                    .child(layouts),
+            )
+            .child(switch(
+                "add-sequential",
+                self.sequential_download,
+                "Download in sequential order",
+                move |next, app| {
+                    seq_me.update(app, |dialog, cx| {
+                        dialog.sequential_download = next;
+                        cx.notify();
+                    });
+                },
+            ))
+            .child(switch(
+                "add-first-last",
+                self.first_last_piece_priority,
+                "Download first and last pieces first",
+                move |next, app| {
+                    fl_me.update(app, |dialog, cx| {
+                        dialog.first_last_piece_priority = next;
+                        cx.notify();
+                    });
+                },
+            ))
     }
 }
 
@@ -700,6 +782,25 @@ pub fn piece_size(total: u64, pieces: u32) -> Option<u64> {
         return None;
     }
     Some(total.div_ceil(u64::from(pieces)).next_power_of_two())
+}
+
+/// A switch with its label to the right.
+fn switch(
+    id: &'static str,
+    on: bool,
+    label: &'static str,
+    toggle: impl Fn(bool, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .gap_2()
+        .items_center()
+        .child(
+            Switch::new(id)
+                .on(on)
+                .on_click(move |next, _, _, app| toggle(next, app)),
+        )
+        .child(Label::new(label))
 }
 
 fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
@@ -1147,7 +1248,7 @@ mod round_trip {
     }
 
     #[tokio::test]
-    async fn every_option_is_sent_after_the_add() {
+    async fn every_option_is_sent_with_or_after_the_add() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/auth/login"))
@@ -1158,6 +1259,10 @@ mod round_trip {
             .and(path("/torrents"))
             .and(query_param("only_files", "1"))
             .and(query_param("paused", "true"))
+            .and(query_param("category", "tv"))
+            .and(query_param("sequential_download", "true"))
+            .and(query_param("first_last_piece_priority", "true"))
+            .and(query_param("content_layout", "Subfolder"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(
                 r#"{"id":4,"details":{"info_hash":"aa","output_folder":"/d"},"output_folder":"/d"}"#,
                 "application/json",
@@ -1165,12 +1270,6 @@ mod round_trip {
             .expect(1)
             .mount(&server)
             .await;
-        ok(
-            &server,
-            "/torrents/4/set_category",
-            serde_json::json!({"category": "tv"}),
-        )
-        .await;
         ok(
             &server,
             "/torrents/bulk/tags/add",
@@ -1221,6 +1320,9 @@ mod round_trip {
                 ratio_limit: Some(2.0),
                 seed_time_limit_secs: Some(600),
                 top_of_queue: true,
+                sequential_download: true,
+                first_last_piece_priority: true,
+                content_layout: rtbit_client::ContentLayout::Subfolder,
             },
         };
         request.send(&mut client).await.unwrap();
