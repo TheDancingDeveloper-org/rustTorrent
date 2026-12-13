@@ -11,12 +11,87 @@ use rtbit_client::{
 /// Either a magnet link or the bytes of a `.torrent` file, plus the save path,
 /// an optional category and whether to start paused. The dialog has already
 /// checked the magnet and the path; the daemon checks them again.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AddRequest {
     pub source: AddSource,
     pub save_path: String,
     pub category: String,
     pub start_paused: bool,
+    /// The per-torrent options from the add dialog. The default changes nothing.
+    pub options: AddOptions,
+}
+
+/// Per-torrent options applied when the torrent is added. Each one left at its
+/// default is skipped, so a plain add makes a single request.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AddOptions {
+    /// File indices to download. `None` downloads every file. Never empty.
+    pub only_files: Option<Vec<usize>>,
+    /// Tags to assign. Unknown tags are created by the daemon.
+    pub tags: Vec<String>,
+    /// A new display name. Blank keeps the torrent's own name.
+    pub rename: String,
+    /// Per-torrent speed caps in bytes per second. `None` is unlimited.
+    pub download_limit_bps: Option<u32>,
+    pub upload_limit_bps: Option<u32>,
+    /// Per-torrent share limits. `None` leaves the global limit in force.
+    pub ratio_limit: Option<f64>,
+    pub seed_time_limit_secs: Option<u64>,
+    /// Move the new torrent to the top of the queue.
+    pub top_of_queue: bool,
+}
+
+impl AddRequest {
+    /// Add the torrent, then apply each option that needs the new id. The first
+    /// refused step stops the rest and its error is returned.
+    pub async fn send(self, client: &mut rtbit_client::Client) -> Result<(), rtbit_client::Error> {
+        let (body, is_url) = match &self.source {
+            AddSource::Magnet(magnet) => (magnet.as_bytes().to_vec(), true),
+            AddSource::File { bytes, .. } => (bytes.clone(), false),
+        };
+        let params = rtbit_client::AddParams {
+            save_path: Some(self.save_path.clone()).filter(|p| !p.trim().is_empty()),
+            paused: self.start_paused,
+            only_files: self.options.only_files.clone(),
+            list_only: false,
+        };
+        let added = client.add_with(&body, is_url, &params).await?;
+        let Some(id) = added.id.or(added.details.and_then(|d| d.id)) else {
+            return Ok(());
+        };
+        let options = &self.options;
+        let category = self.category.trim();
+        if !category.is_empty() {
+            client.set_torrent_category(id, Some(category)).await?;
+        }
+        if !options.tags.is_empty() {
+            client.add_torrents_tags(&[id], &options.tags).await?;
+        }
+        let rename = options.rename.trim();
+        if !rename.is_empty() {
+            client.rename_torrent(id, rename).await?;
+        }
+        if options.download_limit_bps.is_some() || options.upload_limit_bps.is_some() {
+            client
+                .set_torrent_rate_limits(id, options.download_limit_bps, options.upload_limit_bps)
+                .await?;
+        }
+        if options.ratio_limit.is_some() || options.seed_time_limit_secs.is_some() {
+            client
+                .set_torrent_seed_limits(
+                    id,
+                    &SeedLimits {
+                        ratio_limit: options.ratio_limit,
+                        time_limit_secs: options.seed_time_limit_secs,
+                    },
+                )
+                .await?;
+        }
+        if options.top_of_queue {
+            client.queue_top(id).await?;
+        }
+        Ok(())
+    }
 }
 
 /// Where the torrent comes from.

@@ -7,8 +7,8 @@ use url::Url;
 
 use crate::error::Error;
 use crate::types::{
-    AuthStatus, LoginBody, PieceProgress, RefreshBody, SessionStats, SetupBody, TokenPair, Torrent,
-    TorrentList, TrackerList,
+    AddParams, AddedTorrent, AuthStatus, LoginBody, PieceProgress, RefreshBody, SessionStats,
+    SetupBody, TokenPair, Torrent, TorrentList, TrackerList,
 };
 use serde::Serialize;
 
@@ -599,6 +599,79 @@ impl Client {
             .await
     }
 
+    /// `POST /torrents` with every add option, returning the daemon's reply
+    /// (the new id and the file list). `is_url` marks the body as a magnet or URL.
+    pub async fn add_with(
+        &mut self,
+        body: &[u8],
+        is_url: bool,
+        params: &AddParams,
+    ) -> Result<AddedTorrent, Error> {
+        let path = add_with_path(is_url, params);
+        let response = self.post_body_once(&path, body, is_url).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_or_default(self.post_body_once(&path, body, is_url).await?).await
+        } else {
+            decode_or_default(response).await
+        }
+    }
+
+    /// `POST /torrents/resolve_magnet`: fetch a magnet's metadata from the swarm and
+    /// return the `.torrent` bytes, without adding the torrent.
+    pub async fn resolve_magnet(&mut self, magnet: &str) -> Result<Vec<u8>, Error> {
+        let path = "torrents/resolve_magnet";
+        let mut response = self.post_body_once(path, magnet.as_bytes(), true).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            response = self.post_body_once(path, magnet.as_bytes(), true).await?;
+        }
+        let status = response.status();
+        if !status.is_success() {
+            return Err(error_with_body(status, response).await);
+        }
+        response
+            .bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .map_err(|err| Error::Unreachable(format!("bad body: {err}")))
+    }
+
+    /// `GET /tags`: the tag registry.
+    pub async fn list_tags(&mut self) -> Result<Vec<String>, Error> {
+        self.authed_get("tags").await
+    }
+
+    /// `POST /torrents/{id}/limits`. `None` is unlimited.
+    pub async fn set_torrent_rate_limits(
+        &mut self,
+        id: u64,
+        download_bps: Option<u32>,
+        upload_bps: Option<u32>,
+    ) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/limits"),
+            &serde_json::json!({ "download_bps": download_bps, "upload_bps": upload_bps }),
+        )
+        .await
+    }
+
+    /// `POST /torrents/{id}/seed_limits`. `None` turns that limit off.
+    pub async fn set_torrent_seed_limits(
+        &mut self,
+        id: u64,
+        limits: &crate::types::SeedLimits,
+    ) -> Result<(), Error> {
+        self.authed_post_json(&format!("torrents/{id}/seed_limits"), limits)
+            .await
+    }
+
+    /// `POST /torrents/{id}/queue/top`.
+    pub async fn queue_top(&mut self, id: u64) -> Result<(), Error> {
+        self.authed_post_empty(&format!("torrents/{id}/queue/top"))
+            .await
+    }
+
     async fn add_torrent(
         &mut self,
         body: &[u8],
@@ -798,6 +871,23 @@ fn add_path(
     if let Some(name) = category.map(str::trim).filter(|s| !s.is_empty()) {
         path.push_str("&category=");
         path.push_str(&urlencoding_minimal(name));
+    }
+    path
+}
+
+fn add_with_path(is_url: bool, params: &AddParams) -> String {
+    let mut path = add_path(is_url, params.save_path.as_deref(), None, params.paused);
+    if let Some(files) = &params.only_files {
+        let list = files
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        path.push_str("&only_files=");
+        path.push_str(&urlencoding_minimal(&list));
+    }
+    if params.list_only {
+        path.push_str("&list_only=true");
     }
     path
 }
