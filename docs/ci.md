@@ -97,6 +97,11 @@ all nine protocol-encryption mode pairs, plus a pcap check) on `merge_group`
 and `workflow_dispatch`, on `[self-hosted, linux, docker]`. It has no
 `pull_request` trigger and is not a required check, so it never gates a PR.
 
+`utp-interop.yml` runs `tests/utp-interop/run.sh` the same way: rtbit with
+`--peer-transport utp` against qBittorrent and Transmission, downloading both
+ways with MSE `prefer` and `required`, with a pcap check that no TCP
+connection was made. Merge queue and dispatch only, not a required check.
+
 ## CodeQL runs on tagged releases and manual dispatch only
 
 `codeql.yml` (advanced setup, `rust` and `javascript-typescript`) has no
