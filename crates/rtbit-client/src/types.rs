@@ -88,6 +88,47 @@ pub struct AuthStatus {
     pub setup_required: bool,
 }
 
+/// `GET /auth/read_only_user`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct ReadOnlyUser {
+    pub username: Option<String>,
+}
+
+/// One entry of `GET /auth/api_keys`. The daemon keeps only a hash of the key.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ApiKey {
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+    /// Unix seconds.
+    pub created_at: u64,
+}
+
+/// The `POST /auth/api_keys` reply, the only one with the key. Debug masks the key.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct CreatedApiKey {
+    #[serde(flatten)]
+    pub info: ApiKey,
+    pub key: String,
+}
+
+impl std::fmt::Debug for CreatedApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedApiKey")
+            .field("info", &self.info)
+            .field("key", &"[redacted]")
+            .finish()
+    }
+}
+
+/// A torrent made by `POST /torrents/create`, already seeding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedTorrent {
+    pub id: u64,
+    pub info_hash: String,
+    pub magnet: String,
+}
+
 #[cfg(test)]
 mod secret_debug {
     use super::{LoginBody, RefreshBody, Role, SetupBody, TokenPair};

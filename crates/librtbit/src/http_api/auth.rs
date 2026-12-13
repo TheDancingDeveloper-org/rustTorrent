@@ -2001,11 +2001,101 @@ pub async fn h_auth_change_credentials(
 
     match cs.set_credentials(&new_username, &new_password) {
         Ok(_) => StatusCode::OK.into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to save credentials: {e}"),
+        Err(e) => credential_save_error(&e),
+    }
+}
+
+/// A refused username clash is the caller's to fix (409); anything else is a failed save.
+fn credential_save_error(e: &io::Error) -> Response {
+    if e.kind() == io::ErrorKind::InvalidInput {
+        return (StatusCode::CONFLICT, e.to_string()).into_response();
+    }
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("failed to save credentials: {e}"),
+    )
+        .into_response()
+}
+
+// --- Read-only user ---
+
+/// `GET /auth/read_only_user`.
+#[derive(Serialize)]
+pub struct ReadOnlyUser {
+    /// Null when there is no read-only account.
+    pub username: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SetReadOnlyUserRequest {
+    pub username: String,
+    pub password: String,
+}
+
+pub async fn h_read_only_user_get(
+    State(state): State<ApiState>,
+    Extension(caller): Extension<Caller>,
+) -> impl IntoResponse {
+    if let Some(refusal) = require_admin(caller) {
+        return refusal;
+    }
+    match &state.opts.credential_store {
+        Some(cs) => Json(ReadOnlyUser {
+            username: cs.read_only_username(),
+        })
+        .into_response(),
+        None => (StatusCode::NOT_FOUND, "credential management not available").into_response(),
+    }
+}
+
+/// Adds or replaces the read-only account. Its existing sessions end.
+pub async fn h_read_only_user_set(
+    State(state): State<ApiState>,
+    Extension(caller): Extension<Caller>,
+    Json(req): Json<SetReadOnlyUserRequest>,
+) -> impl IntoResponse {
+    if let Some(refusal) = require_admin(caller) {
+        return refusal;
+    }
+    let Some(cs) = &state.opts.credential_store else {
+        return (StatusCode::NOT_FOUND, "credential management not available").into_response();
+    };
+    if req.username.is_empty() || req.password.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            "username and password must not be empty",
         )
-            .into_response(),
+            .into_response();
+    }
+    // The admin may be signed in with the startup-flag account, with nothing stored yet.
+    if !cs.has_credentials() {
+        return (
+            StatusCode::CONFLICT,
+            "store admin credentials before adding a read-only user",
+        )
+            .into_response();
+    }
+    match cs.set_read_only_user(&req.username, &req.password) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => credential_save_error(&e),
+    }
+}
+
+/// Removes the read-only account and ends its sessions.
+pub async fn h_read_only_user_delete(
+    State(state): State<ApiState>,
+    Extension(caller): Extension<Caller>,
+) -> impl IntoResponse {
+    if let Some(refusal) = require_admin(caller) {
+        return refusal;
+    }
+    let Some(cs) = &state.opts.credential_store else {
+        return (StatusCode::NOT_FOUND, "credential management not available").into_response();
+    };
+    match cs.remove_read_only_user() {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, "there is no read-only user").into_response(),
+        Err(e) => credential_save_error(&e),
     }
 }
 
@@ -2118,11 +2208,11 @@ pub async fn h_auth_logout(
 
 // --- API keys ---
 
-/// Refuses the request unless its caller is an admin. Key management is admin-only, whatever
-/// the method.
+/// Refuses the request unless its caller is an admin. Key and account management is admin-only,
+/// whatever the method.
 fn require_admin(caller: Caller) -> Option<Response> {
     (caller.0 != Role::Admin)
-        .then(|| (StatusCode::FORBIDDEN, "API keys need an admin account").into_response())
+        .then(|| (StatusCode::FORBIDDEN, "this needs an admin account").into_response())
 }
 
 #[derive(Deserialize)]

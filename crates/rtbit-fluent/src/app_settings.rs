@@ -28,9 +28,6 @@ pub struct AppSettings {
     pub start_at_login: bool,
     /// The Web UI is reachable from other devices (bind 0.0.0.0 instead of 127.0.0.1).
     pub remote_access: bool,
-    /// The user has set an admin password of their own. The generated one lives only in the
-    /// keychain, so remote access needs this first.
-    pub password_set: bool,
     /// Open `.torrent` files and magnet links with rustTorrent (WI-5542).
     pub associate_torrents: bool,
     /// Ask before quitting while torrents are downloading (WI-5547).
@@ -51,7 +48,6 @@ impl Default for AppSettings {
             tray_hint_shown: false,
             start_at_login: false,
             remote_access: false,
-            password_set: false,
             associate_torrents: false,
             confirm_quit_active: false,
             notify_completed: true,
@@ -123,7 +119,6 @@ mod tests {
         assert!(!settings.remote_mode);
         assert!(!settings.start_at_login);
         assert!(!settings.remote_access);
-        assert!(!settings.password_set);
     }
 
     #[test]
@@ -132,7 +127,8 @@ mod tests {
         let path = dir.path().join("nested").join(FILE_NAME);
         assert_eq!(AppSettings::load(&path), AppSettings::default());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, br#"{"remote_mode":true}"#).unwrap();
+        std::fs::write(&path, br#"{"remote_mode":true,"password_set":true}"#).unwrap();
+        // `password_set` was saved by older versions; it is ignored now.
         let loaded = AppSettings::load(&path);
         assert!(loaded.remote_mode);
         assert!(loaded.close_to_tray);

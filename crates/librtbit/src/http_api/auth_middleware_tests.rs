@@ -448,3 +448,99 @@ async fn native_web_seeds_route_accepts_bearer_keys_and_refuses_no_credentials()
     .await;
     assert_eq!(status, 401);
 }
+
+/// WI-5577: the read-only account is managed over the API, by admins only.
+#[tokio::test]
+async fn admins_manage_the_read_only_user_over_the_api() {
+    use base64::Engine;
+
+    let config = tempfile::TempDir::with_prefix("auth_mw_ro_user").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+    let basic = |user_pass: &str| {
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(user_pass)
+        )
+    };
+    let admin = basic("admin:admin-pass");
+    let viewer = basic("viewer:viewer-pass");
+    let route = "/auth/read_only_user";
+    let addr = server.addr;
+
+    assert_eq!(send(addr, "GET", route, None).await.0, 401);
+    let (status, body) = send(addr, "GET", route, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert!(body.contains(r#"{"username":null}"#), "body: {body:?}");
+    assert_eq!(send(addr, "DELETE", route, Some(&admin)).await.0, 404);
+
+    for (body, want) in [
+        (r#"{"username":"","password":"x"}"#, 400),
+        (r#"{"username":"viewer","password":""}"#, 400),
+        (r#"{"username":"admin","password":"x"}"#, 409),
+        (r#"{"username":"viewer","password":"viewer-pass"}"#, 204),
+    ] {
+        let (status, text) = send_body(addr, "POST", route, Some(&admin), body).await;
+        assert_eq!(status, want, "{body}: {text:?}");
+    }
+    let (_, body) = send(addr, "GET", route, Some(&admin)).await;
+    assert!(body.contains(r#"{"username":"viewer"}"#), "body: {body:?}");
+    assert!(!body.contains("hash"), "body: {body:?}");
+
+    // The new account works at once, and cannot see or change accounts itself.
+    assert_eq!(send(addr, "GET", "/torrents", Some(&viewer)).await.0, 200);
+    for method in ["GET", "POST", "DELETE"] {
+        let body = r#"{"username":"other","password":"x"}"#;
+        assert_eq!(
+            send_body(addr, method, route, Some(&viewer), body).await.0,
+            403,
+            "{method}"
+        );
+    }
+
+    assert_eq!(send(addr, "DELETE", route, Some(&admin)).await.0, 204);
+    assert_eq!(send(addr, "GET", "/torrents", Some(&viewer)).await.0, 401);
+}
+
+/// An admin rename onto the read-only username is a conflict, not a server error.
+#[tokio::test]
+async fn change_credentials_reports_a_username_clash() {
+    use base64::Engine;
+
+    let config = tempfile::TempDir::with_prefix("auth_mw_clash").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    credentials
+        .set_read_only_user("viewer", "view-pass")
+        .unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+    let admin = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode("admin:admin-pass")
+    );
+    let (status, body) = send_body(
+        server.addr,
+        "POST",
+        "/auth/change_credentials",
+        Some(&admin),
+        r#"{"current_password":"admin-pass","new_username":"viewer"}"#,
+    )
+    .await;
+    assert_eq!(status, 409, "body: {body:?}");
+    assert!(body.contains("must differ"), "body: {body:?}");
+}

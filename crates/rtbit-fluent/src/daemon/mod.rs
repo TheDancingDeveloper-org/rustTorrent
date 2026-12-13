@@ -33,7 +33,6 @@ mod supervisor;
 
 pub use credentials::{
     ADMIN_USERNAME, AdminPassword, KEYCHAIN_KEY, ProvisionOutcome, remember_password,
-    reset_password,
 };
 pub use launch::Launcher;
 pub use locate::{locate_rtbit, locate_rtbit_in};

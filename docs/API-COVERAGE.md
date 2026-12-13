@@ -10,7 +10,8 @@ separately in `QBIT-API-PARITY.md`.
 | Setting | Native route | Status |
 |---|---|---|
 | Rate limits, peer limit, concurrent init limit | `/torrents/limits` | covered |
-| Listen port/IP, DHT, LSD, UPnP port forward, encryption, peer transport, mixed/anonymous mode, bind device, HTTP listen address | `/session/network` | covered (some apply on restart) |
+| Listen port/IP, DHT, LSD, UPnP port forward, encryption, peer transport, mixed/anonymous mode, bind device | `/session/network` | covered (some apply on restart) |
+| HTTP API listen address | `/session/network` (display only) | refused by design: a write would expose the Web UI. Set `--http-api-listen-addr` at startup |
 | SOCKS proxy | `/session/proxy` | covered |
 | IP blocklist/allowlist | `/session/ip-filter` | covered as filter text; URL sources are startup-only |
 | Peer timeouts, recheck rate, fastresume validation | `/session/advanced` | covered |
@@ -25,16 +26,20 @@ separately in `QBIT-API-PARITY.md`.
 | Indexarr enabled/URL/API key | status only | gap: WI-5575 |
 | RSS settings | GET only | gap: WI-5575 |
 | Disable upload, disable trackers, tracker refresh interval, UPnP media server | `/session/network` | covered, applies at once (WI-5576) |
-| Read-only user (`auth set-read-only-user`) | none | gap: WI-5577 |
+| Admin credentials (`auth reset-password`) | `/auth/change_credentials` | covered; needs the current password |
+| Read-only user (`auth set-read-only-user`, `auth remove-read-only-user`) | `GET`/`POST`/`DELETE /auth/read_only_user` | covered (admin only) |
 | Log files, runtime threads, umask, persistence location, DHT persistence, fetch allowlist, shutdown timeout, `--http-api-allow-create` | none | startup-only by design |
 
 ## rtbit-fluent
 
 Fluent depends only on `rtbit-client`; it never calls librtbit directly.
 Window state, table preferences, tray, autostart, file associations and
-notifications are desktop-local by design. Fluent still sets the admin
-password through the CLI and toggles remote access by restarting the daemon.
-Moving both onto `/auth/change_credentials` and `/session/network` is WI-5577.
+notifications are desktop-local by design. Fluent changes the admin password on
+the running daemon through `/auth/change_credentials`. It still creates the
+first account with `rtbit auth provision`, before the daemon first starts. The
+remote-access switch and the port restart the daemon with a new
+`--http-api-listen-addr`, because `/session/network` refuses to move the HTTP
+listener.
 
 ## Web UI
 
@@ -45,9 +50,10 @@ posted to `/super_seed` instead of `/super_seeding`.
 
 WI-5572 added `banned_peers`, `unban_peers`, `create_tags`, `delete_tags`,
 `rename_tag`, `set_torrents_tags`, `set_log_filter` and `change_credentials`.
+WI-5577 added `read_only_user`, `set_read_only_user`, `remove_read_only_user`,
+`api_keys`, `create_api_key`, `delete_api_key` and `create_torrent`.
 
 Routes still without a binding:
 - `/dht/*`, `/stream_logs`, `/healthz`, `/fs/browse`
 - `stats/v1`, `playlist`, `stream`, `peer_stats/prometheus` (consumed by browsers and scrapers)
 - `/indexarr/*`, `/rss/settings`
-- `/torrents/create`, `/auth/api_keys` (WI-5577)

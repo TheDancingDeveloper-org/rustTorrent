@@ -24,6 +24,7 @@ upgrade notes in each release describe what to back up and check.
 - rtbit-fluent: a menu bar (File, Edit, View, Tools, Help) and an icon toolbar along the
   top of every screen. Commands that do not apply are disabled, Add works from any
   screen, and the filter box moved into the toolbar.
+- `GET`/`POST`/`DELETE /auth/read_only_user`: admins manage the read-only account over the API.
 - Native API: `min_free_disk_space` on `/session/queue` and `announce_port` on
   `/session/network`, readable and writable, applied at once and saved.
 
@@ -32,6 +33,8 @@ upgrade notes in each release describe what to back up and check.
 - rtbit-fluent: the RSS screen's Add rule and Download buttons now sit in a compact,
   borderless in-page action row aligned with the content instead of a second grey
   toolbar bar.
+- rtbit-fluent: changing the admin password no longer restarts the engine. An account set up
+  outside the app needs its current password.
 
 ## [0.2.0-beta.5] - 2026-11-03
 
