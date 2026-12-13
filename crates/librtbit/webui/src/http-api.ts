@@ -491,7 +491,7 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
     return makeRequest("POST", `/torrents/${id}/sequential`, { enabled }, true);
   },
   setSuperSeed: (id: number, enabled: boolean): Promise<void> => {
-    return makeRequest("POST", `/torrents/${id}/super_seed`, { enabled }, true);
+    return makeRequest("POST", `/torrents/${id}/super_seeding`, { enabled }, true);
   },
   queueMoveTop: (id: number): Promise<void> => {
     return makeRequest("POST", `/torrents/${id}/queue/top`);

@@ -939,6 +939,91 @@ impl Client {
             .await
     }
 
+    /// `GET /peers/banned`. The manually banned IPs.
+    pub async fn banned_peers(&mut self) -> Result<Vec<std::net::IpAddr>, Error> {
+        #[derive(serde::Deserialize)]
+        struct Banned {
+            ips: Vec<std::net::IpAddr>,
+        }
+        let banned: Banned = self.authed_get("peers/banned").await?;
+        Ok(banned.ips)
+    }
+
+    /// `POST /peers/unban`. Lifts manual bans (`ip` or `ip:port`).
+    pub async fn unban_peers(&mut self, peers: &[String]) -> Result<(), Error> {
+        self.authed_post_json("peers/unban", &serde_json::json!({ "peers": peers }))
+            .await
+    }
+
+    /// `POST /tags/create`. Registers tags without assigning them.
+    pub async fn create_tags(&mut self, tags: &[String]) -> Result<(), Error> {
+        self.authed_post_json("tags/create", &serde_json::json!({ "tags": tags }))
+            .await
+    }
+
+    /// `POST /tags/delete`. Unregisters tags and strips them from every torrent.
+    pub async fn delete_tags(&mut self, tags: &[String]) -> Result<(), Error> {
+        self.authed_post_json("tags/delete", &serde_json::json!({ "tags": tags }))
+            .await
+    }
+
+    /// `POST /tags/rename`.
+    pub async fn rename_tag(&mut self, from: &str, to: &str) -> Result<(), Error> {
+        self.authed_post_json(
+            "tags/rename",
+            &serde_json::json!({ "from": from, "to": to }),
+        )
+        .await
+    }
+
+    /// Replace the tags of several torrents in one request.
+    pub async fn set_torrents_tags(
+        &mut self,
+        ids: &[u64],
+        tags: &[String],
+    ) -> Result<crate::types::BulkEditResponse, Error> {
+        self.authed_post_json_as(
+            "torrents/bulk/tags/set",
+            &serde_json::json!({ "ids": ids, "tags": tags }),
+        )
+        .await
+    }
+
+    /// `POST /rust_log`. Sets the daemon's log filter (`RUST_LOG` syntax) at runtime.
+    pub async fn set_log_filter(&mut self, filter: &str) -> Result<(), Error> {
+        let response = self
+            .post_body_once("rust_log", filter.as_bytes(), true)
+            .await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_empty(
+                self.post_body_once("rust_log", filter.as_bytes(), true)
+                    .await?,
+            )
+            .await
+        } else {
+            decode_empty(response).await
+        }
+    }
+
+    /// `POST /auth/change_credentials`. Changes the admin username and/or password.
+    pub async fn change_credentials(
+        &mut self,
+        current_password: &str,
+        new_username: Option<&str>,
+        new_password: Option<&str>,
+    ) -> Result<(), Error> {
+        self.authed_post_json(
+            "auth/change_credentials",
+            &serde_json::json!({
+                "current_password": current_password,
+                "new_username": new_username,
+                "new_password": new_password,
+            }),
+        )
+        .await
+    }
+
     /// `POST /torrents` with the bytes of a `.torrent` file.
     pub async fn add_torrent_file(
         &mut self,
