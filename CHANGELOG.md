@@ -18,6 +18,8 @@ upgrade notes in each release describe what to back up and check.
 - rtbit-fluent: a menu bar (File, Edit, View, Tools, Help) and an icon toolbar along the
   top of every screen. Commands that do not apply are disabled, Add works from any
   screen, and the filter box moved into the toolbar.
+- Native API: `min_free_disk_space` on `/session/queue` and `announce_port` on
+  `/session/network`, readable and writable, applied at once and saved.
 
 ### Changed
 

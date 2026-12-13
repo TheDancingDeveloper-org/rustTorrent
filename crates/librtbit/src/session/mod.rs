@@ -271,6 +271,9 @@ fn apply_network_settings(opts: &mut SessionOptions, net: &NetworkSettings) {
         if let Some(upnp) = net.upnp_port_forward {
             listen.enable_upnp_port_forwarding = upnp;
         }
+        if let Some(port) = net.announce_port.filter(|p| *p != 0) {
+            listen.announce_port = Some(port);
+        }
     }
     if let Some(dht) = net.dht_enabled {
         opts.disable_dht = !dht;
@@ -356,6 +359,15 @@ fn network_overrides(opts: &SessionOptions, net: &NetworkSettings) -> Vec<String
                 "--disable-upnp-port-forward: upnp {}",
                 on_off(upnp)
             ));
+        }
+        if let Some(port) = net
+            .announce_port
+            .filter(|p| *p != 0 && Some(*p) != listen.announce_port)
+        {
+            let old = listen
+                .announce_port
+                .map_or_else(|| "unset".to_owned(), |p| p.to_string());
+            out.push(format!("--announce-port: {old} -> {port}"));
         }
     }
     if let Some(dht) = net.dht_enabled.filter(|d| *d == opts.disable_dht) {
@@ -507,6 +519,7 @@ impl Session {
             let mut resolved_completed_folder = opts.completed_folder.clone();
             let mut max_active_downloads = 0;
             let mut max_active_seeds = 0;
+            let mut min_free_disk_space = scheduler::DEFAULT_MIN_FREE_DISK_SPACE;
             let mut use_part_files = false;
             let mut seed_limits = crate::session::ShareLimits::default();
             let mut persisted_proxy: Option<String> = None;
@@ -532,6 +545,9 @@ impl Session {
                         }
                         max_active_downloads = encode_limit(settings.max_active_downloads);
                         max_active_seeds = encode_limit(settings.max_active_seeds);
+                        if let Some(bytes) = settings.min_free_disk_space {
+                            min_free_disk_space = bytes;
+                        }
                         use_part_files = settings.part_files.unwrap_or(false);
                         persisted_proxy = settings.proxy_url;
                         pending_network = settings.network;
@@ -949,7 +965,7 @@ impl Session {
                 on_complete: RwLock::new(restored_on_complete),
                 max_active_downloads: AtomicUsize::new(max_active_downloads),
                 max_active_seeds: AtomicUsize::new(max_active_seeds),
-                min_free_disk_space: std::sync::atomic::AtomicU64::new(scheduler::DEFAULT_MIN_FREE_DISK_SPACE),
+                min_free_disk_space: std::sync::atomic::AtomicU64::new(min_free_disk_space),
                 free_space_provider: RwLock::new(None),
                 use_part_files: std::sync::atomic::AtomicBool::new(use_part_files),
                 seed_limits: RwLock::new(seed_limits),
@@ -2572,6 +2588,8 @@ impl Session {
                 completed_folder: self.completed_folder(),
                 max_active_downloads: self.max_active_downloads(),
                 max_active_seeds: self.max_active_seeds(),
+                min_free_disk_space: Some(self.min_free_disk_space().unwrap_or(0))
+                    .filter(|bytes| *bytes != scheduler::DEFAULT_MIN_FREE_DISK_SPACE),
                 part_files: Some(self.use_part_files()),
                 seed_limits: Some(self.seed_limits()),
                 proxy_url,
@@ -2642,6 +2660,9 @@ impl Session {
         }
         if update.upnp_port_forward.is_some() {
             merged.upnp_port_forward = update.upnp_port_forward;
+        }
+        if update.announce_port.is_some() {
+            merged.announce_port = update.announce_port;
         }
         if update.encryption.is_some() {
             merged.encryption = update.encryption;
@@ -3287,6 +3308,7 @@ mod tests {
                 peer_transport: None,
                 anonymous_mode: Some(true),
                 mixed_mode: Some(crate::MixedModeAlgorithm::PeerProportional),
+                announce_port: Some(51413),
             },
         );
         assert_eq!(opts.encryption, crate::EncryptionMode::Required);
@@ -3295,6 +3317,7 @@ mod tests {
         let listen = opts.listen.as_ref().unwrap();
         assert_eq!(listen.listen_addr, "127.0.0.1:6881".parse().unwrap());
         assert!(listen.enable_upnp_port_forwarding);
+        assert_eq!(listen.announce_port, Some(51413));
         assert!(opts.disable_dht);
         assert!(opts.disable_local_service_discovery);
 

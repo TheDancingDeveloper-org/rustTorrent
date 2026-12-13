@@ -671,13 +671,19 @@ pub struct DownloadsConfig {
     pub add_to_top_of_queue: bool,
 }
 
-/// `GET /session/queue`. `None` means unlimited.
+/// `GET`/`POST /session/queue`. For the two limits, `None` means unlimited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 pub struct QueueConfig {
     #[serde(default)]
     pub max_active_downloads: Option<usize>,
     #[serde(default)]
     pub max_active_seeds: Option<usize>,
+    /// Free-space threshold in bytes below which downloads are held. Read:
+    /// `None` means the guard is off, or the daemon is too old to report it.
+    /// Write: `None` is left out of the body, so the daemon keeps its value;
+    /// `Some(0)` turns the guard off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_space: Option<u64>,
 }
 
 /// What a watch folder does with a file once it has been added.
@@ -896,6 +902,9 @@ impl MixedMode {
 pub struct NetworkConfig {
     pub listen_ip: Option<String>,
     pub listen_port: Option<u16>,
+    /// The port advertised to trackers, DHT and LSD. An older daemon omits it.
+    #[serde(default)]
+    pub announce_port: Option<u16>,
     pub dht_enabled: bool,
     pub pex_enabled: bool,
     pub lsd_enabled: bool,
@@ -947,6 +956,7 @@ impl Default for NetworkConfig {
         Self {
             listen_ip: None,
             listen_port: None,
+            announce_port: None,
             dht_enabled: false,
             pex_enabled: false,
             lsd_enabled: false,
@@ -1000,6 +1010,10 @@ pub struct NetworkSettings {
     /// Listener address to bind to; `""` means any. Applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bind_address: Option<String>,
+    /// Port to advertise to trackers, DHT and LSD (1-65535). Applies at once
+    /// and is saved for the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announce_port: Option<u16>,
     /// Forget every saved value first. Other fields in the same body are saved on top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset: Option<bool>,

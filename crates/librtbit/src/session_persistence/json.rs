@@ -575,6 +575,7 @@ mod tests {
             completed_folder: Some(dir.path().join("completed/{category}")),
             max_active_downloads: Some(3),
             max_active_seeds: None,
+            min_free_disk_space: Some(0),
             part_files: Some(true),
             seed_limits: None,
             proxy_url: None,
@@ -588,6 +589,7 @@ mod tests {
                 peer_transport: Some(crate::PeerTransport::Both),
                 anonymous_mode: Some(true),
                 mixed_mode: Some(crate::MixedModeAlgorithm::PeerProportional),
+                announce_port: Some(51413),
             }),
             advanced: Some(super::super::AdvancedSettings {
                 connect_timeout_secs: Some(15),

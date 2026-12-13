@@ -38,6 +38,10 @@ pub struct SessionSettings {
     pub max_active_downloads: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_active_seeds: Option<usize>,
+    /// Free-space threshold of the low-disk guard, in bytes. `0` means the
+    /// guard is off; absent means the built-in default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_free_disk_space: Option<u64>,
     /// Write new torrents' incomplete files under `.part` names. Absent means off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_files: Option<bool>,
@@ -256,6 +260,10 @@ pub struct NetworkSettings {
     /// at once and is saved so it survives a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anonymous_mode: Option<bool>,
+    /// Port advertised to trackers, DHT and LSD. Applies to the running
+    /// session at once and is saved so it survives a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announce_port: Option<u16>,
 }
 
 impl NetworkSettings {
