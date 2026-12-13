@@ -74,10 +74,12 @@ impl Session {
     }
 
     pub fn stats_snapshot(&self) -> SessionStatsSnapshot {
-        SessionStatsSnapshot::from((
+        let mut snap = SessionStatsSnapshot::from((
             &*self.stats,
             self.connector.stats().snapshot(),
             self.connector.mse().counters.snapshot(),
-        ))
+        ));
+        snap.kill_switch_engaged = self.connector.is_halted();
+        snap
     }
 }

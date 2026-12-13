@@ -26,13 +26,14 @@ use gpui::{
     WeakEntity, Window, div, prelude::*, px,
 };
 use rtbit_client::{
-    AdvancedConfig, AltSpeedConfig, AltSpeedSchedule, CONCURRENT_INIT_LIMIT_MAX,
-    CONCURRENT_INIT_LIMIT_MIN, CONCURRENT_RECHECK_LIMIT_MAX, CONCURRENT_RECHECK_LIMIT_MIN,
-    CONNECT_TIMEOUT_SECS_MAX, CONNECT_TIMEOUT_SECS_MIN, Client, DownloadsConfig, EncryptionMode,
-    Error, FASTRESUME_VALIDATION_DENOM_MAX, FASTRESUME_VALIDATION_DENOM_MIN, FoldersConfig,
-    HookActionConfig, IpFilterConfig, KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN,
-    MAGNET_RESOLUTION_TIMEOUT_SECS_MAX, MAGNET_RESOLUTION_TIMEOUT_SECS_MIN,
-    MAX_CONCURRENT_HANDSHAKES_MAX, MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings,
+    AdvancedConfig, AltSpeedConfig, AltSpeedSchedule, BindLinkState, BindStatus,
+    CONCURRENT_INIT_LIMIT_MAX, CONCURRENT_INIT_LIMIT_MIN, CONCURRENT_RECHECK_LIMIT_MAX,
+    CONCURRENT_RECHECK_LIMIT_MIN, CONNECT_TIMEOUT_SECS_MAX, CONNECT_TIMEOUT_SECS_MIN, Client,
+    DownloadsConfig, EncryptionMode, Error, FASTRESUME_VALIDATION_DENOM_MAX,
+    FASTRESUME_VALIDATION_DENOM_MIN, FoldersConfig, HookActionConfig, IpFilterConfig,
+    KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX,
+    MAGNET_RESOLUTION_TIMEOUT_SECS_MIN, MAX_CONCURRENT_HANDSHAKES_MAX,
+    MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkInterface, NetworkSettings,
     OnCompleteConfig, PEER_LIMIT_MAX, PEER_LIMIT_MIN, PeerTransport, ProxyConfig, QueueConfig,
     READ_WRITE_TIMEOUT_SECS_MAX, READ_WRITE_TIMEOUT_SECS_MIN, RECHECK_READ_MIBPS_MAX,
     RECHECK_READ_MIBPS_MIN, RateLimits, SeedLimits, SettingsSnapshot, ShareLimitAction,
@@ -129,6 +130,11 @@ pub struct SettingsDraft {
     pub peer_transport: PeerTransport,
     /// Anonymous mode. Like `encryption` it applies at once.
     pub anonymous_mode: bool,
+    /// Interface peer, tracker and DHT traffic is bound to. Blank = any.
+    /// Applies at once (the daemon restarts its listener and DHT on it).
+    pub bind_device: String,
+    /// Listener address to bind to. Blank = any. Applies at once.
+    pub bind_address: String,
     /// Read-only: peer exchange is always on in the daemon.
     pub pex: bool,
     /// The saved proxy URL, shown read-only. The daemon has already masked the password.
@@ -198,6 +204,8 @@ impl SettingsDraft {
             encryption: net.encryption,
             peer_transport: net.peer_transport,
             anonymous_mode: net.anonymous_mode,
+            bind_device: snap.network.bind_device.clone().unwrap_or_default(),
+            bind_address: snap.network.bind_address.clone().unwrap_or_default(),
             pex: snap.network.pex_enabled,
             proxy_shown: snap.proxy.proxy_url.clone().unwrap_or_default(),
             proxy_edit: String::new(),
@@ -269,7 +277,7 @@ impl SettingsDraft {
 
     /// Per-field validation messages, keyed by field name. Empty when the draft is valid.
     pub fn errors(&self) -> BTreeMap<&'static str, String> {
-        let checks: [(&'static str, Option<String>); 26] = [
+        let checks: [(&'static str, Option<String>); 27] = [
             (
                 "max_active_downloads",
                 range_error(
@@ -356,6 +364,10 @@ impl SettingsDraft {
             (
                 "listen_ip",
                 listen_ip_error(&self.listen_ip).map(str::to_owned),
+            ),
+            (
+                "bind_address",
+                listen_ip_error(&self.bind_address).map(str::to_owned),
             ),
             (
                 "listen_port",
@@ -540,6 +552,18 @@ impl SettingsDraft {
                     ..NetworkSettings::default()
                 });
             }
+        }
+
+        // The interface binding applies at once and does not need the
+        // daemon to save anything, so it is sent even without persistence.
+        let bind_device = self.bind_device.trim();
+        let bind_address = self.bind_address.trim();
+        let device_changed = bind_device != base.network.bind_device.as_deref().unwrap_or("");
+        let address_changed = bind_address != base.network.bind_address.as_deref().unwrap_or("");
+        if device_changed || address_changed {
+            let body = out.network.get_or_insert_with(NetworkSettings::default);
+            body.bind_device = device_changed.then(|| bind_device.to_owned());
+            body.bind_address = address_changed.then(|| bind_address.to_owned());
         }
 
         if self.clear_proxy {
@@ -730,6 +754,8 @@ fn network_body(edited: &NetworkStart, net: &NetworkConfig) -> Result<NetworkSet
         encryption: None,
         peer_transport: Some(edited.peer_transport.as_str().to_owned()),
         anonymous_mode: None,
+        bind_device: None,
+        bind_address: None,
         reset: (ip.is_empty() && saved_ip.is_some()).then_some(true),
     })
 }
@@ -824,6 +850,7 @@ struct Form {
     recheck_read_mibps: Entity<TextInput>,
     listen_ip: Entity<TextInput>,
     listen_port: Entity<TextInput>,
+    bind_address: Entity<TextInput>,
     ip_filter: Entity<TextInput>,
     proxy_edit: Entity<TextInput>,
     download_folder: Entity<TextInput>,
@@ -870,6 +897,7 @@ impl Form {
         let recheck_read_mibps = input();
         let listen_ip = input();
         let listen_port = input();
+        let bind_address = input();
         let ip_filter = input();
         let proxy_edit = input();
         let download_folder = input();
@@ -910,6 +938,7 @@ impl Form {
             recheck_read_mibps,
             listen_ip,
             listen_port,
+            bind_address,
             ip_filter,
             proxy_edit,
             download_folder,
@@ -944,7 +973,7 @@ impl Form {
 
     /// Copy a draft into the inputs (a load).
     fn write(&self, draft: &SettingsDraft, cx: &mut Context<SettingsScreen>) {
-        let pairs: [(&Entity<TextInput>, &str); 36] = [
+        let pairs: [(&Entity<TextInput>, &str); 37] = [
             (&self.excluded_names, &draft.excluded_names),
             (&self.auto_trackers, &draft.auto_trackers),
             (&self.max_active_downloads, &draft.max_active_downloads),
@@ -963,6 +992,7 @@ impl Form {
             (&self.recheck_read_mibps, &draft.recheck_read_mibps),
             (&self.listen_ip, &draft.listen_ip),
             (&self.listen_port, &draft.listen_port),
+            (&self.bind_address, &draft.bind_address),
             (&self.ip_filter, &draft.ip_filter),
             (&self.download_folder, &draft.download_folder),
             (&self.completed_folder, &draft.completed_folder),
@@ -1016,8 +1046,12 @@ pub struct SettingsScreen {
     peer_transport: PeerTransport,
     share_action: ShareLimitAction,
     anonymous_mode: bool,
-    /// `--bind-device` interface from the last load, shown read-only.
-    bind_device: Option<String>,
+    /// Interface picked in the Privacy card; blank = any.
+    bind_device: String,
+    /// OS interfaces from the last load, for the picker.
+    interfaces: Vec<NetworkInterface>,
+    /// Link state and kill switch from the last load.
+    bind_status: Option<BindStatus>,
     alt_enabled: bool,
     schedule_enabled: bool,
     /// Saved proxy, shown read-only. Set by the last load.
@@ -1058,7 +1092,9 @@ impl SettingsScreen {
             peer_transport: PeerTransport::default(),
             share_action: ShareLimitAction::default(),
             anonymous_mode: false,
-            bind_device: None,
+            bind_device: String::new(),
+            interfaces: Vec::new(),
+            bind_status: None,
             proxy_shown: String::new(),
             clear_proxy: false,
             pex: false,
@@ -1119,6 +1155,8 @@ impl SettingsScreen {
             encryption: self.encryption,
             peer_transport: self.peer_transport,
             anonymous_mode: self.anonymous_mode,
+            bind_device: self.bind_device.clone(),
+            bind_address: text(&self.form.bind_address),
             pex: self.pex,
             proxy_shown: self.proxy_shown.clone(),
             proxy_edit: text(&self.form.proxy_edit),
@@ -1218,7 +1256,11 @@ impl SettingsScreen {
             .global::<Bridge>()
             .call(|client: SharedClient| async move {
                 let mut client = client.lock().await;
-                client.settings().await
+                let snap = client.settings().await?;
+                // An older daemon has no interface list; the picker then
+                // offers only "Any" and the current interface.
+                let interfaces = client.network_interfaces().await.unwrap_or_default();
+                Ok((snap, interfaces))
             });
         self._load = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -1231,10 +1273,15 @@ impl SettingsScreen {
         );
     }
 
-    fn apply_loaded(&mut self, reply: Result<SettingsSnapshot, Error>, cx: &mut Context<Self>) {
+    fn apply_loaded(
+        &mut self,
+        reply: Result<(SettingsSnapshot, Vec<NetworkInterface>), Error>,
+        cx: &mut Context<Self>,
+    ) {
         self.loading = false;
         match reply {
-            Ok(snap) => {
+            Ok((snap, interfaces)) => {
+                self.interfaces = interfaces;
                 self.show_snapshot(&snap, cx);
                 self.baseline = Some(snap);
                 self.error = None;
@@ -1255,7 +1302,8 @@ impl SettingsScreen {
         self.peer_transport = draft.peer_transport;
         self.share_action = draft.share_action;
         self.anonymous_mode = draft.anonymous_mode;
-        self.bind_device = snap.network.bind_device.clone();
+        self.bind_device = draft.bind_device.clone();
+        self.bind_status = snap.network.bind_status.clone();
         self.pex = draft.pex;
         self.proxy_shown = draft.proxy_shown.clone();
         self.clear_proxy = false;
@@ -1538,6 +1586,69 @@ fn encryption_buttons(me: &Entity<SettingsScreen>, current: EncryptionMode) -> i
         );
     }
     row
+}
+
+/// The interface picker: "Any" plus one button per OS interface, the
+/// current one accented. A bound interface the OS no longer lists is still
+/// shown, so it can be seen and changed.
+fn interface_buttons(
+    me: &Entity<SettingsScreen>,
+    current: &str,
+    interfaces: &[NetworkInterface],
+) -> impl IntoElement {
+    let mut names: Vec<String> = interfaces.iter().map(|i| i.name.clone()).collect();
+    if !current.is_empty() && !names.iter().any(|n| n == current) {
+        names.push(current.to_owned());
+    }
+    let mut row = div().flex().flex_wrap().gap_2();
+    for (i, name) in std::iter::once(String::new()).chain(names).enumerate() {
+        let me = me.clone();
+        let label = if name.is_empty() {
+            "Any interface".to_owned()
+        } else {
+            match interfaces
+                .iter()
+                .find(|iface| iface.name == name)
+                .and_then(|iface| iface.addresses.first())
+            {
+                Some(addr) => format!("{name} ({addr})"),
+                None => name.clone(),
+            }
+        };
+        row = row.child(
+            Button::new(("bind-interface", i))
+                .label(label)
+                .appearance(if name == current {
+                    ButtonAppearance::Accent
+                } else {
+                    ButtonAppearance::Neutral
+                })
+                .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                    let name = name.clone();
+                    me.update(cx, |screen, cx| {
+                        screen.bind_device = name;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    row
+}
+
+/// One line on the binding's state for the Privacy card.
+pub fn bind_status_text(status: &BindStatus) -> String {
+    match (status.state, status.device.as_deref()) {
+        (BindLinkState::Unbound, _) => "Not bound: any interface is used.".to_owned(),
+        (BindLinkState::Up, Some(dev)) => format!("Bound to {dev}; it is up."),
+        (BindLinkState::Up, None) => "Bound to the address; it is present.".to_owned(),
+        (BindLinkState::Down, Some(dev)) => format!(
+            "Kill switch engaged: {dev} is down or has no address. Peer, tracker \
+             and DHT traffic is stopped until it is back."
+        ),
+        (BindLinkState::Down, None) => "Kill switch engaged: the bound address is gone. \
+             Peer, tracker and DHT traffic is stopped until it is back."
+            .to_owned(),
+    }
 }
 
 /// One button per share-limit action; the current one is accented.
@@ -2017,18 +2128,30 @@ impl SettingsScreen {
                              peer connections. Needs a proxy, or no peer can connect.",
                         colors,
                     ))
-                    .child(
-                        Label::new(match self.bind_device.as_deref() {
-                            Some(dev) => {
-                                format!("Bound to interface {dev} (startup flag --bind-device).")
-                            }
-                            None => "Not bound to an interface. Set one at startup \
-                                         with --bind-device."
-                                .to_owned(),
-                        })
-                        .size(LabelSize::Caption)
-                        .color(muted(colors)),
-                    ),
+                    .child(captioned(
+                        interface_buttons(me, &self.bind_device, &self.interfaces),
+                        "Bind peer, tracker and DHT traffic to one interface (a VPN, \
+                         say). If it goes down, traffic stops until it is back: \
+                         nothing falls back to another route. Applies at once.",
+                        colors,
+                    ))
+                    .child(text_field(
+                        "Bind address",
+                        &self.form.bind_address,
+                        errors,
+                        "bind_address",
+                    ))
+                    .when_some(self.bind_status.as_ref(), |card, status| {
+                        card.child(
+                            Label::new(bind_status_text(status))
+                                .size(LabelSize::Caption)
+                                .color(if status.kill_switch_engaged {
+                                    colors.status_warning
+                                } else {
+                                    muted(colors)
+                                }),
+                        )
+                    }),
                 )
                 .child(
                     card(
@@ -2813,6 +2936,51 @@ mod tests {
             ..NetworkSettings::default()
         });
         assert!(SettingsDraft::from_snapshot(&snap).anonymous_mode);
+    }
+
+    #[test]
+    fn binding_posts_only_the_changed_fields_even_without_persistence() {
+        let mut snap = snapshot();
+        snap.network.can_save = false;
+        snap.network.bind_device = Some("wg0".into());
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        assert_eq!(draft.bind_device, "wg0");
+        assert!(draft.changes(&snap).unwrap().network.is_none());
+
+        draft.bind_device = String::new();
+        let body = draft.changes(&snap).unwrap().network.unwrap();
+        assert_eq!(
+            body,
+            NetworkSettings {
+                bind_device: Some(String::new()),
+                ..NetworkSettings::default()
+            }
+        );
+
+        draft.bind_device = "wg0".into();
+        draft.bind_address = "10.8.0.2".into();
+        let body = draft.changes(&snap).unwrap().network.unwrap();
+        assert_eq!(body.bind_device, None);
+        assert_eq!(body.bind_address.as_deref(), Some("10.8.0.2"));
+
+        draft.bind_address = "nope".into();
+        assert!(draft.errors().contains_key("bind_address"));
+        assert!(draft.changes(&snap).is_err());
+    }
+
+    #[test]
+    fn bind_status_text_names_the_kill_switch() {
+        let text = bind_status_text(&BindStatus {
+            device: Some("wg0".into()),
+            address: None,
+            state: BindLinkState::Down,
+            kill_switch_engaged: true,
+        });
+        assert!(
+            text.contains("Kill switch") && text.contains("wg0"),
+            "{text}"
+        );
+        assert!(bind_status_text(&BindStatus::default()).contains("Not bound"));
     }
 
     #[test]

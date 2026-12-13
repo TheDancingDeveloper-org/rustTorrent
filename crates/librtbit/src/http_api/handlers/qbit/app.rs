@@ -190,12 +190,10 @@ pub(super) async fn h_app_preferences(
         up_limit: pref_limit_to_qbit(upload.map(|v| u64::from(v.get()))),
         // A saved value applies at the next start; report it so a client that
         // just set it reads it back.
-        dht: net
-            .dht_enabled
-            .unwrap_or_else(|| session.get_dht().is_some()),
+        dht: net.dht_enabled.unwrap_or_else(|| session.dht_enabled()),
         // Peer exchange is part of the peer protocol and has no switch.
         pex: true,
-        lsd: net.lsd_enabled.unwrap_or_else(|| session.lsd.is_some()),
+        lsd: net.lsd_enabled.unwrap_or_else(|| session.lsd_enabled()),
         encryption: session.encryption_mode().to_qbit(),
         bittorrent_protocol: net
             .peer_transport
@@ -220,15 +218,23 @@ pub(super) async fn h_app_preferences(
         max_seeding_time: minutes_or(seed.max_seeding_time, 1440),
         max_inactive_seeding_time_enabled: seed.max_inactive_seeding_time.is_some(),
         max_inactive_seeding_time: minutes_or(seed.max_inactive_seeding_time, 1440),
-        current_network_interface: session.bind_device_name().unwrap_or_default().to_owned(),
-        current_interface_address: session
-            .listen_addr()
-            .map(|addr| addr.ip())
-            .filter(|ip| !ip.is_unspecified())
-            .map(|ip| ip.to_string())
-            .unwrap_or_default(),
+        current_network_interface: reported_binding(session).0,
+        current_interface_address: reported_binding(session).1,
         anonymous_mode: session.anonymous_mode(),
     })
+}
+
+/// The interface and address `app/preferences` reports: the bound ones, or
+/// the listener's own address when only that is fixed. Empty means any.
+fn reported_binding(session: &crate::Session) -> (String, String) {
+    let status = session.bind_status();
+    let address = status
+        .address
+        .or_else(|| session.listen_addr().map(|addr| addr.ip()))
+        .filter(|ip| !ip.is_unspecified())
+        .map(|ip| ip.to_string())
+        .unwrap_or_default();
+    (status.device.unwrap_or_default(), address)
 }
 
 /// Minutes on the wire for a global limit, or `default` when it is off.
@@ -334,6 +340,22 @@ pub(super) async fn h_app_set_preferences(
             }
         },
     };
+    let bind_session = state.api_state.api.session();
+    // Read-modify-write clients post the binding back unchanged; only a value
+    // that differs from what preferences reported is a change.
+    let (reported_device, reported_address) = reported_binding(bind_session);
+    fn changed<'a>(posted: &'a Option<String>, reported: &str) -> Option<&'a str> {
+        posted.as_deref().map(str::trim).filter(|p| *p != reported)
+    }
+    let bind = match crate::http_api::handlers::configure::validate_bind_update(
+        changed(&preferences.current_network_interface, &reported_device),
+        changed(&preferences.current_interface_address, &reported_address),
+        bind_session.bind_device_name(),
+        bind_session.bind_status().address,
+    ) {
+        Ok(bind) => bind,
+        Err(message) => return qbit_error(StatusCode::BAD_REQUEST, message),
+    };
     if let Some(announce_port) = preferences.announce_port {
         let Some(port) = NonZeroU16::new(announce_port) else {
             return qbit_error(
@@ -344,6 +366,15 @@ pub(super) async fn h_app_set_preferences(
         state.api_state.api.api_set_announce_port(port);
     }
     let session = state.api_state.api.session();
+    if let Some(bind) = bind
+        && let Err(error) = session.rebind(bind.device, bind.address).await
+    {
+        warn!(%error, "qbit compat: could not bind to the interface");
+        return qbit_error(
+            StatusCode::BAD_REQUEST,
+            "could not bind to the network interface",
+        );
+    }
     let current = (session.max_active_downloads(), session.max_active_seeds());
     if let Some((downloads, seeds)) = queue_limits_update(&preferences, current)
         && let Err(error) = session.set_queue_limits(downloads, seeds).await

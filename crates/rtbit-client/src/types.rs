@@ -650,6 +650,10 @@ pub struct SessionStats {
     pub download_speed: Speed,
     pub upload_speed: Speed,
     pub uptime_seconds: u64,
+    /// True while the daemon's kill switch holds traffic back (bound
+    /// interface down). An older daemon omits it.
+    #[serde(default)]
+    pub kill_switch_engaged: bool,
 }
 
 /// `GET /session/downloads`.
@@ -869,9 +873,16 @@ pub struct NetworkConfig {
     /// Anonymous mode. An older daemon omits it (off).
     #[serde(default)]
     pub anonymous_mode: bool,
-    /// The `--bind-device` interface, or `None` for any.
+    /// The interface peer, tracker and DHT sockets are bound to, or `None`
+    /// for any. Changeable at runtime.
     #[serde(default)]
     pub bind_device: Option<String>,
+    /// The local address the listener is bound to, or `None` for any.
+    #[serde(default)]
+    pub bind_address: Option<String>,
+    /// Link state and kill switch. An older daemon omits it.
+    #[serde(default)]
+    pub bind_status: Option<BindStatus>,
     #[serde(default)]
     pub http_api_listen: String,
     /// Values saved for the next start. `None` when nothing is saved.
@@ -903,6 +914,8 @@ impl Default for NetworkConfig {
             peer_transport: None,
             anonymous_mode: false,
             bind_device: None,
+            bind_address: None,
+            bind_status: None,
             http_api_listen: String::new(),
             pending: None,
             pending_status: None,
@@ -935,9 +948,49 @@ pub struct NetworkSettings {
     /// Anonymous mode. Applies at once and is saved for the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anonymous_mode: Option<bool>,
+    /// Interface to bind to; `""` means any. Applies at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_device: Option<String>,
+    /// Listener address to bind to; `""` means any. Applies at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_address: Option<String>,
     /// Forget every saved value first. Other fields in the same body are saved on top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset: Option<bool>,
+}
+
+/// Link state of the bound interface (`GET /session/network`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BindLinkState {
+    /// Nothing bound; the kill switch is off.
+    #[default]
+    Unbound,
+    Up,
+    /// The interface is gone, down or without its address.
+    Down,
+}
+
+/// The interface binding and kill switch.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Default)]
+pub struct BindStatus {
+    #[serde(default)]
+    pub device: Option<String>,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub state: BindLinkState,
+    /// True while peer, tracker and DHT traffic is held back.
+    #[serde(default)]
+    pub kill_switch_engaged: bool,
+}
+
+/// One OS network interface (`GET /session/network/interfaces`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NetworkInterface {
+    pub name: String,
+    #[serde(default)]
+    pub addresses: Vec<String>,
 }
 
 /// What a start did with the saved network settings.

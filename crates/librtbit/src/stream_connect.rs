@@ -315,8 +315,14 @@ gen_stats!(ConnectStatsAtomic ConnectStatsSnapshot, [], [
 pub(crate) struct StreamConnector {
     proxy_config: parking_lot::RwLock<Option<ProxyConfig>>,
     enable_tcp: bool,
-    bind_device: Option<BindDevice>,
-    utp_socket: Option<Arc<librqbit_utp::UtpSocketUdp>>,
+    /// The device outgoing TCP is bound to. Swapped when the session rebinds.
+    bind_device: parking_lot::RwLock<Option<BindDevice>>,
+    /// The uTP socket (shared with the listener). Swapped when the listener
+    /// restarts on a rebind.
+    utp_socket: parking_lot::RwLock<Option<Arc<librqbit_utp::UtpSocketUdp>>>,
+    /// Kill switch: set while the bound interface is down or has lost its
+    /// address. Every outgoing peer connection is refused, proxied or not.
+    halted: std::sync::atomic::AtomicBool,
     stats: ConnectStatsAtomic,
     ipv4_only: bool,
     mse: crate::mse_stream::MseContext,
@@ -352,8 +358,9 @@ impl StreamConnector {
         Ok(Self {
             proxy_config: parking_lot::RwLock::new(config.proxy_config),
             enable_tcp: config.enable_tcp,
-            utp_socket: config.utp_socket,
-            bind_device: config.bind_device,
+            utp_socket: parking_lot::RwLock::new(config.utp_socket),
+            bind_device: parking_lot::RwLock::new(config.bind_device),
+            halted: Default::default(),
             stats: Default::default(),
             ipv4_only: config.ipv4_only,
             mse: Default::default(),
@@ -387,6 +394,8 @@ impl StreamConnector {
         &self,
         addr: SocketAddr,
     ) -> librqbit_dualstack_sockets::Result<tokio::net::TcpStream> {
+        // Read the device for each connect, so a rebind applies at once.
+        let bind_device = self.bind_device.read().clone();
         self.with_stat(
             ConnectionKind::Tcp,
             addr.is_ipv6(),
@@ -396,7 +405,7 @@ impl StreamConnector {
                     // Setting source port doesn't work with cloudflare warp on linux
                     // source_port: self.tcp_source_port,
                     source_port: None,
-                    bind_device: self.bind_device.as_ref(),
+                    bind_device: bind_device.as_ref(),
                 },
             ),
         )
@@ -417,6 +426,26 @@ impl StreamConnector {
         &self.anonymous
     }
 
+    /// Swap the device outgoing TCP binds to. Applies to the next connect.
+    pub(crate) fn set_bind_device(&self, device: Option<BindDevice>) {
+        *self.bind_device.write() = device;
+    }
+
+    /// Swap the uTP socket after the listener restarted.
+    pub(crate) fn set_utp_socket(&self, sock: Option<Arc<librqbit_utp::UtpSocketUdp>>) {
+        *self.utp_socket.write() = sock;
+    }
+
+    /// Engage or release the kill switch.
+    pub(crate) fn set_halted(&self, halted: bool) {
+        self.halted
+            .store(halted, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_halted(&self) -> bool {
+        self.halted.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub(crate) fn has_proxy(&self) -> bool {
         self.proxy_config.read().is_some()
     }
@@ -428,7 +457,7 @@ impl StreamConnector {
     /// The transport this connector uses for outgoing peer connections, or
     /// `None` when it can only go through the proxy.
     pub(crate) fn peer_transport(&self) -> Option<crate::PeerTransport> {
-        match (self.enable_tcp, self.utp_socket.is_some()) {
+        match (self.enable_tcp, self.utp_socket.read().is_some()) {
             (true, false) => Some(crate::PeerTransport::Tcp),
             (false, true) => Some(crate::PeerTransport::Utp),
             (true, true) => Some(crate::PeerTransport::Both),
@@ -449,6 +478,14 @@ impl StreamConnector {
         if self.ipv4_only && addr.is_ipv6() {
             return Err(Error::Anyhow(anyhow::anyhow!(
                 "ipv6 disabled, skipping connection to {addr}"
+            )));
+        }
+
+        // Kill switch: the bound interface is gone. Nothing leaves, not even
+        // through a proxy, since the proxy itself may sit on another route.
+        if self.is_halted() {
+            return Err(Error::Anyhow(anyhow::anyhow!(
+                "network kill switch engaged (bound interface down); refusing connection to {addr}"
             )));
         }
 
@@ -487,7 +524,8 @@ impl StreamConnector {
         let tcp_failed_notify = tokio::sync::Notify::new();
 
         let utp_connect = async {
-            let sock = match self.utp_socket.as_ref() {
+            let sock = self.utp_socket.read().clone();
+            let sock = match sock.as_ref() {
                 Some(sock) => sock,
                 None => return Ok(None),
             };
@@ -610,8 +648,9 @@ mod proxy_config_tests {
         let connector = super::StreamConnector {
             proxy_config: parking_lot::RwLock::new(Some(http)),
             enable_tcp: true,
-            bind_device: None,
-            utp_socket: None,
+            bind_device: Default::default(),
+            utp_socket: Default::default(),
+            halted: Default::default(),
             stats: Default::default(),
             ipv4_only: false,
             mse: Default::default(),
@@ -635,5 +674,31 @@ mod proxy_config_tests {
             Err(e) => format!("{e:#}"),
         };
         assert!(err.contains("anonymous mode"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn kill_switch_refuses_every_connection_until_released() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connector = super::StreamConnector::new(super::StreamConnectorArgs {
+            enable_tcp: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        connector.set_halted(true);
+        let err = match connector.connect(addr).await {
+            Ok(_) => panic!("connection allowed with the kill switch engaged"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(err.contains("kill switch"), "{err}");
+        // Nothing was attempted while halted.
+        assert_eq!(connector.stats().snapshot().tcp.v4.attempts, 0);
+
+        connector.set_halted(false);
+        connector
+            .connect(addr)
+            .await
+            .expect("connects once released");
     }
 }

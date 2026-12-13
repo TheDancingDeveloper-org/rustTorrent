@@ -94,8 +94,9 @@ impl Session {
     }
 
     /// The network interface peer, tracker and DHT sockets are bound to.
-    pub fn bind_device_name(&self) -> Option<&str> {
-        self.bind_device_name.as_deref()
+    /// Changes with [`Self::rebind`].
+    pub fn bind_device_name(&self) -> Option<String> {
+        self.net.device()
     }
 
     /// True when anonymous mode is on (see [`crate::anonymous`]).

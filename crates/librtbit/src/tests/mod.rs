@@ -8,6 +8,7 @@ mod mse_matrix;
 mod persistence_delete;
 mod policy_pass;
 mod read_only_storage;
+mod rebind;
 mod saved_network;
 mod shutdown_flush;
 pub mod test_util;

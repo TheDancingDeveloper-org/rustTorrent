@@ -190,6 +190,10 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/session/proxy", get(configure::h_get_proxy))
         .route("/session/ip-filter", get(configure::h_get_ip_filter))
         .route("/session/network", get(configure::h_get_network))
+        .route(
+            "/session/network/interfaces",
+            get(configure::h_get_network_interfaces),
+        )
         .route("/session/on_complete", get(configure::h_get_on_complete))
         .route("/fs/browse", get(configure::h_browse_directory));
 

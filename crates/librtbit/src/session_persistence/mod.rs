@@ -76,6 +76,23 @@ pub struct SessionSettings {
     /// Absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub downloads: Option<crate::session::DownloadsSettings>,
+    /// Interface and address the peer, tracker and DHT sockets bind to, as
+    /// last set at runtime. Overrides `--bind-device` at the next start.
+    /// Absent means the startup flags apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<BindSettings>,
+}
+
+/// Runtime interface binding (WI-5566). Set from the native API, the compat
+/// preferences or the desktop, applied at once and saved.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct BindSettings {
+    /// Network interface name, or `None` for any interface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// Local address the peer listener binds to, or `None` for any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<std::net::IpAddr>,
 }
 
 // Bounds and defaults for the Advanced knobs. The HTTP handlers re-export the

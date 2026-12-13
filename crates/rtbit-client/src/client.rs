@@ -582,6 +582,13 @@ impl Client {
         self.authed_post_json("session/network", body).await
     }
 
+    /// `GET /session/network/interfaces`: the OS interfaces, for the bind dropdown.
+    pub async fn network_interfaces(
+        &mut self,
+    ) -> Result<Vec<crate::types::NetworkInterface>, Error> {
+        self.authed_get("session/network/interfaces").await
+    }
+
     /// `POST /session/network` with `{"reset": true}`: forget the saved values,
     /// so the next start uses the startup flags.
     pub async fn reset_network(&mut self) -> Result<(), Error> {

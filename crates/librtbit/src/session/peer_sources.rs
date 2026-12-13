@@ -63,7 +63,7 @@ impl Session {
         let dht_rx = if is_private {
             None
         } else {
-            self.dht.as_ref().map(|dht| {
+            self.get_dht().map(|dht| {
                 dht.get_peers_with_shared_announce_port(
                     info_hash,
                     announce.then(|| self.announce_port.clone()),
@@ -74,7 +74,7 @@ impl Session {
         let lsd_rx = if is_private {
             None
         } else {
-            self.lsd.as_ref().map(|lsd| {
+            self.lsd.read().clone().map(|lsd| {
                 lsd.announce_with_shared_port(
                     info_hash,
                     announce.then(|| self.announce_port.clone()),
@@ -101,8 +101,8 @@ impl Session {
             Box::new(tracker_rx_stats),
             force_tracker_interval,
             self.announce_port.clone(),
-            self.reqwest_client.clone(),
-            self.udp_tracker_client.clone(),
+            self.http_client(),
+            self.udp_tracker_client.read().clone(),
             tracker_status,
         );
 
