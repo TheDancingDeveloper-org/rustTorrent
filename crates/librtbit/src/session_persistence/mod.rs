@@ -62,6 +62,10 @@ pub struct SessionSettings {
     /// On-complete hook: auto-extract, command and webhook. Absent means disabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_complete: Option<OnCompleteHook>,
+    /// Excluded file names, auto trackers, add-to-top and watch folders.
+    /// Absent means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<crate::session::DownloadsSettings>,
 }
 
 // Bounds and defaults for the Advanced knobs. The HTTP handlers re-export the

@@ -414,6 +414,8 @@ async fn settings_reads_the_five_tabs_and_posts_only_the_changed_section() {
         ("/speed/alt", "alt.json"),
         ("/speed/schedule", "schedule.json"),
         ("/torrents/seed_limits", "seed.json"),
+        ("/session/queue", "queue.json"),
+        ("/session/watch_folders", "watch_folders.json"),
         ("/session/on_complete", "on_complete.json"),
     ] {
         Mock::given(method("GET"))
@@ -448,6 +450,12 @@ async fn settings_reads_the_five_tabs_and_posts_only_the_changed_section() {
     assert_eq!(snap.folders.download_folder, "/data/in");
     assert_eq!(snap.seed_limits.ratio_limit, Some(2.0));
     assert!(snap.on_complete.auto_extract);
+    assert_eq!(snap.queue.max_active_downloads, Some(3));
+    assert_eq!(snap.watch_folders.len(), 1);
+    assert_eq!(
+        snap.watch_folders[0].after_add,
+        rtbit_client::WatchFileAction::Rename
+    );
     assert_eq!(
         snap.on_complete.webhook_url.as_deref(),
         Some("http://localhost:9000/hook")

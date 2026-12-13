@@ -180,6 +180,11 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/tags", get(torrents::h_list_tags))
         .route("/session/folders", get(configure::h_get_folders))
         .route("/session/downloads", get(configure::h_get_downloads))
+        .route("/session/queue", get(configure::h_get_queue))
+        .route(
+            "/session/watch_folders",
+            get(configure::h_list_watch_folders),
+        )
         .route("/session/advanced", get(configure::h_get_advanced))
         .route("/session/proxy", get(configure::h_get_proxy))
         .route("/session/ip-filter", get(configure::h_get_ip_filter))
@@ -328,6 +333,15 @@ pub fn make_api_router(state: ApiState) -> Router {
             )
             .route("/session/folders", post(configure::h_set_folders))
             .route("/session/downloads", post(configure::h_set_downloads))
+            .route("/session/queue", post(configure::h_set_queue))
+            .route(
+                "/session/watch_folders",
+                post(configure::h_create_watch_folder),
+            )
+            .route(
+                "/session/watch_folders/{id}",
+                put(configure::h_update_watch_folder).delete(configure::h_delete_watch_folder),
+            )
             .route("/session/advanced", post(configure::h_set_advanced))
             .route("/session/proxy", post(configure::h_set_proxy))
             .route("/session/ip-filter", post(configure::h_set_ip_filter))

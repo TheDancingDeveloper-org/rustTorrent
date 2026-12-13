@@ -1,3 +1,4 @@
+mod downloads_opts;
 mod helpers;
 mod network;
 mod on_complete;
@@ -5,9 +6,12 @@ mod peer_sources;
 pub(crate) mod scheduler;
 mod types;
 
+pub use downloads_opts::{
+    DownloadsSettings, WatchFileAction, WatchFolder, validate_auto_trackers,
+    validate_excluded_names,
+};
 pub use on_complete::{CompletedTorrent, OnCompleteHook};
 pub(crate) use scheduler::PolicyFlags;
-#[cfg(any(feature = "http-api", test))]
 pub use scheduler::QueueMove;
 use scheduler::encode_limit;
 pub use scheduler::{ShareLimitAction, ShareLimits};
@@ -232,6 +236,11 @@ pub struct Session {
 
     // Alternative ("turtle mode") speed limits state.
     pub(crate) alt_speed: crate::alt_speed::AltSpeedState,
+
+    /// Excluded names, auto trackers, add-to-top and the watch folder list.
+    downloads_opts: RwLock<DownloadsSettings>,
+    /// Running watchers by watch folder id; cancel to stop one.
+    watch_cancels: parking_lot::Mutex<std::collections::HashMap<u32, CancellationToken>>,
 }
 
 /// Apply network settings saved from the web UI to the startup options. A
@@ -452,6 +461,7 @@ impl Session {
             let mut pending_network: Option<NetworkSettings> = None;
             let mut saved_advanced = AdvancedSettings::default();
             let mut restored_on_complete = OnCompleteHook::default();
+            let mut restored_downloads = DownloadsSettings::default();
             if let Some(p) = persistence.as_ref() {
                 match p.load_session_settings().await {
                     Ok(settings) => {
@@ -472,6 +482,9 @@ impl Session {
                         saved_advanced = settings.advanced.unwrap_or_default().sanitized();
                         if let Some(hook) = settings.on_complete {
                             restored_on_complete = hook;
+                        }
+                        if let Some(d) = settings.downloads {
+                            restored_downloads = d.sanitized();
                         }
                     }
                     Err(e) => warn!("error loading session settings from persistence: {e:#}"),
@@ -825,6 +838,8 @@ impl Session {
                 use_part_files: std::sync::atomic::AtomicBool::new(use_part_files),
                 seed_limits: RwLock::new(seed_limits),
                 alt_speed: Default::default(),
+                downloads_opts: RwLock::new(restored_downloads),
+                watch_cancels: Default::default(),
             });
 
             if let Some(mut listen) = listen_result {
@@ -1248,7 +1263,12 @@ impl Session {
                 }
             };
 
-            self.add_torrent_internal(add_res, opts).await
+            let to_top = opts.preferred_id.is_none() && !opts.list_only && self.add_to_top_of_queue();
+            let res = self.add_torrent_internal(add_res, opts).await?;
+            if to_top && let AddTorrentResponse::Added(id, _) = &res {
+                self.move_in_queue(&[*id], QueueMove::Top).await;
+            }
+            Ok(res)
         }
         .instrument(debug_span!(parent: self.rs(), "add_torrent"))
         .boxed()
@@ -1315,6 +1335,19 @@ impl Session {
             .create(&crate::tag::normalize_tags(&opts.tags));
 
         let private = metadata.as_ref().is_some_and(|m| m.info.info().private);
+        // New public torrents get the auto-tracker list. Restored torrents keep
+        // the trackers they were saved with.
+        let restoring = opts.preferred_id.is_some();
+        let mut trackers = trackers;
+        if !private && !restoring {
+            for t in self.auto_trackers() {
+                if let Ok(url) = url::Url::parse(&t)
+                    && !trackers.contains(&url)
+                {
+                    trackers.push(url);
+                }
+            }
+        }
 
         // Created ahead of the ManagedTorrent so magnet-resolution announces
         // are recorded too; moved into ManagedTorrentShared below.
@@ -1388,12 +1421,33 @@ impl Session {
 
         trace!("Torrent metadata: {:#?}", &metadata.info.info());
 
-        let only_files = compute_only_files(
+        let explicit_selection = opts.only_files.is_some() || opts.only_files_regex.is_some();
+        let mut only_files = compute_only_files(
             &metadata.info,
             opts.only_files,
             opts.only_files_regex,
             opts.list_only,
         )?;
+        if !explicit_selection && !restoring {
+            let patterns = self.excluded_file_names();
+            if !patterns.is_empty() {
+                let keep: Vec<usize> = metadata
+                    .info
+                    .iter_file_details()
+                    .enumerate()
+                    .filter(|(_, fd)| {
+                        !downloads_opts::path_is_excluded(&fd.filename.to_pathbuf(), &patterns)
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect();
+                let total = metadata.info.iter_file_lengths().count();
+                if keep.is_empty() {
+                    warn!("every file matches an excluded file name pattern; selecting all");
+                } else if keep.len() < total {
+                    only_files = Some(keep);
+                }
+            }
+        }
         let file_count = metadata.info.iter_file_lengths().count();
         let mut file_priority_levels = opts
             .file_priority_levels
@@ -2100,6 +2154,7 @@ impl Session {
         let advanced = Some(*self.saved_advanced.read()).filter(|a| !a.is_empty());
         let hook = self.on_complete_hook();
         let on_complete = if hook.is_enabled() { Some(hook) } else { None };
+        let downloads = Some(self.downloads_settings()).filter(|d| !d.is_empty());
         persistence
             .store_session_settings(&SessionSettings {
                 output_folder: Some(self.output_folder()),
@@ -2112,6 +2167,7 @@ impl Session {
                 network,
                 advanced,
                 on_complete,
+                downloads,
             })
             .await
     }

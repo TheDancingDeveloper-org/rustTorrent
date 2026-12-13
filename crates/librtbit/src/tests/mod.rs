@@ -12,3 +12,5 @@ mod saved_network;
 mod shutdown_flush;
 pub mod test_util;
 mod torrent_ratelimits;
+#[cfg(feature = "watch")]
+mod watch_folders;

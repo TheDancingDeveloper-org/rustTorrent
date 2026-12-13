@@ -533,8 +533,8 @@ struct ServerStartOptions {
     )]
     fastresume_validation_denom: Option<u32>,
 
-    /// The folder to watch for added .torrent files. All files in this folder will be automatically added
-    /// to the session.
+    /// A folder to watch for added .torrent and .magnet files. It is added to the
+    /// saved watch folder list (manage more at runtime through /session/watch_folders).
     #[arg(long = "watch-folder", env = "RTBIT_WATCH_FOLDER")]
     watch_folder: Option<String>,
 
@@ -1293,9 +1293,11 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                     session.set_on_complete_hook(hook);
                 }
 
-                if let Some(watch_folder) = start_opts.watch_folder.as_ref() {
-                    session.watch_folder(Path::new(watch_folder));
-                }
+                // Saved watch folders start here; the startup flag is added to
+                // the saved list (runtime CRUD: /session/watch_folders).
+                session
+                    .start_watch_folders(start_opts.watch_folder.as_deref().map(Path::new))
+                    .await;
 
                 let http_api_fut = start_http_api(
                     cancel,

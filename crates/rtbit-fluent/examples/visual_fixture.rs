@@ -263,6 +263,8 @@ async fn start_fixture_daemon(empty_torrents: bool) -> MockServer {
         ("/speed/alt", "alt.json"),
         ("/speed/schedule", "schedule.json"),
         ("/torrents/seed_limits", "seed.json"),
+        ("/session/queue", "queue.json"),
+        ("/session/watch_folders", "watch_folders.json"),
     ] {
         Mock::given(method("GET"))
             .and(path(route))

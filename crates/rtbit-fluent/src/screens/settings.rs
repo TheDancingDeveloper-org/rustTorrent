@@ -33,9 +33,10 @@ use rtbit_client::{
     IpFilterConfig, KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX,
     MAGNET_RESOLUTION_TIMEOUT_SECS_MIN, MAX_CONCURRENT_HANDSHAKES_MAX,
     MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings, OnCompleteConfig,
-    PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, READ_WRITE_TIMEOUT_SECS_MAX,
+    PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, QueueConfig, READ_WRITE_TIMEOUT_SECS_MAX,
     READ_WRITE_TIMEOUT_SECS_MIN, RECHECK_READ_MIBPS_MAX, RECHECK_READ_MIBPS_MIN, RateLimits,
     SeedLimits, SettingsSnapshot, ShareLimitAction, UPLOAD_SLOTS_MAX, UPLOAD_SLOTS_MIN,
+    WatchFileAction, WatchFolder,
 };
 use rtbit_ui_core::{SettingsChanges, format, map_error};
 
@@ -51,6 +52,12 @@ pub enum SettingsTab {
     Connection,
     Speed,
     Folders,
+    /// Excluded names, auto trackers, add to top of queue (WI-5548).
+    Downloads,
+    /// Active download and seed limits (WI-5548).
+    Queueing,
+    /// Watched folders and their add options (WI-5548).
+    WatchFolders,
     Seeding,
     Advanced,
     /// The managed daemon's Web UI / remote access (WI-5412). App-side, not a daemon setting.
@@ -60,11 +67,14 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    const ALL: [(Self, &'static str, &'static str); 8] = [
+    const ALL: [(Self, &'static str, &'static str); 11] = [
         (Self::General, "general", "General"),
         (Self::Connection, "connection", "Connection"),
         (Self::Speed, "speed", "Speed"),
         (Self::Folders, "folders", "Folders"),
+        (Self::Downloads, "downloads", "Downloads"),
+        (Self::Queueing, "queueing", "Queueing"),
+        (Self::WatchFolders, "watch-folders", "Watch folders"),
         (Self::Seeding, "seeding", "Seeding"),
         (Self::Advanced, "advanced", "Advanced"),
         (Self::WebUi, "web-ui", "Web UI / remote access"),
@@ -146,6 +156,16 @@ pub struct SettingsDraft {
     pub extract_to_subfolder: bool,
     pub on_complete_command: String,
     pub on_complete_webhook: String,
+    /// Comma-separated glob patterns.
+    pub excluded_names: String,
+    /// Tracker URLs separated by spaces, commas or new lines.
+    pub auto_trackers: String,
+    pub add_to_top: bool,
+    /// Blank = unlimited.
+    pub max_active_downloads: String,
+    pub max_active_seeds: String,
+    /// The edited watch folder list; new entries have id 0.
+    pub watch_folders: Vec<WatchFolder>,
 }
 
 impl SettingsDraft {
@@ -202,12 +222,38 @@ impl SettingsDraft {
             extract_to_subfolder: snap.on_complete.extract_to_subfolder,
             on_complete_command: snap.on_complete.command.clone().unwrap_or_default(),
             on_complete_webhook: snap.on_complete.webhook_url.clone().unwrap_or_default(),
+            excluded_names: snap.downloads.excluded_file_names.join(", "),
+            auto_trackers: snap.downloads.auto_trackers.join("\n"),
+            add_to_top: snap.downloads.add_to_top_of_queue,
+            max_active_downloads: opt_num(snap.queue.max_active_downloads),
+            max_active_seeds: opt_num(snap.queue.max_active_seeds),
+            watch_folders: snap.watch_folders.clone(),
         }
     }
 
     /// Per-field validation messages, keyed by field name. Empty when the draft is valid.
     pub fn errors(&self) -> BTreeMap<&'static str, String> {
-        let checks: [(&'static str, Option<String>); 23] = [
+        let checks: [(&'static str, Option<String>); 26] = [
+            (
+                "max_active_downloads",
+                range_error(
+                    &self.max_active_downloads,
+                    "Active downloads",
+                    1,
+                    QUEUE_LIMIT_MAX,
+                ),
+            ),
+            (
+                "max_active_seeds",
+                range_error(&self.max_active_seeds, "Active seeds", 1, QUEUE_LIMIT_MAX),
+            ),
+            (
+                "auto_trackers",
+                split_trackers(&self.auto_trackers)
+                    .iter()
+                    .find(|t| !is_tracker_url(t))
+                    .map(|t| format!("Not a tracker URL: {t}")),
+            ),
             (
                 "connect_timeout",
                 range_error(
@@ -370,9 +416,24 @@ impl SettingsDraft {
 
         let downloads = DownloadsConfig {
             incomplete_file_suffix: self.incomplete_suffix,
+            excluded_file_names: split_names(&self.excluded_names),
+            auto_trackers: split_trackers(&self.auto_trackers),
+            add_to_top_of_queue: self.add_to_top,
         };
         if downloads != base.downloads {
             out.downloads = Some(downloads);
+        }
+
+        let queue = QueueConfig {
+            max_active_downloads: parse_opt(&self.max_active_downloads, "Active downloads")?,
+            max_active_seeds: parse_opt(&self.max_active_seeds, "Active seeds")?,
+        };
+        if queue != base.queue {
+            out.queue = Some(queue);
+        }
+
+        if self.watch_folders != base.watch_folders {
+            out.watch_folders = Some((base.watch_folders.clone(), self.watch_folders.clone()));
         }
 
         // Peer limit and connection limit are edited on this tab but belong to the
@@ -519,6 +580,32 @@ impl SettingsDraft {
         }
         Ok(out)
     }
+}
+
+/// Largest queue limit the daemon accepts.
+const QUEUE_LIMIT_MAX: u64 = 10_000;
+
+/// Comma-separated patterns, trimmed, blanks dropped.
+fn split_names(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Tracker URLs separated by whitespace or commas.
+fn split_trackers(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn is_tracker_url(text: &str) -> bool {
+    ["http://", "https://", "udp://"]
+        .iter()
+        .any(|p| text.len() > p.len() && text.to_ascii_lowercase().starts_with(p))
 }
 
 /// The network form's fields as they start: a saved value, else what is running.
@@ -685,6 +772,15 @@ struct Form {
     seed_minutes: Entity<TextInput>,
     on_complete_command: Entity<TextInput>,
     on_complete_webhook: Entity<TextInput>,
+    excluded_names: Entity<TextInput>,
+    auto_trackers: Entity<TextInput>,
+    max_active_downloads: Entity<TextInput>,
+    max_active_seeds: Entity<TextInput>,
+    /// The "add a watch folder" inputs. Not part of the draft until Add.
+    new_watch_path: Entity<TextInput>,
+    new_watch_category: Entity<TextInput>,
+    new_watch_save_path: Entity<TextInput>,
+    new_watch_tags: Entity<TextInput>,
 }
 
 impl Form {
@@ -715,6 +811,14 @@ impl Form {
         let seed_minutes = input();
         let on_complete_command = input();
         let on_complete_webhook = input();
+        let excluded_names = input();
+        let auto_trackers = input();
+        let max_active_downloads = input();
+        let max_active_seeds = input();
+        let new_watch_path = input();
+        let new_watch_category = input();
+        let new_watch_save_path = input();
+        let new_watch_tags = input();
         drop(input);
         Self {
             connect_timeout,
@@ -744,12 +848,24 @@ impl Form {
             seed_minutes,
             on_complete_command,
             on_complete_webhook,
+            excluded_names,
+            auto_trackers,
+            max_active_downloads,
+            max_active_seeds,
+            new_watch_path,
+            new_watch_category,
+            new_watch_save_path,
+            new_watch_tags,
         }
     }
 
     /// Copy a draft into the inputs (a load).
     fn write(&self, draft: &SettingsDraft, cx: &mut Context<SettingsScreen>) {
-        let pairs: [(&Entity<TextInput>, &str); 27] = [
+        let pairs: [(&Entity<TextInput>, &str); 31] = [
+            (&self.excluded_names, &draft.excluded_names),
+            (&self.auto_trackers, &draft.auto_trackers),
+            (&self.max_active_downloads, &draft.max_active_downloads),
+            (&self.max_active_seeds, &draft.max_active_seeds),
             (&self.connect_timeout, &draft.connect_timeout),
             (&self.read_write_timeout, &draft.read_write_timeout),
             (&self.keep_alive, &draft.keep_alive),
@@ -820,6 +936,11 @@ pub struct SettingsScreen {
     schedule_days: u8,
     auto_extract: bool,
     extract_to_subfolder: bool,
+    add_to_top: bool,
+    watch_folders: Vec<WatchFolder>,
+    /// Options for the next watch folder added.
+    new_watch_paused: bool,
+    new_watch_action: WatchFileAction,
     /// The last daemon read. A save diffs against it.
     baseline: Option<SettingsSnapshot>,
     loading: bool,
@@ -848,6 +969,10 @@ impl SettingsScreen {
             pex: false,
             auto_extract: false,
             extract_to_subfolder: false,
+            add_to_top: false,
+            watch_folders: Vec::new(),
+            new_watch_paused: false,
+            new_watch_action: WatchFileAction::Keep,
             alt_enabled: false,
             schedule_enabled: false,
             schedule_days: 0,
@@ -924,6 +1049,57 @@ impl SettingsScreen {
             extract_to_subfolder: self.extract_to_subfolder,
             on_complete_command: text(&self.form.on_complete_command),
             on_complete_webhook: text(&self.form.on_complete_webhook),
+            excluded_names: text(&self.form.excluded_names),
+            auto_trackers: text(&self.form.auto_trackers),
+            add_to_top: self.add_to_top,
+            max_active_downloads: text(&self.form.max_active_downloads),
+            max_active_seeds: text(&self.form.max_active_seeds),
+            watch_folders: self.watch_folders.clone(),
+        }
+    }
+
+    /// Add the "new watch folder" inputs to the list (saved with the form).
+    pub fn add_watch_folder(&mut self, cx: &mut Context<Self>) {
+        let text = |e: &Entity<TextInput>, cx: &App| e.read(cx).text().trim().to_owned();
+        let path = text(&self.form.new_watch_path, cx);
+        if path.is_empty() {
+            self.error = Some("Enter the folder to watch.".to_owned());
+            cx.notify();
+            return;
+        }
+        if self.watch_folders.iter().any(|w| w.path == path) {
+            self.error = Some("That folder is already watched.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.watch_folders.push(WatchFolder {
+            id: 0,
+            path,
+            category: non_empty(&text(&self.form.new_watch_category, cx)),
+            save_path: non_empty(&text(&self.form.new_watch_save_path, cx)),
+            tags: split_names(&text(&self.form.new_watch_tags, cx)),
+            start_paused: self.new_watch_paused,
+            after_add: self.new_watch_action,
+        });
+        for e in [
+            &self.form.new_watch_path,
+            &self.form.new_watch_category,
+            &self.form.new_watch_save_path,
+            &self.form.new_watch_tags,
+        ] {
+            e.update(cx, |f, cx| f.set_value("", cx));
+        }
+        self.new_watch_paused = false;
+        self.new_watch_action = WatchFileAction::Keep;
+        self.error = None;
+        cx.notify();
+    }
+
+    /// Drop the watch folder at `index` from the list (saved with the form).
+    pub fn remove_watch_folder(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.watch_folders.len() {
+            self.watch_folders.remove(index);
+            cx.notify();
         }
     }
 
@@ -980,6 +1156,8 @@ impl SettingsScreen {
         self.clear_proxy = false;
         self.auto_extract = draft.auto_extract;
         self.extract_to_subfolder = draft.extract_to_subfolder;
+        self.add_to_top = draft.add_to_top;
+        self.watch_folders = draft.watch_folders.clone();
         self.alt_enabled = draft.alt_enabled;
         self.schedule_enabled = draft.schedule_enabled;
         self.schedule_days = draft.schedule_days;
@@ -1164,6 +1342,12 @@ async fn post_changes(client: &mut Client, changes: &SettingsChanges) -> Result<
     if let Some(body) = &changes.on_complete {
         client.set_on_complete(body).await?;
     }
+    if let Some(body) = &changes.queue {
+        client.set_queue(body).await?;
+    }
+    if let Some((current, desired)) = &changes.watch_folders {
+        client.sync_watch_folders(current, desired).await?;
+    }
     Ok(restart_required)
 }
 
@@ -1273,6 +1457,109 @@ fn switch_row(
             });
         }))
         .child(Label::new(label))
+}
+
+fn action_label(action: WatchFileAction) -> &'static str {
+    match action {
+        WatchFileAction::Keep => "Keep file",
+        WatchFileAction::Delete => "Delete file",
+        WatchFileAction::Rename => "Rename to .added",
+    }
+}
+
+/// What to do with a .torrent file once it was added.
+fn watch_action_buttons(me: &Entity<SettingsScreen>, current: WatchFileAction) -> Div {
+    let mut row = div().flex().gap_2();
+    for (i, action) in [
+        WatchFileAction::Keep,
+        WatchFileAction::Delete,
+        WatchFileAction::Rename,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let me = me.clone();
+        row = row.child(
+            Button::new(("watch-action", i))
+                .label(action_label(action))
+                .appearance(if action == current {
+                    ButtonAppearance::Accent
+                } else {
+                    ButtonAppearance::Neutral
+                })
+                .on_click(move |_: &ClickEvent, _w: &mut Window, cx: &mut App| {
+                    me.update(cx, |screen, cx| {
+                        screen.new_watch_action = action;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(Label::new("After adding").size(LabelSize::Caption))
+        .child(row)
+}
+
+/// The watched folders, one row each with a Remove button.
+fn watch_folder_list(me: &Entity<SettingsScreen>, folders: &[WatchFolder], colors: &Colors) -> Div {
+    let mut list = card(
+        "Watch folders",
+        Some("Changes apply when you save; a restart keeps them."),
+        colors,
+    );
+    if folders.is_empty() {
+        return list.child(
+            Label::new("No folders are watched.")
+                .size(LabelSize::Caption)
+                .color(muted(colors)),
+        );
+    }
+    for (i, w) in folders.iter().enumerate() {
+        let mut details = vec![action_label(w.after_add).to_owned()];
+        if let Some(c) = &w.category {
+            details.push(format!("category {c}"));
+        }
+        if let Some(p) = &w.save_path {
+            details.push(format!("to {p}"));
+        }
+        if !w.tags.is_empty() {
+            details.push(format!("tags {}", w.tags.join(", ")));
+        }
+        if w.start_paused {
+            details.push("paused".to_owned());
+        }
+        let me = me.clone();
+        list = list.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Label::new(w.path.clone()))
+                        .child(
+                            Label::new(details.join(" · "))
+                                .size(LabelSize::Caption)
+                                .color(muted(colors)),
+                        ),
+                )
+                .child(
+                    Button::new(("watch-remove", i))
+                        .label("Remove")
+                        .appearance(ButtonAppearance::Subtle)
+                        .on_click(move |_: &ClickEvent, _w: &mut Window, cx: &mut App| {
+                            me.update(cx, |s, cx| s.remove_watch_folder(i, cx));
+                        }),
+                ),
+        );
+    }
+    list
 }
 
 /// A Fluent section card: a subtle surface, a 1px hairline, rounded corners and
@@ -1664,6 +1951,131 @@ impl SettingsScreen {
                         .helper_text("Optional. Finished torrents move here."),
                     ),
             ),
+            SettingsTab::Downloads => col().child(
+                card(
+                    "When adding torrents",
+                    Some("Applies to torrents added after you save."),
+                    colors,
+                )
+                .child(
+                    text_field(
+                        "Excluded file names",
+                        &self.form.excluded_names,
+                        errors,
+                        "excluded_names",
+                    )
+                    .helper_text(
+                        "Comma-separated patterns, e.g. *.nfo, sample*. Matching files \
+                             and folders start unselected.",
+                    ),
+                )
+                .child(
+                    text_field(
+                        "Add these trackers to new downloads",
+                        &self.form.auto_trackers,
+                        errors,
+                        "auto_trackers",
+                    )
+                    .helper_text(
+                        "http, https or udp URLs separated by spaces or commas. \
+                             Not added to private torrents.",
+                    ),
+                )
+                .child(captioned(
+                    switch_row(
+                        "add-to-top",
+                        "Add to top of queue",
+                        self.add_to_top,
+                        me,
+                        |s, v| s.add_to_top = v,
+                    ),
+                    "New torrents go ahead of the ones already waiting.",
+                    colors,
+                )),
+            ),
+            SettingsTab::Queueing => col().child(
+                card(
+                    "Torrent queueing",
+                    Some("Torrents over a limit wait in queue order. Blank = unlimited."),
+                    colors,
+                )
+                .child(
+                    text_field(
+                        "Maximum active downloads",
+                        &self.form.max_active_downloads,
+                        errors,
+                        "max_active_downloads",
+                    )
+                    .helper_text("1-10000, blank = unlimited."),
+                )
+                .child(
+                    text_field(
+                        "Maximum active seeds",
+                        &self.form.max_active_seeds,
+                        errors,
+                        "max_active_seeds",
+                    )
+                    .helper_text("1-10000, blank = unlimited."),
+                ),
+            ),
+            SettingsTab::WatchFolders => col()
+                .child(watch_folder_list(me, &self.watch_folders, colors))
+                .child(
+                    card(
+                        "Add a watch folder",
+                        Some(".torrent and .magnet files dropped here are added within seconds."),
+                        colors,
+                    )
+                    .child(
+                        text_field(
+                            "Folder",
+                            &self.form.new_watch_path,
+                            errors,
+                            "new_watch_path",
+                        )
+                        .helper_text("Absolute path on the daemon's computer."),
+                    )
+                    .child(
+                        text_field(
+                            "Category",
+                            &self.form.new_watch_category,
+                            errors,
+                            "new_watch_category",
+                        )
+                        .helper_text("Optional."),
+                    )
+                    .child(
+                        text_field(
+                            "Save path",
+                            &self.form.new_watch_save_path,
+                            errors,
+                            "new_watch_save_path",
+                        )
+                        .helper_text("Optional. Blank uses the category's or default folder."),
+                    )
+                    .child(
+                        text_field("Tags", &self.form.new_watch_tags, errors, "new_watch_tags")
+                            .helper_text("Optional, comma-separated."),
+                    )
+                    .child(switch_row(
+                        "new-watch-paused",
+                        "Start paused",
+                        self.new_watch_paused,
+                        me,
+                        |s, v| s.new_watch_paused = v,
+                    ))
+                    .child(watch_action_buttons(me, self.new_watch_action))
+                    .child({
+                        let me = me.clone();
+                        div().child(
+                            Button::new("watch-folder-add")
+                                .label("Add folder")
+                                .on_click(move |_: &ClickEvent, _w: &mut Window, cx: &mut App| {
+                                    me.update(cx, |s, cx| s.add_watch_folder(cx));
+                                }),
+                        )
+                    }),
+                ),
             SettingsTab::Seeding => col().child(
                 card(
                     "Seed limits",
@@ -1939,6 +2351,37 @@ mod tests {
     }
 
     #[test]
+    fn downloads_queue_and_watch_edits_post_their_sections() {
+        let snap = snapshot();
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        draft.excluded_names = "*.nfo, sample* ,".into();
+        draft.auto_trackers = "udp://t.example:80/announce\nhttp://b/announce".into();
+        draft.max_active_downloads = "2".into();
+        draft.watch_folders.push(WatchFolder {
+            path: "/w".into(),
+            ..WatchFolder::default()
+        });
+        let out = draft.changes(&snap).unwrap();
+        let d = out.downloads.unwrap();
+        assert_eq!(d.excluded_file_names, vec!["*.nfo", "sample*"]);
+        assert_eq!(d.auto_trackers.len(), 2);
+        assert_eq!(out.queue.unwrap().max_active_downloads, Some(2));
+        let (current, desired) = out.watch_folders.unwrap();
+        assert!(current.is_empty());
+        assert_eq!(desired[0].path, "/w");
+    }
+
+    #[test]
+    fn bad_tracker_and_zero_queue_limit_are_flagged() {
+        let mut draft = SettingsDraft::from_snapshot(&snapshot());
+        draft.auto_trackers = "ftp://nope".into();
+        draft.max_active_seeds = "0".into();
+        let errors = draft.errors();
+        assert!(errors.contains_key("auto_trackers"));
+        assert!(errors.contains_key("max_active_seeds"));
+    }
+
+    #[test]
     fn untouched_draft_posts_nothing() {
         let snap = snapshot();
         let draft = SettingsDraft::from_snapshot(&snap);
@@ -2085,7 +2528,8 @@ mod tests {
         assert_eq!(
             changes.downloads,
             Some(DownloadsConfig {
-                incomplete_file_suffix: false
+                incomplete_file_suffix: false,
+                ..DownloadsConfig::default()
             })
         );
     }
@@ -2209,6 +2653,8 @@ mod tests {
                 ("/speed/alt", "alt.json"),
                 ("/speed/schedule", "schedule.json"),
                 ("/torrents/seed_limits", "seed.json"),
+                ("/session/queue", "queue.json"),
+                ("/session/watch_folders", "watch_folders.json"),
             ] {
                 Mock::given(method("GET"))
                     .and(path(route))
