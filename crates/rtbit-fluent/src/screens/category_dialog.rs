@@ -3,7 +3,7 @@ use fluent_primitives::{Button, ButtonAppearance, Label, TextInput};
 use gpui::{
     Context, Entity, EventEmitter, IntoElement, KeyDownEvent, Render, Window, div, prelude::*,
 };
-use rtbit_client::{Category, CategoryBody, CategoryLimits};
+use rtbit_client::{Category, CategoryBody, CategoryLimits, ShareLimitAction};
 
 use crate::widgets::modal;
 
@@ -23,6 +23,8 @@ pub struct CategoryDialog {
     ratio: Entity<TextInput>,
     seeding: Entity<TextInput>,
     inactive: Entity<TextInput>,
+    /// Action at the limit; `None` follows the global setting.
+    action: Option<ShareLimitAction>,
     error: Option<String>,
     submitted: bool,
 }
@@ -64,6 +66,7 @@ impl CategoryDialog {
             ratio: cx.new(|_| TextInput::new().placeholder("use global").value(ratio)),
             seeding: cx.new(|_| TextInput::new().placeholder("use global").value(seeding)),
             inactive: cx.new(|_| TextInput::new().placeholder("use global").value(inactive)),
+            action: current.and_then(|c| c.share_limit_action),
             error: None,
             submitted: false,
         }
@@ -78,6 +81,7 @@ impl CategoryDialog {
             ratio: cx.new(|_| TextInput::new().placeholder("use global")),
             seeding: cx.new(|_| TextInput::new().placeholder("use global")),
             inactive: cx.new(|_| TextInput::new().placeholder("use global")),
+            action: None,
             error: None,
             submitted: false,
         }
@@ -114,7 +118,8 @@ impl CategoryDialog {
             self.seeding.read(cx).text(),
             self.inactive.read(cx).text(),
         ) {
-            Ok(body) => {
+            Ok(mut body) => {
+                body.share_limit_action = self.action;
                 self.submitted = true;
                 self.error = None;
                 cx.emit(CategoryDialogEvent::Submit(body));
@@ -131,6 +136,38 @@ fn field(label: &'static str, input: Entity<TextInput>) -> impl IntoElement {
         .gap_1()
         .child(Label::new(label))
         .child(input)
+}
+
+/// "Use global" plus one button per action; the current choice is accented.
+fn action_buttons(
+    me: Entity<CategoryDialog>,
+    current: Option<ShareLimitAction>,
+) -> impl IntoElement {
+    let choices = std::iter::once((None, "Use global")).chain(
+        ShareLimitAction::ALL
+            .into_iter()
+            .map(|a| (Some(a), a.label())),
+    );
+    let mut row = div().flex().flex_wrap().gap_2();
+    for (i, (choice, label)) in choices.enumerate() {
+        let me = me.clone();
+        row = row.child(
+            Button::new(("category-action", i))
+                .label(label)
+                .appearance(if choice == current {
+                    ButtonAppearance::Accent
+                } else {
+                    ButtonAppearance::Neutral
+                })
+                .on_click(move |_, _, app| {
+                    me.update(app, |dialog, cx| {
+                        dialog.action = choice;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    row
 }
 
 impl Render for CategoryDialog {
@@ -159,7 +196,15 @@ impl Render for CategoryDialog {
             .child(field(
                 "Inactive seeding time limit, minutes (blank = global)",
                 self.inactive.clone(),
-            ));
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(Label::new("At the limit"))
+                    .child(action_buttons(cx.entity(), self.action)),
+            );
         if let Some(error) = &self.error {
             card = card.child(MessageBar::new(error.clone()).intent(MessageIntent::Error));
         }

@@ -402,6 +402,7 @@ impl AddExtras {
                 max_inactive_seeding_time: self
                     .inactive_seeding_time_limit
                     .map_or(current.max_inactive_seeding_time, minutes_from_qbit),
+                action: current.action,
             };
             // Persists the torrent as well.
             session.set_share_limits(&handle, limits).await;

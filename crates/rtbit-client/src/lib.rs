@@ -20,9 +20,9 @@ pub use types::{
     NetworkSettings, OnCompleteConfig, PeerCounts, PeerList, PeerView, PieceProgress, ProxyConfig,
     QueueMove, RateLimits, Role, RssFeed, RssItem, RssRule, RssRuleBody, RssRuleEpisode,
     RssSnapshot, SavedNetworkStatus, SeedLimits, SessionCounters, SessionStats, SettingsSnapshot,
-    Speed, TimeRemaining, TokenPair, Torrent, TorrentFile, TorrentFlags, TorrentList,
-    TorrentRateLimits, TorrentShareLimits, TorrentState, TorrentStats, TorrentToggle, TrackerList,
-    TrackerState, TrackerStatus,
+    ShareLimitAction, Speed, TimeRemaining, TokenPair, Torrent, TorrentFile, TorrentFlags,
+    TorrentList, TorrentRateLimits, TorrentShareLimits, TorrentState, TorrentStats, TorrentToggle,
+    TrackerList, TrackerState, TrackerStatus,
 };
 
 /// Caps for `AdvancedConfig`, matching the daemon's limits.

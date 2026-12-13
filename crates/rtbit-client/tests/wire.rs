@@ -457,6 +457,7 @@ async fn settings_reads_the_five_tabs_and_posts_only_the_changed_section() {
         .set_seed_limits(&rtbit_client::SeedLimits {
             ratio_limit: Some(1.5),
             time_limit_secs: None,
+            action: None,
         })
         .await
         .unwrap();

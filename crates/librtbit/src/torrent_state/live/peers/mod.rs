@@ -143,6 +143,85 @@ impl PeerStates {
         })
     }
 
+    /// BEP 16: announce the next piece to `handle` if it may have one (see
+    /// [`super::super_seed::may_offer_next`]). Returns the piece announced.
+    pub fn super_seed_offer(&self, handle: PeerHandle, total_pieces: usize) -> Option<u32> {
+        use super::super_seed::{SuperSeedOffer, may_offer_next, pick_rarest};
+        let mut availability = vec![0u32; total_pieces];
+        let mut offered = vec![0u32; total_pieces];
+        let mut others = 0usize;
+        for entry in self.states.iter() {
+            if *entry.key() == handle {
+                continue;
+            }
+            let Some(live) = entry.get_live() else {
+                continue;
+            };
+            others += 1;
+            for (count, has) in availability.iter_mut().zip(live.bitfield.iter()) {
+                if *has {
+                    *count += 1;
+                }
+            }
+            if let Some(o) = live
+                .super_seed
+                .piece
+                .and_then(|p| offered.get_mut(p as usize))
+            {
+                *o += 1;
+            }
+        }
+        self.with_live_mut(handle, "super_seed_offer", |live| {
+            let seen_elsewhere = live
+                .super_seed
+                .piece
+                .and_then(|p| availability.get(p as usize))
+                .is_some_and(|a| *a > 0);
+            if !may_offer_next(&live.super_seed, seen_elsewhere, others) {
+                return None;
+            }
+            let bf = &live.bitfield;
+            let piece = pick_rarest(&availability, &offered, |i| {
+                bf.get(i).map(|b| *b).unwrap_or(false)
+            })?;
+            live.super_seed = SuperSeedOffer {
+                piece: Some(piece),
+                peer_has_it: false,
+            };
+            let _ = live.tx.send(WriterRequest::Message(Message::Have(piece)));
+            Some(piece)
+        })
+        .flatten()
+    }
+
+    /// BEP 16: `from` reported `piece`. Mark its own offer done, then give the
+    /// next piece to every peer whose offered piece that was.
+    pub fn super_seed_on_have(&self, from: PeerHandle, piece: u32, total_pieces: usize) {
+        self.with_live_mut(from, "super_seed_on_have", |live| {
+            if live.super_seed.piece == Some(piece) {
+                live.super_seed.peer_has_it = true;
+            }
+        });
+        let waiting: Vec<PeerHandle> = self
+            .states
+            .iter()
+            .filter(|e| {
+                e.get_live()
+                    .is_some_and(|l| l.super_seed.piece == Some(piece) && l.super_seed.peer_has_it)
+            })
+            .map(|e| *e.key())
+            .collect();
+        for handle in waiting {
+            self.super_seed_offer(handle, total_pieces);
+        }
+    }
+
+    /// Whether `piece` is the one offered to `handle` while super-seeding.
+    pub fn super_seed_offered(&self, handle: PeerHandle, piece: u32) -> bool {
+        self.with_live(handle, |l| l.super_seed.piece == Some(piece))
+            .unwrap_or(false)
+    }
+
     pub fn update_bitfield(&self, handle: PeerHandle, bitfield: BF) -> Option<()> {
         self.with_live_mut(handle, "update_bitfield", |live| {
             live.bitfield = bitfield;
@@ -286,6 +365,97 @@ mod tests {
         ps.add_if_not_seen(addr(3));
         assert_eq!(ps.piece_availability(4), vec![2, 1, 1, 0]);
         assert_eq!(PeerStates::piece_availability(&ps, 0), Vec::<u32>::new());
+    }
+
+    /// BEP 16 swarm: four leechers fetch from a super-seed and swap pieces
+    /// among themselves. The seed hands out distinct pieces, waits for each to
+    /// spread, and uploads each piece about once rather than once per peer.
+    #[test]
+    fn test_super_seed_swarm_spreads_distinct_pieces() {
+        const PIECES: usize = 8;
+        const PEERS: u16 = 4;
+        let ps = make_peer_states();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        for port in 1..=PEERS {
+            let peer = Peer::new_live_for_incoming_connection(
+                addr(port),
+                Default::default(),
+                tx.clone(),
+                &ps,
+                crate::stream_connect::ConnectionKind::Tcp,
+            );
+            ps.states.insert(addr(port), peer);
+            ps.update_bitfield(
+                addr(port),
+                BF::from_boxed_slice(vec![0u8].into_boxed_slice()),
+            );
+        }
+        let has = |p: u16, piece: usize| {
+            ps.with_live(addr(p), |l| {
+                l.bitfield.get(piece).map(|b| *b).unwrap_or(false)
+            })
+            .unwrap()
+        };
+        let report_have = |p: u16, piece: usize| {
+            ps.with_live_mut(addr(p), "test", |l| l.bitfield.set(piece, true));
+            ps.super_seed_on_have(addr(p), u32::try_from(piece).unwrap(), PIECES);
+            ps.super_seed_offer(addr(p), PIECES);
+        };
+
+        let first: Vec<u32> = (1..=PEERS)
+            .map(|p| ps.super_seed_offer(addr(p), PIECES).unwrap())
+            .collect();
+        let mut distinct = first.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), PEERS as usize, "first offers {first:?}");
+        // Each peer was told about exactly one piece with a HAVE.
+        let mut haves = 0;
+        while let Ok(WriterRequest::Message(Message::Have(_))) = rx.try_recv() {
+            haves += 1;
+        }
+        assert_eq!(haves, PEERS as usize);
+
+        // No new piece until the offered one has been seen elsewhere.
+        report_have(1, first[0] as usize);
+        assert_eq!(
+            ps.with_live(addr(1), |l| l.super_seed.piece).unwrap(),
+            Some(first[0])
+        );
+
+        let mut seed_uploads = 1;
+        for _round in 0..100 {
+            // Each peer downloads its offered piece from the seed.
+            for p in 1..=PEERS {
+                let offer = ps.with_live(addr(p), |l| l.super_seed.piece).unwrap();
+                if let Some(piece) = offer
+                    && !has(p, piece as usize)
+                {
+                    seed_uploads += 1;
+                    report_have(p, piece as usize);
+                }
+            }
+            // Peers swap one piece each.
+            for p in 1..=PEERS {
+                let wanted =
+                    (0..PIECES).find(|&i| !has(p, i) && (1..=PEERS).any(|q| q != p && has(q, i)));
+                if let Some(i) = wanted {
+                    report_have(p, i);
+                }
+            }
+            if (1..=PEERS).all(|p| (0..PIECES).all(|i| has(p, i))) {
+                break;
+            }
+        }
+        assert!(
+            (1..=PEERS).all(|p| (0..PIECES).all(|i| has(p, i))),
+            "every peer completes"
+        );
+        // A plain seed could upload PIECES * PEERS = 32 pieces.
+        assert!(
+            seed_uploads <= PIECES + PEERS as usize,
+            "seed uploaded {seed_uploads} pieces"
+        );
     }
 
     #[test]

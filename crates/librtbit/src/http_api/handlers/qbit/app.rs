@@ -207,8 +207,7 @@ pub(super) async fn h_app_preferences(
         scheduler_enabled: false,
         max_ratio_enabled: seed.max_ratio.is_some(),
         max_ratio: seed.max_ratio.unwrap_or(2.0),
-        // Reaching a limit always pauses the torrent.
-        max_ratio_act: 0,
+        max_ratio_act: seed.action.unwrap_or_default().as_compat(),
         max_seeding_time_enabled: seed.max_seeding_time.is_some(),
         max_seeding_time: minutes_or(seed.max_seeding_time, 1440),
         max_inactive_seeding_time_enabled: seed.max_inactive_seeding_time.is_some(),
@@ -258,6 +257,10 @@ fn share_limits_update(preferences: &SetPreferences, current: ShareLimits) -> Sh
             minutes(preferences.max_inactive_seeding_time),
             std::time::Duration::from_mins(1440),
         ),
+        action: match preferences.max_ratio_act {
+            Some(v) => crate::session::ShareLimitAction::from_compat(v).or(current.action),
+            None => current.action,
+        },
     }
 }
 

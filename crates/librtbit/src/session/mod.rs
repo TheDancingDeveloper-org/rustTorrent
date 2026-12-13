@@ -9,8 +9,8 @@ pub use on_complete::{CompletedTorrent, OnCompleteHook};
 pub(crate) use scheduler::PolicyFlags;
 #[cfg(any(feature = "http-api", test))]
 pub use scheduler::QueueMove;
-pub use scheduler::ShareLimits;
 use scheduler::encode_limit;
+pub use scheduler::{ShareLimitAction, ShareLimits};
 
 /// How often a running session saves torrent state when no interval is configured.
 const PERSIST_INTERVAL: Duration = Duration::from_secs(60);

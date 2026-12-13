@@ -944,6 +944,9 @@ pub struct CreateOrEditCategoryRequest {
     pub seeding_time_limit: Option<u64>,
     #[serde(default)]
     pub inactive_seeding_time_limit: Option<u64>,
+    /// What to do at the limit; `null` defers to the global setting.
+    #[serde(default)]
+    pub share_limit_action: Option<crate::session::ShareLimitAction>,
 }
 
 #[derive(Deserialize)]
@@ -1132,6 +1135,7 @@ pub async fn h_create_or_edit_category(
                 max_inactive_seeding_time: req
                     .inactive_seeding_time_limit
                     .map(std::time::Duration::from_secs),
+                action: req.share_limit_action,
             },
         )
         .await
@@ -1217,6 +1221,11 @@ pub struct SeedLimitsBody {
     /// write keeps the torrent's current value; `0` disables it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inactive_time_limit_secs: Option<u64>,
+    /// What to do at the limit: `stop`, `remove`, `remove_with_files` or
+    /// `super_seed`. `null` defers (per torrent: to the category and global
+    /// setting; globally: stop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<crate::session::ShareLimitAction>,
 }
 
 impl From<crate::session::ShareLimits> for SeedLimitsBody {
@@ -1225,6 +1234,7 @@ impl From<crate::session::ShareLimits> for SeedLimitsBody {
             ratio_limit: limits.max_ratio,
             time_limit_secs: limits.max_seeding_time.map(|d| d.as_secs()),
             inactive_time_limit_secs: limits.max_inactive_seeding_time.map(|d| d.as_secs()),
+            action: limits.action,
         }
     }
 }
@@ -1242,6 +1252,7 @@ impl From<SeedLimitsBody> for crate::session::ShareLimits {
                 .inactive_time_limit_secs
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs),
+            action: body.action,
         }
     }
 }
@@ -1330,6 +1341,7 @@ mod tests {
             ratio_limit: Some(2.5),
             time_limit_secs: Some(7200),
             inactive_time_limit_secs: None,
+            action: None,
         });
         assert_eq!(limits.max_ratio, Some(2.5));
         assert_eq!(
@@ -1342,6 +1354,7 @@ mod tests {
             ratio_limit: Some(0.0),
             time_limit_secs: Some(0),
             inactive_time_limit_secs: Some(0),
+            action: None,
         });
         assert!(disabled.is_unset());
     }
@@ -1483,6 +1496,7 @@ mod tests {
                     ratio_limit: Some(2.0),
                     time_limit_secs: None,
                     inactive_time_limit_secs: inactive,
+                    action: None,
                 }),
             )
         };

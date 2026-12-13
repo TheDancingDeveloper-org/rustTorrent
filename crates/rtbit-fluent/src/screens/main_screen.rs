@@ -4809,6 +4809,7 @@ mod tests {
                     ratio_limit: None,
                     seeding_time_limit: None,
                     inactive_seeding_time_limit: None,
+                    share_limit_action: None,
                 },
                 rtbit_client::Category {
                     name: "tv".into(),
@@ -4816,6 +4817,7 @@ mod tests {
                     ratio_limit: None,
                     seeding_time_limit: None,
                     inactive_seeding_time_limit: None,
+                    share_limit_action: None,
                 },
             ];
         });
@@ -4908,6 +4910,7 @@ mod tests {
                 ratio_limit: None,
                 seeding_time_limit: None,
                 inactive_seeding_time_limit: None,
+                share_limit_action: None,
             }];
             screen.delete_category("movies".to_owned(), cx);
         });
@@ -4927,6 +4930,7 @@ mod tests {
                 ratio_limit: None,
                 seeding_time_limit: None,
                 inactive_seeding_time_limit: None,
+                share_limit_action: None,
             },
             rtbit_client::Category {
                 name: "tv".into(),
@@ -4934,6 +4938,7 @@ mod tests {
                 ratio_limit: None,
                 seeding_time_limit: None,
                 inactive_seeding_time_limit: None,
+                share_limit_action: None,
             },
         ];
         let dialog = cx.new(|cx| {
@@ -4954,6 +4959,7 @@ mod tests {
             ratio_limit: None,
             seeding_time_limit: None,
             inactive_seeding_time_limit: None,
+            share_limit_action: None,
         }];
         let dialog = cx.new(|cx| {
             use crate::screens::add_dialog::AddDialog;

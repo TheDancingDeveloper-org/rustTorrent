@@ -16,7 +16,7 @@ use crate::{
     AddTorrent, AddTorrentOptions, CreateTorrentOptions, Session, SessionOptions,
     api::TorrentIdOrHash,
     create_torrent,
-    session::{SessionPersistenceConfig, ShareLimits},
+    session::{SessionPersistenceConfig, ShareLimitAction, ShareLimits},
     spawn_utils::BlockingSpawner,
     tests::test_util::{create_default_random_dir_with_torrents, setup_test_logging},
     torrent_state::ManagedTorrentHandle,
@@ -284,6 +284,7 @@ async fn share_paused_seed_stays_paused_across_restart() -> anyhow::Result<()> {
                 max_ratio: Some(0.0),
                 max_seeding_time: None,
                 max_inactive_seeding_time: None,
+                action: None,
             },
         )
         .await;
@@ -353,6 +354,7 @@ async fn share_limits_and_uploads_survive_restart() -> anyhow::Result<()> {
         max_ratio: Some(1.5),
         max_seeding_time: Some(Duration::from_hours(1)),
         max_inactive_seeding_time: Some(Duration::from_secs(900)),
+        action: None,
     };
 
     let session = create_session(root.path(), Some(persist.path())).await?;
@@ -662,6 +664,7 @@ async fn upload_total_saved_by_timer_survives_drop_without_stop() -> anyhow::Res
         max_ratio: Some(3.0),
         max_seeding_time: None,
         max_inactive_seeding_time: None,
+        action: None,
     };
 
     let kill = tokio_util::sync::CancellationToken::new();
@@ -713,6 +716,7 @@ async fn share_limits_saved_on_set_survive_drop_without_stop() -> anyhow::Result
         max_ratio: Some(2.5),
         max_seeding_time: Some(Duration::from_secs(7200)),
         max_inactive_seeding_time: None,
+        action: None,
     };
 
     // An hour between timer saves, so the save in `set_share_limits` is the only one.
@@ -842,6 +846,136 @@ async fn force_start_bypasses_queue_limit() -> anyhow::Result<()> {
         "a user pause clears force-start"
     );
 
+    session.stop().await;
+    Ok(())
+}
+
+/// A seed past a ratio limit of zero (any upload total trips it), with `action`.
+async fn seed_at_ratio_limit(
+    session: &Arc<Session>,
+    payload: &Path,
+    action: Option<ShareLimitAction>,
+) -> anyhow::Result<ManagedTorrentHandle> {
+    add_finished_seed(
+        session,
+        payload,
+        ShareLimits {
+            max_ratio: Some(0.0),
+            action,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+/// The default action pauses the seed.
+#[tokio::test(flavor = "multi_thread")]
+async fn share_action_stop_pauses_at_ratio() -> anyhow::Result<()> {
+    setup_test_logging();
+    let payload = create_default_random_dir_with_torrents(2, 64 * 1024, Some("act_stop"));
+    let session = create_session(payload.path(), None).await?;
+    let seed = seed_at_ratio_limit(&session, payload.path(), None).await?;
+    session.policy_pass().await;
+    assert!(seed.is_paused());
+    assert!(seed.shared().share_paused.load(Ordering::Relaxed));
+    session.stop().await;
+    Ok(())
+}
+
+/// Remove drops the torrent and keeps its files.
+#[tokio::test(flavor = "multi_thread")]
+async fn share_action_remove_keeps_files() -> anyhow::Result<()> {
+    setup_test_logging();
+    let payload = create_default_random_dir_with_torrents(2, 64 * 1024, Some("act_remove"));
+    let session = create_session(payload.path(), None).await?;
+    let seed =
+        seed_at_ratio_limit(&session, payload.path(), Some(ShareLimitAction::Remove)).await?;
+    let id = seed.id();
+    let before = files_under(payload.path());
+    drop(seed);
+    session.policy_pass().await;
+    assert!(
+        session.get(TorrentIdOrHash::Id(id)).is_none(),
+        "torrent removed"
+    );
+    assert_eq!(files_under(payload.path()), before, "files kept");
+    session.stop().await;
+    Ok(())
+}
+
+/// Remove with files drops the torrent and deletes its data. Triggered by
+/// seeding time rather than ratio.
+#[tokio::test(flavor = "multi_thread")]
+async fn share_action_remove_with_files_deletes_data_at_seeding_time() -> anyhow::Result<()> {
+    setup_test_logging();
+    let payload = create_default_random_dir_with_torrents(2, 64 * 1024, Some("act_rmfiles"));
+    let session = create_session(payload.path(), None).await?;
+    let seed = add_finished_seed(
+        &session,
+        payload.path(),
+        ShareLimits {
+            max_seeding_time: Some(Duration::from_secs(3600)),
+            action: Some(ShareLimitAction::RemoveWithFiles),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let id = seed.id();
+    let data: Vec<PathBuf> = files_under(payload.path())
+        .into_iter()
+        .filter(|p| p.extension().is_none_or(|e| e != "torrent"))
+        .collect();
+    assert!(!data.is_empty());
+
+    // Not yet: completed just now.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    seed.shared().completion_on.store(now, Ordering::Relaxed);
+    session.policy_pass().await;
+    assert!(
+        session.get(TorrentIdOrHash::Id(id)).is_some(),
+        "under the limit"
+    );
+
+    // Two hours of seeding passes the one-hour limit.
+    seed.shared()
+        .completion_on
+        .store(now - 7200, Ordering::Relaxed);
+    drop(seed);
+    session.policy_pass().await;
+    assert!(
+        session.get(TorrentIdOrHash::Id(id)).is_none(),
+        "torrent removed"
+    );
+    for path in &data {
+        assert!(!path.exists(), "{} should be deleted", path.display());
+    }
+    session.stop().await;
+    Ok(())
+}
+
+/// Super-seed turns BEP 16 on and keeps seeding; a global action applies when
+/// the torrent has none of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn share_action_super_seed_keeps_seeding() -> anyhow::Result<()> {
+    setup_test_logging();
+    let payload = create_default_random_dir_with_torrents(2, 64 * 1024, Some("act_super"));
+    let session = create_session(payload.path(), None).await?;
+    session
+        .set_seed_limits(ShareLimits {
+            action: Some(ShareLimitAction::SuperSeed),
+            ..Default::default()
+        })
+        .await?;
+    let seed = seed_at_ratio_limit(&session, payload.path(), None).await?;
+    session.policy_pass().await;
+    assert!(!seed.is_paused(), "super-seed keeps seeding");
+    assert!(seed.shared().super_seeding.load(Ordering::Relaxed));
+    // A second pass leaves it as it is.
+    session.policy_pass().await;
+    assert!(!seed.is_paused());
+    assert!(seed.shared().super_seeding.load(Ordering::Relaxed));
     session.stop().await;
     Ok(())
 }

@@ -194,7 +194,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                 .context("on_bitfield")?,
             Message::Choke => self.on_i_am_choked(),
             Message::Unchoke => self.on_i_am_unchoked(),
-            Message::Interested => self.on_peer_interested(),
+            Message::Interested => {
+                self.on_peer_interested();
+                self.super_seed_start();
+            }
             Message::Piece(piece) => self
                 .on_received_piece(piece)
                 .await
@@ -354,12 +357,19 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         if self.state.torrent().options.disable_upload() {
             return false;
         }
+        // BEP 16: a super-seed advertises no bitfield, only one HAVE at a time.
+        if self.super_seeding() {
+            return false;
+        }
 
         self.state.get_approx_have_bytes() > 0
     }
 
     fn should_transmit_have(&self, id: librtbit_core::lengths::ValidPieceIndex) -> bool {
         if self.state.shared.options.disable_upload() {
+            return false;
+        }
+        if self.super_seeding() {
             return false;
         }
         let have = self
@@ -700,6 +710,17 @@ impl PeerHandler {
             }
         };
 
+        // BEP 16: a super-seed serves only the piece it offered this peer.
+        if self.super_seeding()
+            && !self
+                .state
+                .peers
+                .super_seed_offered(self.addr, piece_index.get())
+        {
+            trace!(addr = ?self.addr, ?request, "super-seed: ignoring request for a piece not offered");
+            return Ok(());
+        }
+
         if !self
             .state
             .lock_read("is_chunk_ready_to_upload")
@@ -750,6 +771,11 @@ impl PeerHandler {
                 }
             });
         self.on_bitfield_notify.notify_waiters();
+        if self.super_seeding() {
+            let total = self.state.lengths.total_pieces() as usize;
+            self.state.peers.super_seed_on_have(self.addr, have, total);
+            self.super_seed_start();
+        }
     }
 
     fn on_bitfield(&self, bitfield: ByteBufOwned) -> anyhow::Result<()> {
@@ -769,7 +795,23 @@ impl PeerHandler {
         }
         self.state.peers.update_bitfield(self.addr, bf);
         self.on_bitfield_notify.notify_waiters();
+        self.super_seed_start();
         Ok(())
+    }
+
+    /// BEP 16 applies: the flag is on and the torrent is complete.
+    fn super_seeding(&self) -> bool {
+        self.state.shared.super_seeding.load(Ordering::Relaxed) && self.state.is_finished()
+    }
+
+    /// Give this peer its first super-seed piece if it has none yet.
+    fn super_seed_start(&self) {
+        if self.super_seeding() {
+            let total = self.state.lengths.total_pieces() as usize;
+            if let Some(piece) = self.state.peers.super_seed_offer(self.addr, total) {
+                trace!(addr = ?self.addr, piece, "super-seed: offered piece");
+            }
+        }
     }
 
     async fn wait_for_any_notify(&self, notify: &Notify, check: impl Fn() -> bool) {

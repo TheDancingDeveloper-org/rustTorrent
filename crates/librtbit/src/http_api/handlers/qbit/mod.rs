@@ -473,6 +473,9 @@ struct SetPreferences {
     alt_up_limit: Option<i64>,
     #[serde(default)]
     max_ratio_enabled: Option<bool>,
+    /// 0 stop, 1 remove, 2 super-seed, 3 remove with files.
+    #[serde(default)]
+    max_ratio_act: Option<i64>,
     #[serde(default)]
     max_ratio: Option<f64>,
     #[serde(default)]

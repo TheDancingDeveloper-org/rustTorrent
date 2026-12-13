@@ -108,6 +108,7 @@ impl TorrentSink for SessionSink {
                     .seeding_time_limit_mins
                     .map(|m| Duration::from_secs(m * 60)),
                 max_inactive_seeding_time: None,
+                action: None,
             };
             session.set_share_limits(&handle, limits).await;
         }

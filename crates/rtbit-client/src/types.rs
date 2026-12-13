@@ -870,6 +870,38 @@ pub struct AltSpeedSchedule {
 pub struct SeedLimits {
     pub ratio_limit: Option<f64>,
     pub time_limit_secs: Option<u64>,
+    /// What to do at the limit. `None` means stop (globally) or "inherit".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ShareLimitAction>,
+}
+
+/// What happens to a seed that reaches its share limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareLimitAction {
+    #[default]
+    Stop,
+    Remove,
+    RemoveWithFiles,
+    SuperSeed,
+}
+
+impl ShareLimitAction {
+    pub const ALL: [Self; 4] = [
+        Self::Stop,
+        Self::Remove,
+        Self::RemoveWithFiles,
+        Self::SuperSeed,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stop => "Stop torrent",
+            Self::Remove => "Remove torrent",
+            Self::RemoveWithFiles => "Remove torrent and its files",
+            Self::SuperSeed => "Enable super seeding",
+        }
+    }
 }
 
 /// Query options for `POST /torrents` beyond the source itself.
@@ -1010,6 +1042,8 @@ pub struct Category {
     pub seeding_time_limit: Option<u64>,
     #[serde(default, deserialize_with = "secs_or_duration")]
     pub inactive_seeding_time_limit: Option<u64>,
+    #[serde(default)]
+    pub share_limit_action: Option<ShareLimitAction>,
 }
 
 /// The daemon serialises a `Duration` as `{secs, nanos}`; accept a bare number of seconds too.
@@ -1038,6 +1072,8 @@ pub struct CategoryBody {
     pub seeding_time_limit: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inactive_seeding_time_limit: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_limit_action: Option<ShareLimitAction>,
 }
 
 /// Validated category share limits; every field blank means "use global".
@@ -1046,6 +1082,8 @@ pub struct CategoryLimits {
     pub ratio: Option<f64>,
     pub seeding_minutes: Option<u64>,
     pub inactive_minutes: Option<u64>,
+    /// `None` follows the global action.
+    pub action: Option<ShareLimitAction>,
 }
 
 impl CategoryLimits {
@@ -1079,6 +1117,7 @@ impl CategoryLimits {
             ratio,
             seeding_minutes: minutes(seeding, "Seeding time limit")?,
             inactive_minutes: minutes(inactive, "Inactive seeding time limit")?,
+            action: None,
         })
     }
 
@@ -1089,6 +1128,7 @@ impl CategoryLimits {
             ratio_limit: self.ratio,
             seeding_time_limit: self.seeding_minutes.map(|m| m * 60),
             inactive_seeding_time_limit: self.inactive_minutes.map(|m| m * 60),
+            share_limit_action: self.action,
         }
     }
 }
