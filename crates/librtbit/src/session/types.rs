@@ -192,6 +192,14 @@ pub struct AddTorrentOptions {
     // Custom trackers
     pub trackers: Option<Vec<String>>,
 
+    /// Download pieces in order instead of rarest first.
+    #[serde(default)]
+    pub sequential_download: bool,
+
+    /// Fetch the first and last piece of each file before the rest.
+    #[serde(default)]
+    pub first_last_piece_priority: bool,
+
     /// Category to assign to this torrent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,

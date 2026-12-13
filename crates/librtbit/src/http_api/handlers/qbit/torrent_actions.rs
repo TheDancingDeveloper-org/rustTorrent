@@ -414,7 +414,7 @@ impl AddExtras {
 
 /// `torrents/add` `contentLayout`: where the payload goes under the save path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ContentLayout {
+pub(crate) enum ContentLayout {
     /// Multi-file torrents get their root folder; single files sit directly
     /// in the save path.
     Original,
@@ -426,7 +426,7 @@ pub(super) enum ContentLayout {
 }
 
 impl ContentLayout {
-    pub(super) fn parse(value: &str) -> Self {
+    pub(crate) fn parse(value: &str) -> Self {
         match value.trim() {
             "Subfolder" | "Create" => Self::Subfolder,
             "NoSubfolder" | "NoCreate" => Self::NoSubfolder,
@@ -438,7 +438,7 @@ impl ContentLayout {
     /// name of a single-file torrent when it is known before the add (an
     /// uploaded `.torrent`); a URL or magnet single-file torrent under
     /// `Subfolder` falls back to `Original`, as its name is not known yet.
-    pub(super) fn apply(
+    pub(crate) fn apply(
         self,
         opts: &mut AddTorrentOptions,
         save_root: &str,
@@ -465,7 +465,7 @@ impl ContentLayout {
 
 /// The name of a single-file `.torrent`, or `None` for a multi-file or
 /// unparseable one.
-pub(super) fn single_file_torrent_name(torrent_bytes: &[u8]) -> Option<String> {
+pub(crate) fn single_file_torrent_name(torrent_bytes: &[u8]) -> Option<String> {
     let meta = librtbit_core::torrent_metainfo::torrent_from_bytes(torrent_bytes).ok()?;
     let info = meta.info.data;
     if info.files.is_some() || info.length.is_none() {

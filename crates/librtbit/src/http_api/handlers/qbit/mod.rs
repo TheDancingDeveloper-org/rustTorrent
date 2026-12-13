@@ -64,6 +64,7 @@ use log::*;
 use sync::*;
 use tags::*;
 use torrent_actions::*;
+pub(crate) use torrent_actions::{ContentLayout, single_file_torrent_name};
 use torrent_limits::*;
 use torrentcreator::*;
 use torrents::*;

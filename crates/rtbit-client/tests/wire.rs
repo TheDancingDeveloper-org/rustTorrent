@@ -1303,6 +1303,57 @@ async fn add_with_sends_only_files_and_reads_the_new_id() {
 }
 
 #[tokio::test]
+async fn add_with_sends_category_order_and_layout() {
+    use wiremock::matchers::{query_param, query_param_is_missing};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("login.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/torrents"))
+        .and(query_param("category", "tv shows"))
+        .and(query_param("sequential_download", "true"))
+        .and(query_param("first_last_piece_priority", "true"))
+        .and(query_param("content_layout", "NoSubfolder"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(r#"{"id":3}"#, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/torrents"))
+        .and(query_param_is_missing("category"))
+        .and(query_param_is_missing("sequential_download"))
+        .and(query_param_is_missing("first_last_piece_priority"))
+        .and(query_param_is_missing("content_layout"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(r#"{"id":4}"#, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut client = Client::new(server.uri()).unwrap();
+    client.login("ada", "secret").await.unwrap();
+    let params = rtbit_client::AddParams {
+        category: Some("tv shows".into()),
+        sequential_download: true,
+        first_last_piece_priority: true,
+        content_layout: Some(rtbit_client::ContentLayout::NoSubfolder),
+        ..Default::default()
+    };
+    let added = client.add_with(b"d4:infoe", false, &params).await.unwrap();
+    assert_eq!(added.id, Some(3));
+    let plain = client
+        .add_with(b"d4:infoe", false, &rtbit_client::AddParams::default())
+        .await
+        .unwrap();
+    assert_eq!(plain.id, Some(4));
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn resolve_magnet_returns_the_torrent_bytes() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

@@ -1069,6 +1069,38 @@ pub struct AddParams {
     pub only_files: Option<Vec<usize>>,
     /// `list_only=true`: read the metadata and file list without adding.
     pub list_only: bool,
+    /// `category`. Blank is omitted.
+    pub category: Option<String>,
+    /// `sequential_download=true`: download pieces in order.
+    pub sequential_download: bool,
+    /// `first_last_piece_priority=true`: each file's first and last piece first.
+    pub first_last_piece_priority: bool,
+    /// `content_layout`. `None` keeps the daemon's default (`Original`).
+    pub content_layout: Option<ContentLayout>,
+}
+
+/// Where an added torrent's payload goes under the save path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContentLayout {
+    /// Multi-file torrents get their own folder; single files do not.
+    #[default]
+    Original,
+    /// Every torrent gets its own folder.
+    Subfolder,
+    /// No torrent folder: files go straight into the save path.
+    NoSubfolder,
+}
+
+impl ContentLayout {
+    /// The wire value of `content_layout`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::Subfolder => "Subfolder",
+            Self::NoSubfolder => "NoSubfolder",
+        }
+    }
 }
 
 /// Reply of `POST /torrents`. `id` is absent for a `list_only` preview.
