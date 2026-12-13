@@ -1256,3 +1256,66 @@ fn category_limits_validate() {
     assert!(L::parse("", "", "-3").is_err());
     assert_eq!(L::parse("0", "5", "6").unwrap().inactive_minutes, Some(6));
 }
+
+#[tokio::test]
+async fn add_with_sends_only_files_and_reads_the_new_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("login.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/torrents"))
+        .and(wiremock::matchers::query_param("only_files", "0,2"))
+        .and(wiremock::matchers::query_param("output_folder", "/data"))
+        .and(wiremock::matchers::query_param_is_missing("list_only"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":7,"details":{"info_hash":"aa","name":"x","output_folder":"/data","files":[]},"output_folder":"/data"}"#,
+            "application/json",
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut client = Client::new(server.uri()).unwrap();
+    client.login("ada", "secret").await.unwrap();
+    let params = rtbit_client::AddParams {
+        save_path: Some("/data".into()),
+        only_files: Some(vec![0, 2]),
+        ..Default::default()
+    };
+    let added = client.add_with(b"d4:infoe", false, &params).await.unwrap();
+    assert_eq!(added.id, Some(7));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn resolve_magnet_returns_the_torrent_bytes() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("login.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    Mock::given(method("POST"))
+        .and(path("/torrents/resolve_magnet"))
+        .and(wiremock::matchers::body_string(magnet))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(b"d4:infoe".to_vec(), "application/x-bittorrent"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut client = Client::new(server.uri()).unwrap();
+    client.login("ada", "secret").await.unwrap();
+    assert_eq!(client.resolve_magnet(magnet).await.unwrap(), b"d4:infoe");
+    server.verify().await;
+}

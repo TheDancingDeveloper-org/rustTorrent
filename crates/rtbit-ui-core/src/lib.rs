@@ -9,7 +9,7 @@ pub mod keychain;
 mod session;
 pub mod state;
 
-pub use actions::{AddRequest, AddSource, DetailAction, RowAction, SettingsChanges};
+pub use actions::{AddOptions, AddRequest, AddSource, DetailAction, RowAction, SettingsChanges};
 pub use error::map_error;
 pub use keychain::{MemoryStore, OsKeychain, TokenStore};
 pub use session::{Connection, DaemonLogin, DetailSnapshot, LoginAttempt, Screen, Snapshot};
