@@ -109,6 +109,17 @@ fn api_listing() -> serde_json::Value {
         "version": env!("CARGO_PKG_VERSION"),
     });
 
+    // Added outside the macro: one more entry inside it exceeds the recursion limit.
+    for (route, what) in [
+        ("sequential", "Sequential download"),
+        ("first_last_piece", "First/last piece priority"),
+        ("force_start", "Force start outside the queue"),
+        ("super_seeding", "Super seeding"),
+    ] {
+        json["apis"][format!("POST /torrents/{{id_or_infohash}}/{route}")] =
+            serde_json::Value::from(format!("{what}: {{\"enabled\": bool}}"));
+    }
+
     #[cfg(feature = "webui")]
     {
         json["apis"]["GET /web/"] = serde_json::Value::from("Web UI");
@@ -281,6 +292,22 @@ pub fn make_api_router(state: ApiState) -> Router {
             .route(
                 "/torrents/{id}/limits",
                 post(torrents::h_set_torrent_rate_limits),
+            )
+            .route(
+                "/torrents/{id}/sequential",
+                post(torrents::h_torrent_set_sequential),
+            )
+            .route(
+                "/torrents/{id}/first_last_piece",
+                post(torrents::h_torrent_set_first_last_piece),
+            )
+            .route(
+                "/torrents/{id}/force_start",
+                post(torrents::h_torrent_set_force_start),
+            )
+            .route(
+                "/torrents/{id}/super_seeding",
+                post(torrents::h_torrent_set_super_seeding),
             )
             .route(
                 "/torrents/{id}/queue/top",
