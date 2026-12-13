@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     response::IntoResponse,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::ApiState;
 use crate::{
@@ -11,6 +11,7 @@ use crate::{
     api::Result,
     rss::{
         config::RssFeedConfig,
+        db::{HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, HISTORY_LIMIT_MIN},
         fetch::{self, FeedUrlError},
         models::RssRule,
         rules::{self, PatternError},
@@ -298,11 +299,46 @@ pub async fn h_rss_rule_episodes(
 // RSS settings handler
 // ---------------------------------------------------------------------------
 
+/// `POST /rss/settings` body, and the reply of both routes.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RssSettings {
+    /// Feed items to keep; older ones are pruned after a poll.
+    pub rss_history_limit: usize,
+}
+
 /// GET /rss/settings -- Get RSS settings.
 pub async fn h_rss_settings_get(State(state): State<ApiState>) -> Result<impl IntoResponse> {
-    Ok(Json(serde_json::json!({
-        "rss_history_limit": state.opts.rss_history_limit.unwrap_or(500),
-    })))
+    let saved = match &state.opts.rss_db {
+        Some(db) => db.lock().history_limit().map_err(ApiError::from)?,
+        None => None,
+    };
+    Ok(Json(RssSettings {
+        rss_history_limit: saved
+            .or(state.opts.rss_history_limit)
+            .unwrap_or(HISTORY_LIMIT_DEFAULT),
+    }))
+}
+
+/// POST /rss/settings -- Save RSS settings. They apply from the next poll.
+pub async fn h_rss_settings_set(
+    State(state): State<ApiState>,
+    Json(body): Json<RssSettings>,
+) -> Result<impl IntoResponse> {
+    let limit = body.rss_history_limit;
+    if !(HISTORY_LIMIT_MIN..=HISTORY_LIMIT_MAX).contains(&limit) {
+        return Err(ApiError::from((
+            axum::http::StatusCode::BAD_REQUEST,
+            anyhow::anyhow!(
+                "rss_history_limit must be between {HISTORY_LIMIT_MIN} and {HISTORY_LIMIT_MAX}"
+            ),
+        )));
+    }
+    rss_db(&state)?
+        .lock()
+        .set_history_limit(limit)
+        .map_err(ApiError::from)?;
+    Ok(Json(body))
 }
 
 #[cfg(test)]

@@ -1433,6 +1433,41 @@ pub struct RssRuleBody {
     pub track_episodes: bool,
 }
 
+/// `GET` and `POST /rss/settings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct RssSettings {
+    /// Feed items the daemon keeps, 100 to 100000.
+    pub rss_history_limit: usize,
+}
+
+/// `GET /indexarr/config`. The daemon never returns the API key itself.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
+pub struct IndexarrConfig {
+    pub enabled: bool,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub api_key_set: bool,
+}
+
+/// `POST /indexarr/config`. `None` keeps the current value and `""` clears it.
+/// Holds the API key, so it has no `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Default)]
+pub struct IndexarrConfigUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+}
+
+/// `GET /rust_log`.
+#[derive(Deserialize)]
+pub(crate) struct LogFilter {
+    pub filter: String,
+}
+
 /// Feeds, items and rules the RSS screen shows.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RssSnapshot {

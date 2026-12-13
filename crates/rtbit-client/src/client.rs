@@ -792,6 +792,32 @@ impl Client {
         })
     }
 
+    /// `GET /rss/settings`.
+    pub async fn rss_settings(&mut self) -> Result<crate::types::RssSettings, Error> {
+        self.authed_get("rss/settings").await
+    }
+
+    /// `POST /rss/settings`. Applies from the next feed poll.
+    pub async fn set_rss_settings(
+        &mut self,
+        body: &crate::types::RssSettings,
+    ) -> Result<(), Error> {
+        self.authed_post_json("rss/settings", body).await
+    }
+
+    /// `GET /indexarr/config`.
+    pub async fn indexarr_config(&mut self) -> Result<crate::types::IndexarrConfig, Error> {
+        self.authed_get("indexarr/config").await
+    }
+
+    /// `POST /indexarr/config`. Applies at once and is saved. Returns the new settings.
+    pub async fn set_indexarr_config(
+        &mut self,
+        body: &crate::types::IndexarrConfigUpdate,
+    ) -> Result<crate::types::IndexarrConfig, Error> {
+        self.authed_post_json_as("indexarr/config", body).await
+    }
+
     /// `GET /autobrr/networks/status`.
     pub async fn autobrr_network_status(
         &mut self,
@@ -1111,6 +1137,12 @@ impl Client {
             &serde_json::json!({ "ids": ids, "tags": tags }),
         )
         .await
+    }
+
+    /// `GET /rust_log`. The daemon's log filter in effect.
+    pub async fn log_filter(&mut self) -> Result<String, Error> {
+        let reply: crate::types::LogFilter = self.authed_get("rust_log").await?;
+        Ok(reply.filter)
     }
 
     /// `POST /rust_log`. Sets the daemon's log filter (`RUST_LOG` syntax) at runtime.

@@ -121,6 +121,28 @@ fn api_listing() -> serde_json::Value {
             serde_json::Value::from(format!("{what}: {{\"enabled\": bool}}"));
     }
 
+    for (route, what) in [
+        (
+            "GET /rust_log",
+            "The log filter in effect: {\"filter\": \"info\"}",
+        ),
+        ("GET /rss/settings", "RSS settings"),
+        (
+            "POST /rss/settings",
+            "Set RSS settings: {\"rss_history_limit\": n}",
+        ),
+        (
+            "GET /indexarr/config",
+            "Indexarr connection settings; the API key is never returned",
+        ),
+        (
+            "POST /indexarr/config",
+            "Change them live: {\"enabled\": bool, \"url\": s, \"api_key\": s}, omitted = keep, \"\" = clear",
+        ),
+    ] {
+        json["apis"][route] = serde_json::Value::from(what);
+    }
+
     #[cfg(feature = "webui")]
     {
         json["apis"]["GET /web/"] = serde_json::Value::from("Web UI");
@@ -133,7 +155,10 @@ pub fn make_api_router(state: ApiState) -> Router {
     let mut api_router = Router::new()
         .route("/", get(h_api_root))
         .route("/healthz", get(healthz::h_healthz))
-        .route("/rust_log", post(logging::h_set_rust_log))
+        .route(
+            "/rust_log",
+            get(logging::h_get_rust_log).post(logging::h_set_rust_log),
+        )
         .route("/dht/stats", get(dht::h_dht_stats))
         .route("/dht/table", get(dht::h_dht_table))
         .route("/stats", get(torrents::h_session_stats))
@@ -379,6 +404,8 @@ pub fn make_api_router(state: ApiState) -> Router {
             .route("/rss/feeds/{name}", delete(rss::h_rss_feed_delete))
             .route("/rss/items/{id}/download", post(rss::h_rss_item_download))
             .route("/rss/rules", post(rss::h_rss_rule_add))
+            .route("/rss/settings", post(rss::h_rss_settings_set))
+            .route("/indexarr/config", post(indexarr::h_indexarr_config_set))
             .route("/rss/rules/{id}", put(rss::h_rss_rule_update))
             .route("/rss/rules/{id}", delete(rss::h_rss_rule_delete))
             .route(
@@ -401,6 +428,7 @@ pub fn make_api_router(state: ApiState) -> Router {
     // Indexarr integration proxy endpoints
     api_router = api_router
         .route("/indexarr/status", get(indexarr::h_indexarr_status))
+        .route("/indexarr/config", get(indexarr::h_indexarr_config_get))
         .route("/indexarr/search", get(indexarr::h_indexarr_search))
         .route("/indexarr/recent", get(indexarr::h_indexarr_recent))
         .route("/indexarr/trending", get(indexarr::h_indexarr_trending))

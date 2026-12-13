@@ -2,12 +2,12 @@ use std::{collections::VecDeque, io::LineWriter, path::Path, sync::Arc};
 
 use anyhow::Context;
 use bytes::Bytes;
-use librtbit_core::spawn_utils::spawn;
 use parking_lot::Mutex;
-use tracing::debug_span;
 use tracing_subscriber::{
     EnvFilter, Layer, filter::FilterExt, fmt, fmt::MakeWriter, prelude::*, registry::LookupSpan,
 };
+
+use crate::api::LogFilterHandle;
 
 struct Subscriber {
     broadcast: LineBroadcast,
@@ -155,7 +155,8 @@ pub struct InitLoggingOptions<'a> {
 }
 
 pub struct InitLoggingResult {
-    pub rust_log_reload_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    /// Reads and changes the console log filter.
+    pub log_filter: LogFilterHandle,
     pub line_broadcast: LineBroadcast,
 }
 
@@ -242,6 +243,7 @@ pub fn init_logging(opts: InitLoggingOptions) -> anyhow::Result<InitLoggingResul
             .context("can't parse provided rust_log value")?
     };
 
+    let initial_filter = stderr_filter.to_string();
     let (stderr_filter, reload_stderr_filter) =
         tracing_subscriber::reload::Layer::new(stderr_filter);
 
@@ -296,27 +298,18 @@ pub fn init_logging(opts: InitLoggingOptions) -> anyhow::Result<InitLoggingResul
 
     layered.try_init().context("can't init logging")?;
 
-    let (reload_tx, mut reload_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    spawn::<&'static str>(
-        debug_span!("fmt_filter_reloader"),
-        "fmt_filter_reloader",
-        async move {
-            while let Some(rust_log) = reload_rx.recv().await {
-                let stderr_env_filter = match EnvFilter::builder().parse(&rust_log) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        eprintln!("can't parse env filter {rust_log:?}: {e:#?}");
-                        continue;
-                    }
-                };
-                eprintln!("setting RUST_LOG to {rust_log:?}");
-                let _ = reload_stderr_filter.reload(stderr_env_filter);
-            }
-            Ok(())
-        },
-    );
+    let log_filter = LogFilterHandle::new(initial_filter, move |filter| {
+        let parsed = EnvFilter::builder()
+            .parse(filter)
+            .with_context(|| format!("invalid log filter {filter:?}"))?;
+        reload_stderr_filter
+            .reload(parsed)
+            .context("cannot change the log filter")?;
+        eprintln!("setting RUST_LOG to {filter:?}");
+        Ok(())
+    });
     Ok(InitLoggingResult {
-        rust_log_reload_tx: reload_tx,
+        log_filter,
         line_broadcast,
     })
 }

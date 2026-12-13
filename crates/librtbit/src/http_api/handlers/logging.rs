@@ -8,18 +8,31 @@ use super::ApiState;
 use crate::api::Result;
 
 #[cfg_attr(feature = "swagger", utoipa::path(
+    get,
+    path = "/rust_log",
+    responses(
+        (status = 200, description = "The log filter in effect, as {\"filter\": \"...\"}")
+    )
+))]
+pub async fn h_get_rust_log(State(state): State<ApiState>) -> Result<impl IntoResponse> {
+    let filter = state.api.api_get_rust_log()?;
+    Ok(axum::Json(serde_json::json!({ "filter": filter })))
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
     post,
     path = "/rust_log",
     request_body(content = String, description = "New RUST_LOG value"),
     responses(
-        (status = 200, description = "RUST_LOG updated")
+        (status = 200, description = "RUST_LOG updated"),
+        (status = 400, description = "The filter does not parse; the old one stays")
     )
 ))]
 pub async fn h_set_rust_log(
     State(state): State<ApiState>,
     new_value: String,
 ) -> Result<impl IntoResponse> {
-    state.api.api_set_rust_log(new_value).map(axum::Json)
+    state.api.api_set_rust_log(&new_value).map(axum::Json)
 }
 
 #[cfg(feature = "tracing-subscriber-utils")]
