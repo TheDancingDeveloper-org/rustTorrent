@@ -70,12 +70,16 @@ impl PeerStates {
         counts
     }
 
-    pub fn add_if_not_seen(&self, addr: SocketAddr) -> Option<PeerHandle> {
+    pub fn add_if_not_seen(
+        &self,
+        addr: SocketAddr,
+        source: super::peer::PeerSource,
+    ) -> Option<PeerHandle> {
         use dashmap::mapref::entry::Entry;
         match self.states.entry(addr) {
             Entry::Occupied(_) => None,
             Entry::Vacant(vac) => {
-                vac.insert(Peer::new_with_outgoing_address(addr));
+                vac.insert(Peer::new_with_outgoing_address(addr, source));
                 atomic_inc(&self.stats.queued);
                 atomic_inc(&self.session_stats.queued);
 
@@ -362,7 +366,7 @@ mod tests {
             );
         }
         // A queued peer without a live connection contributes nothing.
-        ps.add_if_not_seen(addr(3));
+        ps.add_if_not_seen(addr(3), crate::torrent_state::peer::PeerSource::Discovery);
         assert_eq!(ps.piece_availability(4), vec![2, 1, 1, 0]);
         assert_eq!(PeerStates::piece_availability(&ps, 0), Vec::<u32>::new());
     }
@@ -465,7 +469,7 @@ mod tests {
         // Add 5 peers, mark them Dead
         for port in 1..=5 {
             let a = addr(port);
-            ps.add_if_not_seen(a);
+            ps.add_if_not_seen(a, crate::torrent_state::peer::PeerSource::Discovery);
             ps.with_peer_mut(a, "set_dead", |peer| {
                 peer.set_state(PeerState::Dead, &ps);
             });
@@ -484,7 +488,7 @@ mod tests {
 
         for port in 1..=3 {
             let a = addr(port);
-            ps.add_if_not_seen(a);
+            ps.add_if_not_seen(a, crate::torrent_state::peer::PeerSource::Discovery);
             ps.with_peer_mut(a, "set_not_needed", |peer| {
                 peer.set_not_needed(&ps);
             });
@@ -503,7 +507,7 @@ mod tests {
         // Add peers and mark dead
         for port in 1..=5 {
             let a = addr(port);
-            ps.add_if_not_seen(a);
+            ps.add_if_not_seen(a, crate::torrent_state::peer::PeerSource::Discovery);
             ps.with_peer_mut(a, "set_dead", |peer| {
                 peer.set_state(PeerState::Dead, &ps);
             });
@@ -521,11 +525,14 @@ mod tests {
 
         // Queued peer (default state from add_if_not_seen)
         let queued_addr = addr(1);
-        ps.add_if_not_seen(queued_addr);
+        ps.add_if_not_seen(
+            queued_addr,
+            crate::torrent_state::peer::PeerSource::Discovery,
+        );
 
         // Dead peer
         let dead_addr = addr(2);
-        ps.add_if_not_seen(dead_addr);
+        ps.add_if_not_seen(dead_addr, crate::torrent_state::peer::PeerSource::Discovery);
         ps.with_peer_mut(dead_addr, "set_dead", |peer| {
             peer.set_state(PeerState::Dead, &ps);
         });
@@ -547,7 +554,7 @@ mod tests {
         // Add 3 peers, mark them dead
         for port in 1..=3 {
             let a = addr(port);
-            ps.add_if_not_seen(a);
+            ps.add_if_not_seen(a, crate::torrent_state::peer::PeerSource::Discovery);
             ps.with_peer_mut(a, "set_dead", |peer| {
                 peer.set_state(PeerState::Dead, &ps);
             });
@@ -592,7 +599,10 @@ mod tests {
 
         // Add 3 peers (all start in Queued state).
         for port in 1..=3 {
-            peers.add_if_not_seen(addr(port));
+            peers.add_if_not_seen(
+                addr(port),
+                crate::torrent_state::peer::PeerSource::Discovery,
+            );
         }
         let stats = peers.stats();
         assert_eq!(stats.queued, 3);
@@ -605,7 +615,7 @@ mod tests {
     fn test_dead_peer_requeue() {
         let peers = PeerStates::new_for_test();
         let a = addr(1);
-        peers.add_if_not_seen(a);
+        peers.add_if_not_seen(a, crate::torrent_state::peer::PeerSource::Discovery);
 
         // Transition to Dead.
         peers.with_peer_mut(a, "set_dead", |p| {
@@ -636,7 +646,7 @@ mod tests {
     fn test_peers_not_permanently_dropped() {
         let peers = PeerStates::new_for_test();
         let a = addr(1);
-        peers.add_if_not_seen(a);
+        peers.add_if_not_seen(a, crate::torrent_state::peer::PeerSource::Discovery);
 
         // Transition to Dead (as on_peer_died would do).
         peers.with_peer_mut(a, "set_dead", |p| {
@@ -678,7 +688,7 @@ mod tests {
         // Add several peers and set them all to Dead with advanced backoffs.
         for port in 1..=5 {
             let a = addr(port);
-            peers.add_if_not_seen(a);
+            peers.add_if_not_seen(a, crate::torrent_state::peer::PeerSource::Discovery);
             peers.with_peer_mut(a, "set_dead", |p| {
                 p.set_state(PeerState::Dead, &peers);
                 // Advance backoff significantly.
@@ -729,7 +739,10 @@ mod tests {
 
         // Add 3 peers (Queued state).
         for port in 1..=3 {
-            peers.add_if_not_seen(addr(port));
+            peers.add_if_not_seen(
+                addr(port),
+                crate::torrent_state::peer::PeerSource::Discovery,
+            );
         }
 
         // All in Queued, none are "active".

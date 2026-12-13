@@ -62,6 +62,9 @@ pub struct SessionSettings {
     /// On-complete hook: auto-extract, command and webhook. Absent means disabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_complete: Option<OnCompleteHook>,
+    /// Manually banned peer IPs (WebUI `transfer/banPeers`, desktop ban action).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub banned_peers: Vec<std::net::IpAddr>,
     /// Excluded file names, auto trackers, add-to-top and watch folders.
     /// Absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

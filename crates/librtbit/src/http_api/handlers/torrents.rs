@@ -831,12 +831,141 @@ pub async fn h_add_peers(
 
     let mut count = 0;
     for addr in addrs {
-        if live.add_peer_if_not_seen(addr)? {
+        if live.add_peer_if_not_seen_from(addr, crate::torrent_state::peer::PeerSource::Manual)? {
             count += 1;
         }
     }
 
     Ok(axum::Json(AddPeersResult { added: count }))
+}
+
+#[derive(Deserialize, Debug)]
+pub struct WebSeedsRequest {
+    pub urls: Vec<String>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct EditWebSeedRequest {
+    pub orig_url: String,
+    pub new_url: String,
+}
+
+/// `POST /torrents/{id}/web_seeds` — add HTTP sources (BEP 19).
+pub async fn h_add_web_seeds(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<WebSeedsRequest>,
+) -> Result<impl IntoResponse> {
+    let handle = state.api.mgr_handle(idx)?;
+    state
+        .api
+        .session()
+        .add_web_seeds(&handle, req.urls)
+        .await
+        .with_status(StatusCode::BAD_REQUEST)?;
+    Ok(axum::Json(crate::api::EmptyJsonResponse {}))
+}
+
+/// `POST /torrents/{id}/web_seeds/remove`
+pub async fn h_remove_web_seeds(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<WebSeedsRequest>,
+) -> Result<impl IntoResponse> {
+    let handle = state.api.mgr_handle(idx)?;
+    let removed = state
+        .api
+        .session()
+        .remove_web_seeds(&handle, &req.urls)
+        .await
+        .with_status(StatusCode::BAD_REQUEST)?;
+    Ok(axum::Json(serde_json::json!({ "removed": removed })))
+}
+
+/// `POST /torrents/{id}/web_seeds/edit`
+pub async fn h_edit_web_seed(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<EditWebSeedRequest>,
+) -> Result<impl IntoResponse> {
+    let handle = state.api.mgr_handle(idx)?;
+    state
+        .api
+        .session()
+        .edit_web_seed(&handle, &req.orig_url, &req.new_url)
+        .await
+        .with_status(StatusCode::BAD_REQUEST)?;
+    Ok(axum::Json(crate::api::EmptyJsonResponse {}))
+}
+
+#[derive(Serialize, Deserialize, Debug, Default)]
+pub struct BannedPeers {
+    pub ips: Vec<std::net::IpAddr>,
+}
+
+#[derive(Serialize, Debug)]
+pub struct BanPeersResult {
+    pub changed: usize,
+}
+
+/// Parse `ip` or `ip:port` entries; the port is ignored.
+fn parse_ban_ips(entries: &[String]) -> Result<Vec<std::net::IpAddr>> {
+    entries
+        .iter()
+        .map(|raw| {
+            let raw = raw.trim();
+            raw.parse::<SocketAddr>()
+                .map(|a| a.ip())
+                .or_else(|_| raw.parse::<std::net::IpAddr>())
+                .with_status_error(StatusCode::BAD_REQUEST, "invalid IP address")
+        })
+        .collect()
+}
+
+#[derive(Deserialize, Debug)]
+pub struct BanPeersRequest {
+    pub peers: Vec<String>,
+}
+
+/// `GET /peers/banned` — manually banned IPs.
+pub async fn h_banned_peers(State(state): State<ApiState>) -> impl IntoResponse {
+    axum::Json(BannedPeers {
+        ips: state.api.session().banned_peers(),
+    })
+}
+
+/// `POST /peers/ban` — ban IPs, drop their live connections and save the list.
+pub async fn h_ban_peers(
+    State(state): State<ApiState>,
+    axum::Json(req): axum::Json<BanPeersRequest>,
+) -> Result<impl IntoResponse> {
+    let ips = parse_ban_ips(&req.peers)?;
+    let session = state.api.session();
+    let changed = session.ban_peers(ips);
+    if changed > 0 {
+        session
+            .persist_session_settings()
+            .await
+            .context("error saving peer bans")?;
+    }
+    Ok(axum::Json(BanPeersResult { changed }))
+}
+
+/// `POST /peers/unban` — lift bans and save the list.
+pub async fn h_unban_peers(
+    State(state): State<ApiState>,
+    axum::Json(req): axum::Json<BanPeersRequest>,
+) -> Result<impl IntoResponse> {
+    let ips = parse_ban_ips(&req.peers)?;
+    let session = state.api.session();
+    let changed = session.unban_peers(ips);
+    if changed > 0 {
+        session
+            .persist_session_settings()
+            .await
+            .context("error saving peer bans")?;
+    }
+    Ok(axum::Json(BanPeersResult { changed }))
 }
 
 #[derive(Default, Deserialize, Debug)]

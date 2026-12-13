@@ -180,6 +180,28 @@ Still open:
    emulation and a rule-shape mapping; `rss/addFolder`/`rss/moveItem` have no
    clean mapping.
 
+### Peers and bans (WI-5543, 2026-12-13)
+
+- `sync/torrentPeers` and native `GET /torrents/{id}/peer_stats` now report
+  per-peer `client` (BEP 10 extended-handshake `v` first, else decoded from the
+  Azureus-style `-XXVVVV-`, Shadow-style or Mainline peer id), `peer_id_client`
+  (the printable id prefix), `progress` (from the peer's bitfield), download and
+  upload speed (sampled from the per-peer byte counters, about once a second),
+  and `flags`/`flags_desc`: `D`/`d` interested and unchoked/choked (local),
+  `U` interested (peer), `I` incoming, `P` μTP, `X` from PEX, `H` from
+  holepunch. Native `peer_stats` carries them as `client`, `peer_id_client`,
+  `progress`, `download_speed`, `upload_speed`, `source` and a `flags` object.
+  Not reported yet: `E` (encrypted; the MSE state is not kept on the peer),
+  the tracker/DHT/LSD source split (one merged discovery stream), and
+  `country` (no GeoIP database; optional, p3).
+- Bans (`transfer/banPeers`, native `POST /peers/ban` / `POST /peers/unban`,
+  `GET /peers/banned`) are saved in the session settings (`banned_peers`),
+  restored at start, and drop live and connecting peers with that IP at once.
+- `log/peers` records IP-blocklist rejections (incoming and outgoing) as well
+  as manual-ban rejections.
+- Native web-seed mutation: `POST /torrents/{id}/web_seeds` (`{"urls": [...]}`),
+  `/web_seeds/remove` and `/web_seeds/edit` (`{"orig_url", "new_url"}`).
+
 ### Suggested parity tiers
 
 Tier 1 (high value) and the thin backend bridges from tier 2 are now largely
@@ -207,9 +229,8 @@ Remaining work, roughly by cost:
    `GET/POST /torrents/{id}/limits`), `reannounce` (signals the live re-discovery notify), **file/folder/
    display rename** (see below), and **`setLocation`/`setSavePath`**
    (whole-torrent relocation — see below).
-2. **Thin bridges still open**: `torrents/setComment`, web-seed mutation
-   (`addWebSeeds` / `editWebSeed` / `removeWebSeeds` — `web_seed_urls` is
-   currently immutable). (`torrentcreator/*` is now done — an in-memory task
+2. **Thin bridges still open**: `torrents/setComment`. (Web-seed mutation is
+   done in both APIs.) (`torrentcreator/*` is now done — an in-memory task
    store over the native `create_torrent`; tasks are not persisted.)
 3. **Probably out of scope**: `search/*` (plugin system),
    `app/sendTestEmail`, `app/processInfo`,

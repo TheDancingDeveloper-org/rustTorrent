@@ -1,5 +1,10 @@
 //! Torrent detail pane: a bottom pane with a `TabStrip` (General, Files,
-//! Peers, Trackers) for the selected torrent.
+//! Peers, Trackers, HTTP sources, Pieces) for the selected torrent.
+//!
+//! Peers, Trackers and HTTP sources act on the selected row: a click selects
+//! it, a right click selects it and runs the tab's main row action (ban the
+//! peer, remove the tracker or web seed). The buttons under each table carry
+//! every action.
 //!
 //! Every read and write runs on the bridge's tokio runtime. The pane keeps
 //! the last good [`DetailSnapshot`] in an [`AsyncResource`], so a reply from a
@@ -33,11 +38,12 @@ use crate::bridge::{Bridge, Poller, SharedClient};
 use crate::widgets::sidebar::{muted, strip};
 
 /// Tab ids, in strip order.
-const TABS: [(&str, &str); 5] = [
+const TABS: [(&str, &str); 6] = [
     ("general", "General"),
     ("files", "Files"),
     ("peers", "Peers"),
     ("trackers", "Trackers"),
+    ("web_seeds", "HTTP sources"),
     ("pieces", "Pieces"),
 ];
 
@@ -45,6 +51,7 @@ const NO_TORRENT_SELECTED: &str = "No torrent selected.";
 const METADATA_RESOLVING: &str = "Torrent metadata is still resolving.";
 const NO_CONNECTED_PEERS: &str = "No connected peers.";
 const NO_TRACKERS: &str = "No trackers (DHT-only).";
+const NO_WEB_SEEDS: &str = "No HTTP sources.";
 
 /// The named empty state associated with each detail tab.
 fn empty_state_message(tab: &str) -> &'static str {
@@ -52,6 +59,7 @@ fn empty_state_message(tab: &str) -> &'static str {
         "files" | "pieces" => METADATA_RESOLVING,
         "peers" => NO_CONNECTED_PEERS,
         "trackers" => NO_TRACKERS,
+        "web_seeds" => NO_WEB_SEEDS,
         _ => NO_TORRENT_SELECTED,
     }
 }
@@ -65,6 +73,12 @@ pub struct DetailPane {
     detail: AsyncResource<DetailSnapshot, String>,
     tabs: Entity<TabStrip>,
     tracker_input: Entity<TextInput>,
+    peer_input: Entity<TextInput>,
+    seed_input: Entity<TextInput>,
+    /// Selected row in the Peers, Trackers and HTTP sources tables.
+    selected_peer: Option<String>,
+    selected_tracker: Option<String>,
+    selected_seed: Option<String>,
     error: Option<String>,
     notice: Option<String>,
     /// The Files tree node the checkbox and priority buttons act on.
@@ -92,11 +106,14 @@ async fn fetch_detail(client: SharedClient, id: u64) -> Result<DetailSnapshot, E
     let trackers = client.trackers(id).await?;
     let peers = client.peers(id).await?;
     let pieces = client.haves(id).await?;
+    // Older daemons have no web seed route; show none rather than failing.
+    let web_seeds = client.web_seeds(id).await.unwrap_or_default();
     Ok(DetailSnapshot {
         torrent,
         trackers,
         peers,
         pieces,
+        web_seeds,
     })
 }
 
@@ -111,6 +128,8 @@ impl DetailPane {
             strip
         });
         let tracker_input = cx.new(|_| TextInput::new().placeholder("Tracker URL"));
+        let peer_input = cx.new(|_| TextInput::new().placeholder("ip:port, ip:port …"));
+        let seed_input = cx.new(|_| TextInput::new().placeholder("HTTP source URL"));
         // A tab click notifies the strip; re-render the pane so the body follows.
         cx.observe(&tabs, |_, _, cx| cx.notify()).detach();
         Self {
@@ -118,6 +137,11 @@ impl DetailPane {
             detail: AsyncResource::default(),
             tabs,
             tracker_input,
+            peer_input,
+            seed_input,
+            selected_peer: None,
+            selected_tracker: None,
+            selected_seed: None,
             error: None,
             notice: None,
             selected_node: None,
@@ -199,6 +223,13 @@ impl DetailPane {
             self.collapsed.clear();
             self.tracker_input
                 .update(cx, |input, cx| input.set_value("", cx));
+            self.peer_input
+                .update(cx, |input, cx| input.set_value("", cx));
+            self.seed_input
+                .update(cx, |input, cx| input.set_value("", cx));
+            self.selected_peer = None;
+            self.selected_tracker = None;
+            self.selected_seed = None;
         }
         self.torrent_id = Some(id);
         self.error = None;
@@ -362,6 +393,206 @@ impl DetailPane {
         );
     }
 
+    /// Select a row in the Peers (`peer`), Trackers (`tracker`) or HTTP
+    /// sources (`seed`) table.
+    pub fn select_row(&mut self, table: &str, id: String, cx: &mut Context<Self>) {
+        match table {
+            "peer" => self.selected_peer = Some(id),
+            "tracker" => {
+                self.tracker_input
+                    .update(cx, |input, cx| input.set_value(id.clone(), cx));
+                self.selected_tracker = Some(id);
+            }
+            "seed" => {
+                self.seed_input
+                    .update(cx, |input, cx| input.set_value(id.clone(), cx));
+                self.selected_seed = Some(id);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The selected peer row's address, if any.
+    #[must_use]
+    pub fn selected_peer(&self) -> Option<&str> {
+        self.selected_peer.as_deref()
+    }
+
+    /// Copy the selected peer's `ip:port` to the clipboard.
+    pub fn copy_peer_address(&mut self, cx: &mut Context<Self>) {
+        let Some(addr) = self.selected_peer.clone() else {
+            self.error = Some("Select a peer first.".to_owned());
+            cx.notify();
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(addr));
+        self.notice = Some("Peer address copied.".to_owned());
+        cx.notify();
+    }
+
+    /// Ban the selected peer's IP. The daemon drops its connections and
+    /// keeps the ban across restarts.
+    pub fn ban_selected_peer(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Some(addr)) = (self.torrent_id, self.selected_peer.clone()) else {
+            self.error = Some("Select a peer first.".to_owned());
+            cx.notify();
+            return;
+        };
+        self.selected_peer = None;
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.ban_peers(&[addr]).await
+        });
+        self.await_action_notice(id, rx, "Peer banned.", cx);
+    }
+
+    /// Add the peers typed in the Peers tab (`ip:port`, comma or space separated).
+    pub fn add_peers(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.torrent_id else { return };
+        let text = self.peer_input.read(cx).text().to_owned();
+        let peers = match parse_peer_list(&text) {
+            Ok(peers) => peers,
+            Err(message) => {
+                self.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        self.peer_input
+            .update(cx, |input, cx| input.set_value("", cx));
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.add_peers(id, &peers).await
+        });
+        self.await_action_notice(id, rx, "Peers added.", cx);
+    }
+
+    /// Replace the selected tracker with the URL in the tracker field.
+    pub fn edit_tracker(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.torrent_id else { return };
+        let Some(orig) = self.selected_tracker.clone() else {
+            self.error = Some("Select a tracker first.".to_owned());
+            cx.notify();
+            return;
+        };
+        let new = self.tracker_input.read(cx).text().trim().to_owned();
+        if new.is_empty() || new == orig {
+            self.error = Some("Enter the new tracker URL.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.selected_tracker = Some(new.clone());
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.edit_tracker(id, &orig, &new).await
+        });
+        self.await_action_notice(id, rx, "Tracker updated.", cx);
+    }
+
+    /// Remove the selected tracker.
+    pub fn remove_tracker(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.torrent_id else { return };
+        let Some(url) = self.selected_tracker.take() else {
+            self.error = Some("Select a tracker first.".to_owned());
+            cx.notify();
+            return;
+        };
+        self.tracker_input
+            .update(cx, |input, cx| input.set_value("", cx));
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.remove_trackers(id, &[url]).await
+        });
+        self.await_action_notice(id, rx, "Tracker removed.", cx);
+    }
+
+    /// Add the URL in the HTTP sources field as a web seed.
+    pub fn add_web_seed(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.torrent_id else { return };
+        let url = self.seed_input.read(cx).text().trim().to_owned();
+        if url.is_empty() {
+            self.error = Some("HTTP source URL cannot be empty.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.seed_input
+            .update(cx, |input, cx| input.set_value("", cx));
+        self.selected_seed = None;
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.add_web_seeds(id, &[url]).await
+        });
+        self.await_action_notice(id, rx, "HTTP source added.", cx);
+    }
+
+    /// Replace the selected web seed with the URL in the field.
+    pub fn edit_web_seed(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.torrent_id else { return };
+        let Some(orig) = self.selected_seed.clone() else {
+            self.error = Some("Select an HTTP source first.".to_owned());
+            cx.notify();
+            return;
+        };
+        let new = self.seed_input.read(cx).text().trim().to_owned();
+        if new.is_empty() || new == orig {
+            self.error = Some("Enter the new HTTP source URL.".to_owned());
+            cx.notify();
+            return;
+        }
+        self.selected_seed = Some(new.clone());
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.edit_web_seed(id, &orig, &new).await
+        });
+        self.await_action_notice(id, rx, "HTTP source updated.", cx);
+    }
+
+    /// Remove the selected web seed.
+    pub fn remove_web_seed(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.torrent_id else { return };
+        let Some(url) = self.selected_seed.take() else {
+            self.error = Some("Select an HTTP source first.".to_owned());
+            cx.notify();
+            return;
+        };
+        self.seed_input
+            .update(cx, |input, cx| input.set_value("", cx));
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            client.remove_web_seeds(id, &[url]).await
+        });
+        self.await_action_notice(id, rx, "HTTP source removed.", cx);
+    }
+
+    /// Like `await_action`, then show `notice` once the reload starts.
+    fn await_action_notice(
+        &mut self,
+        id: u64,
+        rx: tokio::sync::oneshot::Receiver<Result<(), Error>>,
+        notice: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        self.notice = None;
+        self._action = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let reply = match rx.await {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(err)) => Err(map_error(&err)),
+                    Err(_) => Err("request cancelled".to_owned()),
+                };
+                let _ = this.update(cx, |this, cx| {
+                    let ok = reply.is_ok();
+                    this.finish_action(id, reply, cx);
+                    if ok && this.torrent_id == Some(id) {
+                        this.notice = Some(notice.to_owned());
+                    }
+                });
+            }),
+        );
+    }
+
     fn files(&self) -> Option<Vec<TorrentFile>> {
         self.detail
             .ready_value()
@@ -427,8 +658,9 @@ impl DetailPane {
                 empty(empty_state_message("files"), cx).into_any_element()
             }
             "files" => files(snapshot, self, cx).into_any_element(),
-            "peers" => peers_table(snapshot).into_any_element(),
+            "peers" => peers_table(snapshot, self, cx).into_any_element(),
             "trackers" => trackers_table(snapshot, self, cx).into_any_element(),
+            "web_seeds" => web_seeds_table(snapshot, self, cx).into_any_element(),
             "pieces" if snapshot.pieces.have.is_empty() => {
                 empty(empty_state_message("pieces"), cx).into_any_element()
             }
@@ -1031,8 +1263,35 @@ fn general(
         ))
 }
 
-/// One row per connected peer: address, state, downloaded, uploaded.
-fn peer_rows(snapshot: &DetailSnapshot) -> Vec<[String; 4]> {
+/// Parse a list of `ip:port` peers separated by commas, spaces or newlines.
+fn parse_peer_list(text: &str) -> Result<Vec<String>, String> {
+    let peers: Vec<String> = text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if peers.is_empty() {
+        return Err("Enter at least one peer as ip:port.".to_owned());
+    }
+    if let Some(bad) = peers
+        .iter()
+        .find(|p| p.parse::<std::net::SocketAddr>().is_err())
+    {
+        return Err(format!("Not an ip:port address: {bad}"));
+    }
+    Ok(peers)
+}
+
+fn per_second(bps: u64) -> String {
+    if bps == 0 {
+        String::new()
+    } else {
+        format!("{}/s", format::bytes(bps))
+    }
+}
+
+/// One row per connected peer: address, client, flags, progress, speeds and totals.
+fn peer_rows(snapshot: &DetailSnapshot) -> Vec<[String; 8]> {
     snapshot
         .peers
         .peers
@@ -1040,7 +1299,11 @@ fn peer_rows(snapshot: &DetailSnapshot) -> Vec<[String; 4]> {
         .map(|peer| {
             [
                 peer.addr.clone(),
-                peer.state.clone(),
+                peer.client.clone(),
+                peer.flags.clone(),
+                format!("{:.1}%", peer.progress * 100.0),
+                per_second(peer.download_speed),
+                per_second(peer.upload_speed),
                 format::bytes(peer.fetched_bytes),
                 format::bytes(peer.uploaded_bytes),
             ]
@@ -1048,21 +1311,74 @@ fn peer_rows(snapshot: &DetailSnapshot) -> Vec<[String; 4]> {
         .collect()
 }
 
-fn peers_table(snapshot: &DetailSnapshot) -> impl IntoElement {
+/// A row of small action buttons under a table.
+fn action_button(
+    id: &'static str,
+    label: &'static str,
+    cx: &mut Context<DetailPane>,
+    f: impl Fn(&mut DetailPane, &mut Context<DetailPane>) + 'static,
+) -> Button {
+    Button::new(id)
+        .label(label)
+        .appearance(ButtonAppearance::Subtle)
+        .size(ButtonSize::Small)
+        .on_click(cx.listener(move |pane, _: &ClickEvent, _, cx| f(pane, cx)))
+}
+
+fn peers_table(
+    snapshot: &DetailSnapshot,
+    pane: &DetailPane,
+    cx: &mut Context<DetailPane>,
+) -> impl IntoElement {
     let rows = peer_rows(snapshot)
         .into_iter()
         .map(|cells| DataRow::new(cells[0].clone(), cells));
-    DataTable::new()
+    let me = cx.entity().downgrade();
+    let menu_me = me.clone();
+    let mut table = DataTable::new()
         .id("detail-peers-table")
         .columns([
-            DataColumn::new("addr", "Address").width(200.0).fill(true),
-            DataColumn::new("state", "State").width(90.0),
-            DataColumn::new("down", "Downloaded").width(110.0),
-            DataColumn::new("up", "Uploaded").width(110.0),
+            DataColumn::new("addr", "Address").width(180.0).fill(true),
+            DataColumn::new("client", "Client").width(140.0),
+            DataColumn::new("flags", "Flags").width(70.0),
+            DataColumn::new("progress", "Progress").width(70.0),
+            DataColumn::new("dl", "Down speed").width(90.0),
+            DataColumn::new("ul", "Up speed").width(90.0),
+            DataColumn::new("down", "Downloaded").width(90.0),
+            DataColumn::new("up", "Uploaded").width(90.0),
         ])
         .rows(rows)
-        .max_body_height(170.0)
+        .max_body_height(150.0)
         .empty_message(empty_state_message("peers"))
+        .on_row_click(move |id: SharedString, _, _, app| {
+            let _ = me.update(app, |pane, cx| pane.select_row("peer", id.to_string(), cx));
+        })
+        // Right click: select the peer and copy its address.
+        .on_row_context_menu(move |id: SharedString, _, _, app| {
+            let _ = menu_me.update(app, |pane, cx| {
+                pane.select_row("peer", id.to_string(), cx);
+                pane.copy_peer_address(cx);
+            });
+        });
+    if let Some(selected) = pane.selected_peer.clone() {
+        table = table.selected(selected);
+    }
+    div().flex().flex_col().gap_2().child(table).child(
+        div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .child(action_button("peer-ban", "Ban peer", cx, |p, cx| {
+                p.ban_selected_peer(cx)
+            }))
+            .child(action_button("peer-copy", "Copy address", cx, |p, cx| {
+                p.copy_peer_address(cx)
+            }))
+            .child(div().flex_1().child(pane.peer_input.clone()))
+            .child(action_button("peer-add", "Add peers", cx, |p, cx| {
+                p.add_peers(cx)
+            })),
+    )
 }
 
 /// One row per tracker: url, state, seeders, leechers.
@@ -1091,6 +1407,26 @@ fn trackers_table(
         .into_iter()
         .map(|cells| DataRow::new(cells[0].clone(), cells));
     let add = cx.listener(|this, _: &ClickEvent, _window, cx| this.add_tracker(cx));
+    let me = cx.entity().downgrade();
+    let mut table = DataTable::new()
+        .id("detail-trackers-table")
+        .columns([
+            DataColumn::new("url", "Tracker").width(260.0).fill(true),
+            DataColumn::new("state", "State").width(90.0),
+            DataColumn::new("seeders", "Seeders").width(80.0),
+            DataColumn::new("leechers", "Leechers").width(80.0),
+        ])
+        .rows(rows)
+        .max_body_height(170.0)
+        .empty_message(empty_state_message("trackers"))
+        .on_row_click(move |id: SharedString, _, _, app| {
+            let _ = me.update(app, |pane, cx| {
+                pane.select_row("tracker", id.to_string(), cx)
+            });
+        });
+    if let Some(selected) = pane.selected_tracker.clone() {
+        table = table.selected(selected);
+    }
     div()
         .flex()
         .flex_col()
@@ -1099,27 +1435,80 @@ fn trackers_table(
             div()
                 .flex()
                 .gap_2()
-                .child(pane.tracker_input.clone())
+                .child(div().flex_1().child(pane.tracker_input.clone()))
                 .child(
                     Button::new("add-tracker")
                         .label("Add")
                         .appearance(ButtonAppearance::Accent)
                         .on_click(add),
-                ),
+                )
+                .child(action_button(
+                    "edit-tracker",
+                    "Replace selected",
+                    cx,
+                    |p, cx| p.edit_tracker(cx),
+                ))
+                .child(action_button(
+                    "remove-tracker",
+                    "Remove selected",
+                    cx,
+                    |p, cx| p.remove_tracker(cx),
+                )),
         )
+        .child(table)
+}
+
+fn web_seeds_table(
+    snapshot: &DetailSnapshot,
+    pane: &DetailPane,
+    cx: &mut Context<DetailPane>,
+) -> impl IntoElement {
+    let rows = snapshot
+        .web_seeds
+        .iter()
+        .map(|url| DataRow::new(url.clone(), [url.clone()]));
+    let me = cx.entity().downgrade();
+    let mut table = DataTable::new()
+        .id("detail-web-seeds-table")
+        .columns([DataColumn::new("url", "URL").width(360.0).fill(true)])
+        .rows(rows)
+        .max_body_height(170.0)
+        .empty_message(empty_state_message("web_seeds"))
+        .on_row_click(move |id: SharedString, _, _, app| {
+            let _ = me.update(app, |pane, cx| pane.select_row("seed", id.to_string(), cx));
+        });
+    if let Some(selected) = pane.selected_seed.clone() {
+        table = table.selected(selected);
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
         .child(
-            DataTable::new()
-                .id("detail-trackers-table")
-                .columns([
-                    DataColumn::new("url", "Tracker").width(260.0).fill(true),
-                    DataColumn::new("state", "State").width(90.0),
-                    DataColumn::new("seeders", "Seeders").width(80.0),
-                    DataColumn::new("leechers", "Leechers").width(80.0),
-                ])
-                .rows(rows)
-                .max_body_height(170.0)
-                .empty_message(empty_state_message("trackers")),
+            div()
+                .flex()
+                .gap_2()
+                .child(div().flex_1().child(pane.seed_input.clone()))
+                .child(
+                    Button::new("add-web-seed")
+                        .label("Add")
+                        .appearance(ButtonAppearance::Accent)
+                        .on_click(cx.listener(|p, _: &ClickEvent, _, cx| p.add_web_seed(cx))),
+                )
+                .child(action_button(
+                    "edit-web-seed",
+                    "Replace selected",
+                    cx,
+                    |p, cx| p.edit_web_seed(cx),
+                ))
+                .child(action_button(
+                    "remove-web-seed",
+                    "Remove selected",
+                    cx,
+                    |p, cx| p.remove_web_seed(cx),
+                )),
         )
+        .child(table)
 }
 
 impl Render for DetailPane {
@@ -1253,7 +1642,17 @@ mod tests {
     #[test]
     fn tabs_match_the_old_client_after_general() {
         let labels: Vec<&str> = TABS.iter().map(|(_, label)| *label).collect();
-        assert_eq!(labels, ["General", "Files", "Peers", "Trackers", "Pieces"]);
+        assert_eq!(
+            labels,
+            [
+                "General",
+                "Files",
+                "Peers",
+                "Trackers",
+                "HTTP sources",
+                "Pieces"
+            ]
+        );
     }
 
     #[test]
@@ -1278,7 +1677,7 @@ mod tests {
         pane.update(cx, |pane, cx| pane.select_torrent(7, cx));
         drive(cx, |cx| pane.read_with(cx, |p, _| p.snapshot().is_some()));
         pane.update(cx, |pane, cx| {
-            pane.tabs.update(cx, |strip, _| strip.active = 4);
+            pane.tabs.update(cx, |strip, _| strip.active = 5);
             assert_eq!(pane.active_tab(cx), "pieces");
         });
         pane.read_with(cx, |pane, _| {
@@ -1641,8 +2040,30 @@ mod tests {
         pane.read_with(cx, |p, _| {
             let rows = peer_rows(p.snapshot().unwrap());
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0], ["1.2.3.4:6881", "live", "20 B", "5 B"]);
+            assert_eq!(
+                rows[0],
+                [
+                    "1.2.3.4:6881",
+                    "Transmission 4.0.5",
+                    "D U P X",
+                    "50.0%",
+                    "2.0 KiB/s",
+                    "",
+                    "20 B",
+                    "5 B"
+                ]
+            );
         });
+    }
+
+    #[test]
+    fn peer_list_parsing() {
+        assert_eq!(
+            parse_peer_list("1.2.3.4:6881, [::1]:51413\n5.6.7.8:1").unwrap(),
+            ["1.2.3.4:6881", "[::1]:51413", "5.6.7.8:1"]
+        );
+        assert!(parse_peer_list("  ").is_err());
+        assert!(parse_peer_list("1.2.3.4").is_err());
     }
 
     #[gpui::test]

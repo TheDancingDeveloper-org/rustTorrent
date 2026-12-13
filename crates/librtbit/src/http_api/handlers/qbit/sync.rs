@@ -160,9 +160,9 @@ pub(super) struct SyncPeersQuery {
 }
 
 /// `sync/torrentPeers` — live peers of one torrent, keyed by `ip:port`, with
-/// the same rid delta encoding as `sync/maindata`. Only the transfer counters
-/// and connection kind are known natively; client name, country, flags,
-/// per-peer progress and speeds are reported empty/zero.
+/// the same rid delta encoding as `sync/maindata`. Client, progress, speeds
+/// and flags come from the engine's per-peer stats; country is not resolved
+/// (no GeoIP database) and is reported empty.
 pub(super) async fn h_sync_torrent_peers(
     State(state): State<Arc<QbitState>>,
     Query(query): Query<SyncPeersQuery>,
@@ -187,23 +187,24 @@ pub(super) async fn h_sync_torrent_peers(
                         Some(ConnectionKind::Utp) => "μTP",
                         _ => "BT",
                     };
+                    let (flags, flags_desc) = stats.flag_letters();
                     let peer = QbitPeer {
-                        client: String::new(),
+                        client: stats.client.clone(),
                         connection,
                         country: String::new(),
                         country_code: String::new(),
-                        dl_speed: 0,
+                        dl_speed: stats.download_speed,
                         downloaded: stats.counters.fetched_bytes,
                         files: String::new(),
-                        flags: String::new(),
-                        flags_desc: String::new(),
+                        flags,
+                        flags_desc,
                         ip: socket.ip().to_string(),
                         port: socket.port(),
-                        progress: 0.0,
+                        progress: stats.progress,
                         relevance: 0.0,
-                        up_speed: 0,
+                        up_speed: stats.upload_speed,
                         uploaded: stats.counters.uploaded_bytes,
-                        peer_id_client: String::new(),
+                        peer_id_client: stats.peer_id_client.clone(),
                     };
                     Some((addr, peer))
                 })

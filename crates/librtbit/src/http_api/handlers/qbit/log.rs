@@ -79,6 +79,11 @@ pub(super) async fn h_transfer_ban_peers(
     if ips.is_empty() {
         return qbit_error(StatusCode::BAD_REQUEST, "peers is required");
     }
-    state.api_state.api.session().ban_peers(ips);
+    let session = state.api_state.api.session();
+    if session.ban_peers(ips) > 0
+        && let Err(error) = session.persist_session_settings().await
+    {
+        tracing::warn!(?error, "error saving peer bans");
+    }
     "".into_response()
 }

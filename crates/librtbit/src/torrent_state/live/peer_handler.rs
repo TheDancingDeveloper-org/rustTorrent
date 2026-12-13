@@ -40,7 +40,9 @@ use crate::{
 
 use super::{
     TorrentStateLive, TorrentStateLocked, make_full_piece_bitfield, make_piece_bitfield,
-    peer::{PeerState, PeerTx, stats::atomic::PeerCountersAtomic as AtomicPeerCounters},
+    peer::{
+        PeerSource, PeerState, PeerTx, stats::atomic::PeerCountersAtomic as AtomicPeerCounters,
+    },
 };
 
 pub(crate) struct PeerHandlerLocked {
@@ -284,6 +286,10 @@ impl PeerConnectionHandler for &'_ PeerHandler {
     }
 
     fn on_handshake(&self, handshake: Handshake, ckind: ConnectionKind) -> anyhow::Result<()> {
+        self.counters.i_am_choked.store(true, Ordering::Relaxed);
+        self.counters
+            .i_am_interested
+            .store(false, Ordering::Relaxed);
         self.state.set_peer_live(self.addr, handshake, ckind);
         Ok(())
     }
@@ -336,6 +342,14 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                     .clone()
                     .task_send_pex_to_peer(self.addr, self.tx.clone()),
             );
+        }
+        if let Some(v) = hs.v.as_ref() {
+            let v = String::from_utf8_lossy(v.as_ref()).into_owned();
+            self.state
+                .peers
+                .with_live_mut(self.addr, "client version", |live| {
+                    live.client_version = Some(v);
+                });
         }
         // Lets update outgoing Socket address for incoming connection
         if self.incoming
@@ -850,6 +864,9 @@ impl PeerHandler {
             let mut current = false;
             move |h: &PeerHandler, new_value: bool| -> crate::Result<()> {
                 if new_value != current {
+                    h.counters
+                        .i_am_interested
+                        .store(new_value, Ordering::Relaxed);
                     h.tx.send(if new_value {
                         WriterRequest::Message(Message::Interested)
                     } else {
@@ -1142,6 +1159,7 @@ impl PeerHandler {
 
     fn on_i_am_choked(&self) {
         self.lock_write("i_am_choked = true").i_am_choked = true;
+        self.counters.i_am_choked.store(true, Ordering::Relaxed);
     }
 
     fn on_peer_interested(&self) {
@@ -1152,6 +1170,7 @@ impl PeerHandler {
     fn on_i_am_unchoked(&self) {
         trace!("we are unchoked");
         self.lock_write("i_am_choked = false").i_am_choked = false;
+        self.counters.i_am_choked.store(false, Ordering::Relaxed);
         self.unchoke_notify.notify_waiters();
         // 128 should be more than enough to maintain 100mbps
         // for a single peer that has 100ms ping
@@ -1425,7 +1444,7 @@ impl PeerHandler {
             .chain(msg.added_peers())
             .for_each(|peer| {
                 self.state
-                    .add_peer_if_not_seen(peer.addr)
+                    .add_peer_if_not_seen_from(peer.addr, PeerSource::Pex)
                     .map_err(|error| {
                         warn!(
                             id = self.state.shared.id,
@@ -1488,7 +1507,7 @@ impl PeerHandler {
                 // A rendezvous peer is telling us to connect to this peer
                 let peer_addr = msg.addr;
                 self.state
-                    .add_peer_if_not_seen(peer_addr)
+                    .add_peer_if_not_seen_from(peer_addr, PeerSource::Holepunch)
                     .map_err(|error| {
                         warn!(
                             id = self.state.shared.id,
