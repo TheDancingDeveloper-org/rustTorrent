@@ -18,6 +18,7 @@ pub mod daemon;
 pub mod instance;
 pub mod lifecycle;
 pub mod local;
+pub mod notify;
 pub mod screens;
 pub mod shell;
 pub mod table_prefs;

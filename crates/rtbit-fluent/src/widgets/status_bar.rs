@@ -103,6 +103,34 @@ impl StatusBar {
         }));
     }
 
+    /// The tray's view: formatted speeds and the alt-speed switch.
+    #[must_use]
+    pub fn tray_status(&self) -> crate::tray::TrayStatus {
+        crate::tray::TrayStatus {
+            download: self.download.clone(),
+            upload: self.upload.clone(),
+            alt_enabled: self.alt_enabled,
+        }
+    }
+
+    /// A tray limit preset: change one direction, keep the other. `None` is unlimited.
+    pub fn set_limit_preset(
+        &mut self,
+        download_bps: Option<Option<u32>>,
+        upload_bps: Option<Option<u32>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.has_global::<Bridge>() {
+            return;
+        }
+        let next = RateLimits {
+            download_bps: download_bps.unwrap_or(self.limits.download_bps),
+            upload_bps: upload_bps.unwrap_or(self.limits.upload_bps),
+            ..self.limits.clone()
+        };
+        self.send_limits(next, cx);
+    }
+
     pub fn toggle_alt_external(&mut self, cx: &mut Context<Self>) {
         self.toggle_alt(cx);
     }
@@ -143,9 +171,13 @@ impl StatusBar {
             upload_bps,
             ..self.limits.clone()
         };
+        self.popover = false;
+        self.send_limits(next, cx);
+    }
+
+    fn send_limits(&mut self, next: RateLimits, cx: &mut Context<Self>) {
         let previous = self.limits.clone();
         self.limits = next.clone();
-        self.popover = false;
         cx.notify();
         let entity = cx.entity();
         self._limit_request = Some(cx.spawn(async move |_, cx| {

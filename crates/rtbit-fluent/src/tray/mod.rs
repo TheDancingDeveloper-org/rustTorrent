@@ -1,4 +1,6 @@
-//! The system tray icon (WI-5412): Show and Quit.
+//! The system tray icon (WI-5412, WI-5547): Show/Hide, Add torrent file / magnet, Pause all /
+//! Resume all, alternative speed limits, download and upload limit presets, and Quit. The
+//! tooltip carries the current speeds.
 //!
 //! gpui has no tray API, so this module wraps a small crate per platform and exposes only
 //! [`Tray::spawn`] and [`Tray::poll`]:
@@ -19,14 +21,59 @@ mod windows;
 /// What the user picked in the tray.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
-    /// Show (or a click on the icon): bring the window back.
+    /// A click on the icon: bring the window back.
     Show,
+    /// Show/Hide: bring the window back, or hide it to the tray when it is showing.
+    ToggleWindow,
+    /// Add torrent file…: the window's add dialog.
+    AddFile,
+    /// Add magnet…
+    AddMagnet,
+    PauseAll,
+    ResumeAll,
+    /// The alternative speed limits checkbox.
+    ToggleAltSpeed,
+    /// A download limit preset, bytes per second; `None` is unlimited.
+    DownloadLimit(Option<u32>),
+    /// An upload limit preset, bytes per second; `None` is unlimited.
+    UploadLimit(Option<u32>),
     /// Quit: stop the engine gracefully and exit.
     Quit,
 }
 
 /// Tooltip and menu title.
 pub const TOOLTIP: &str = "rustTorrent";
+
+const MIB: u32 = 1024 * 1024;
+
+/// The limit presets in the tray, for download and upload alike: label and bytes per second.
+pub const LIMIT_PRESETS: [(&str, Option<u32>); 5] = [
+    ("Unlimited", None),
+    ("512 KiB/s", Some(512 * 1024)),
+    ("1 MiB/s", Some(MIB)),
+    ("5 MiB/s", Some(5 * MIB)),
+    ("10 MiB/s", Some(10 * MIB)),
+];
+
+/// What the tray shows besides its fixed items: the speeds and the alt-speed checkbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrayStatus {
+    /// Formatted download speed, e.g. "1.2 MiB/s".
+    pub download: String,
+    pub upload: String,
+    pub alt_enabled: bool,
+}
+
+impl TrayStatus {
+    /// The tooltip: the app name, then the speeds once known.
+    #[must_use]
+    pub fn tooltip(&self) -> String {
+        if self.download.is_empty() && self.upload.is_empty() {
+            return TOOLTIP.to_owned();
+        }
+        format!("{TOOLTIP}\n↓ {}  ↑ {}", self.download, self.upload)
+    }
+}
 
 /// A live tray icon. Dropping it removes the icon.
 pub struct Tray {
@@ -51,6 +98,18 @@ impl Tray {
         #[cfg(not(any(target_os = "linux", windows)))]
         {
             None
+        }
+    }
+
+    /// Update the tooltip and the alt-speed checkbox. Cheap when nothing changed.
+    pub fn set_status(&mut self, status: TrayStatus) {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            self.inner.set_status(status);
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _ = status;
         }
     }
 
@@ -95,7 +154,18 @@ pub fn icon_rgba() -> (Vec<u8>, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::icon_rgba;
+    use super::{TOOLTIP, TrayStatus, icon_rgba};
+
+    #[test]
+    fn tooltip_shows_speeds_once_known() {
+        assert_eq!(TrayStatus::default().tooltip(), TOOLTIP);
+        let status = TrayStatus {
+            download: "1 MiB/s".into(),
+            upload: "2 KiB/s".into(),
+            alt_enabled: false,
+        };
+        assert_eq!(status.tooltip(), "rustTorrent\n↓ 1 MiB/s  ↑ 2 KiB/s");
+    }
 
     #[test]
     fn icon_is_square_rgba_with_transparent_corners() {

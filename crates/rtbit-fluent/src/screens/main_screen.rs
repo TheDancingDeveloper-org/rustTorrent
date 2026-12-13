@@ -870,6 +870,61 @@ impl MainScreen {
         self.run_jobs(jobs, cx);
     }
 
+    /// Pause every torrent that is not paused (the tray's Pause all).
+    pub fn pause_all(&mut self, cx: &mut Context<Self>) {
+        self.run_on_all(
+            |state| state != Some(TorrentState::Paused),
+            RowAction::Pause,
+            cx,
+        );
+    }
+
+    /// Resume every paused torrent (the tray's Resume all).
+    pub fn resume_all(&mut self, cx: &mut Context<Self>) {
+        self.run_on_all(
+            |state| state == Some(TorrentState::Paused),
+            RowAction::Start,
+            cx,
+        );
+    }
+
+    fn run_on_all(
+        &mut self,
+        pick: impl Fn(Option<TorrentState>) -> bool,
+        action: RowAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.refuse_if_lost(cx) {
+            return;
+        }
+        let jobs: Vec<(u64, Job)> = self.snapshot.value().map_or_else(Vec::new, |snapshot| {
+            snapshot
+                .torrents
+                .torrents
+                .iter()
+                .filter(|t| pick(t.stats.as_ref().and_then(|s| s.state)))
+                .filter_map(|t| t.id.map(|id| (id, Job::Row(action))))
+                .collect()
+        });
+        if !jobs.is_empty() {
+            self.run_jobs(jobs, cx);
+        }
+    }
+
+    /// Torrents that are running and not finished, for the confirm-on-quit prompt.
+    #[must_use]
+    pub fn active_downloads(&self) -> usize {
+        self.snapshot.value().map_or(0, |snapshot| {
+            snapshot
+                .torrents
+                .torrents
+                .iter()
+                .filter_map(|t| t.stats.as_ref())
+                .filter(|s| s.state == Some(TorrentState::Live) && !s.finished)
+                .count()
+        })
+    }
+
     /// Number of torrents in the last good snapshot, before filters.
     #[must_use]
     pub fn torrent_count(&self) -> usize {
@@ -1062,6 +1117,13 @@ impl MainScreen {
         if let Some(snapshot) = self.snapshot.ready_value().cloned() {
             let status = self.status.clone();
             status.update(cx, |bar, cx| bar.apply_snapshot(&snapshot, cx));
+            // Desktop notifications (WI-5547), local and remote alike: diff each poll.
+            if cx.has_global::<crate::notify::Notifier>() {
+                let settings = crate::screens::desktop_settings::prefs(cx);
+                let notifier = cx.global_mut::<crate::notify::Notifier>();
+                let events = notifier.diff.observe(&snapshot.torrents.torrents);
+                notifier.send(events, &settings);
+            }
         }
         self.push_live_stats(cx);
     }

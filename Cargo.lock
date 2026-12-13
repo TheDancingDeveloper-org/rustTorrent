@@ -6340,6 +6340,7 @@ dependencies = [
  "fluent-primitives",
  "gpui",
  "ksni",
+ "notify-rust",
  "rand 0.10.5",
  "rtbit-client",
  "rtbit-ui-core",
