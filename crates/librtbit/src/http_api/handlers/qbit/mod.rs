@@ -514,6 +514,12 @@ struct SetPreferences {
     bittorrent_protocol: Option<serde_json::Value>,
     #[serde(default)]
     anonymous_mode: Option<bool>,
+    /// Interface name to bind to, "" for any. Applied at once (WI-5566).
+    #[serde(default)]
+    current_network_interface: Option<String>,
+    /// Address to bind the listener to, "" for any. Applied at once.
+    #[serde(default)]
+    current_interface_address: Option<String>,
 }
 
 /// A preferences byte-rate limit as rtbit stores it: 0 or negative means

@@ -259,7 +259,7 @@ cookie: {cookie}\r
         &self,
         info_hash: Id20,
         announce_port: Option<AnnouncePort>,
-    ) -> impl Stream<Item = SocketAddr> + Send + Sync + 'static {
+    ) -> impl Stream<Item = SocketAddr> + Send + Sync + 'static + use<> {
         // 1. Periodically announce the torrent.
         // 2. Stream back the results from received messages.
 

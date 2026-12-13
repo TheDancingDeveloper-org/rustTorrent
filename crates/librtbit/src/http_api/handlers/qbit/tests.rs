@@ -355,6 +355,60 @@ async fn preferences_report_and_toggle_anonymous_mode_and_binding() {
 }
 
 #[tokio::test]
+async fn preferences_binding_is_writable_and_echoing_it_back_changes_nothing() {
+    let (state, session, _output) = qbit_state().await;
+    let prefs = || async {
+        serde_json::to_value(
+            h_app_preferences(axum::extract::State(state.clone()))
+                .await
+                .0,
+        )
+        .unwrap()
+    };
+    let listen = session.listen_addr();
+    // A read-modify-write client posts the reported values back: no rebind.
+    let p = prefs().await;
+    let echo = serde_json::json!({
+        "current_network_interface": p["current_network_interface"],
+        "current_interface_address": p["current_interface_address"],
+    });
+    assert_eq!(set_prefs(&state, &echo.to_string()).await, StatusCode::OK);
+    assert_eq!(session.listen_addr(), listen);
+    assert_eq!(session.bind_status().state, crate::BindLinkState::Unbound);
+
+    // An address that is not local: bound, and the kill switch engages.
+    assert_eq!(
+        set_prefs(&state, r#"{"current_interface_address":"203.0.113.77"}"#).await,
+        StatusCode::OK
+    );
+    assert!(session.bind_status().kill_switch_engaged);
+    assert_eq!(prefs().await["current_interface_address"], "203.0.113.77");
+
+    // Blank releases it.
+    assert_eq!(
+        set_prefs(&state, r#"{"current_interface_address":""}"#).await,
+        StatusCode::OK
+    );
+    assert!(!session.bind_status().kill_switch_engaged);
+    assert_eq!(session.bind_status().state, crate::BindLinkState::Unbound);
+
+    // Bad values are refused and change nothing.
+    assert_eq!(
+        set_prefs(&state, r#"{"current_interface_address":"not-an-ip"}"#).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        set_prefs(
+            &state,
+            r#"{"current_network_interface":"rtbit-no-such-if0"}"#
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(session.bind_device_name(), None);
+}
+
+#[tokio::test]
 async fn app_version_is_on_the_5x_line() {
     assert!(h_app_version().await.starts_with("v5."));
 }

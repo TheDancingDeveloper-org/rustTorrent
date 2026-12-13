@@ -116,6 +116,7 @@ pub use session::{
     EventDetails, HookAction, ListOnlyResponse, OnCompleteHook, SUPPORTED_SCHEMES,
     SavedNetworkStatus, Session, SessionOptions, SessionPersistenceConfig, TorrentEvent,
 };
+pub use session::{BindLinkState, BindStatus, InterfaceInfo, list_interfaces};
 pub use stream_connect::ConnectionOptions;
 pub use torrent_state::{
     ManagedTorrent, ManagedTorrentShared, ManagedTorrentState, TorrentMetadata, TorrentStats,

@@ -25,6 +25,8 @@ pub struct StatusBar {
     upload: String,
     limits: RateLimits,
     alt_enabled: bool,
+    /// The daemon's network kill switch is holding traffic back.
+    kill_switch: bool,
     popover: bool,
     download_input: Option<gpui::Entity<TextInput>>,
     upload_input: Option<gpui::Entity<TextInput>>,
@@ -42,6 +44,7 @@ impl StatusBar {
             upload: format::speed(&Default::default()),
             limits: RateLimits::default(),
             alt_enabled: false,
+            kill_switch: false,
             popover: false,
             download_input: None,
             upload_input: None,
@@ -70,7 +73,14 @@ impl StatusBar {
         self.torrents = snapshot.torrents.total;
         self.download = format::speed(&snapshot.stats.download_speed);
         self.upload = format::speed(&snapshot.stats.upload_speed);
+        self.kill_switch = snapshot.stats.kill_switch_engaged;
         cx.notify();
+    }
+
+    /// Whether the kill-switch warning is shown.
+    #[must_use]
+    pub fn kill_switch_shown(&self) -> bool {
+        self.kill_switch
     }
 
     /// The torrent count, download and upload text shown, for tests outside this module.
@@ -325,6 +335,14 @@ impl Render for StatusBar {
                 format!("{} torrents", self.torrents),
                 dim,
             ))
+            .when(self.kill_switch, |bar| {
+                bar.child(hairline(&colors)).child(segment(
+                    "status-kill-switch",
+                    None,
+                    "Bound interface down: peer traffic stopped".to_owned(),
+                    colors.status_warning,
+                ))
+            })
             .child(div().flex_1())
             .child(segment(
                 "status-download",

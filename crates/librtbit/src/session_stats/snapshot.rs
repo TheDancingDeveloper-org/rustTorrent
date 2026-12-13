@@ -19,6 +19,9 @@ pub struct SessionStatsSnapshot {
     pub connections: ConnectStatsSnapshot,
     /// Protocol encryption (MSE/PE) handshake counters.
     pub mse: MseCountersSnapshot,
+    /// True while the network kill switch holds peer, tracker and DHT traffic
+    /// back because the bound interface is down (WI-5566).
+    pub kill_switch_engaged: bool,
 }
 
 impl From<(&SessionStats, ConnectStatsSnapshot, MseCountersSnapshot)> for SessionStatsSnapshot {
@@ -31,6 +34,7 @@ impl From<(&SessionStats, ConnectStatsSnapshot, MseCountersSnapshot)> for Sessio
             uptime_seconds: s.startup_time.elapsed().as_secs(),
             connections: c,
             mse,
+            kill_switch_engaged: false,
         }
     }
 }

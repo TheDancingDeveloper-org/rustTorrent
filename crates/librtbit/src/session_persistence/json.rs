@@ -600,6 +600,10 @@ mod tests {
             incomplete_folder: Some(dir.path().join("incomplete")),
             auto_tmm_default: Some(true),
             banned_peers: vec!["10.1.2.3".parse().unwrap(), "2001:db8::7".parse().unwrap()],
+            bind: Some(super::super::BindSettings {
+                device: Some("wg0".to_owned()),
+                address: Some("10.8.0.2".parse().unwrap()),
+            }),
             downloads: Some(crate::session::DownloadsSettings {
                 excluded_file_names: vec!["*.nfo".to_owned()],
                 auto_trackers: vec!["udp://tracker.example:80/announce".to_owned()],

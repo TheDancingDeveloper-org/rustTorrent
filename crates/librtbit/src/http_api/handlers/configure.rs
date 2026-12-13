@@ -555,8 +555,15 @@ pub struct NetworkConfig {
     pub peer_transport: crate::PeerTransport,
     /// Anonymous mode (hidden client id, proxy forced). Applies at once.
     pub anonymous_mode: bool,
-    /// The `--bind-device` interface, or null for any. Display only.
+    /// The interface peer, tracker and DHT sockets are bound to, or null for
+    /// any. Writable: a change applies at once (WI-5566).
     pub bind_device: Option<String>,
+    /// The local address the peer listener binds to, or null for the startup
+    /// listen address. Writable, applies at once.
+    pub bind_address: Option<String>,
+    /// Link state of the bound interface and whether the kill switch is
+    /// holding peer, tracker and DHT traffic back.
+    pub bind_status: crate::session::BindStatus,
     pub http_api_listen: String,
     pub pending: Option<crate::session_persistence::NetworkSettings>,
     /// What this start did with the saved values: `applied`, `ignored`
@@ -590,6 +597,13 @@ pub struct NetworkConfigUpdate {
     pub peer_transport: Option<String>,
     #[serde(default)]
     pub anonymous_mode: Option<bool>,
+    /// Interface to bind to; an empty string means any. Applies at once.
+    #[serde(default)]
+    pub bind_device: Option<String>,
+    /// Local address to bind the listener to; an empty string means any.
+    /// Applies at once.
+    #[serde(default)]
+    pub bind_address: Option<String>,
     #[serde(default)]
     pub http_api_listen: Option<String>,
     #[serde(default)]
@@ -656,10 +670,71 @@ pub fn validate_network_update(
         peer_transport,
         anonymous_mode: update.anonymous_mode,
     };
-    if settings.is_empty() && update.reset != Some(true) {
+    if settings.is_empty()
+        && update.reset != Some(true)
+        && update.bind_device.is_none()
+        && update.bind_address.is_none()
+    {
         return Err("no network setting was given");
     }
     Ok(settings)
+}
+
+/// A runtime interface binding change: the new device and address, each
+/// `None` for any. A field left out of the request keeps its current value.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BindUpdate {
+    pub device: Option<String>,
+    pub address: Option<std::net::IpAddr>,
+}
+
+/// Check the `bind_device` / `bind_address` fields of a write. `Ok(None)`
+/// when neither is present.
+pub fn validate_bind_update(
+    device: Option<&str>,
+    address: Option<&str>,
+    current_device: Option<String>,
+    current_address: Option<std::net::IpAddr>,
+) -> std::result::Result<Option<BindUpdate>, &'static str> {
+    if device.is_none() && address.is_none() {
+        return Ok(None);
+    }
+    let device = match device.map(str::trim) {
+        None => current_device,
+        Some("") => None,
+        Some(name)
+            if name.len() > 256
+                || name.contains(['/', '\\'])
+                || name.chars().any(char::is_control) =>
+        {
+            return Err("bind_device is not a valid interface name");
+        }
+        Some(name) => Some(name.to_owned()),
+    };
+    let address = match address.map(str::trim) {
+        None => current_address,
+        Some("") => None,
+        Some(raw) if raw.contains('%') => {
+            return Err(
+                "bind_address cannot carry an IPv6 zone; pick the interface with bind_device",
+            );
+        }
+        Some(raw) => {
+            let ip = raw
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| "bind_address must be an IPv4 or IPv6 address")?;
+            Some(ip).filter(|ip| !ip.is_unspecified())
+        }
+    };
+    Ok(Some(BindUpdate { device, address }))
+}
+
+/// Network interfaces the OS reports, with their addresses, for the bind
+/// interface dropdown.
+pub async fn h_get_network_interfaces() -> impl IntoResponse {
+    Json(crate::session::list_interfaces())
 }
 
 pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoResponse> {
@@ -675,14 +750,16 @@ pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoRes
     Ok(Json(NetworkConfig {
         listen_ip: listen.map(|addr| addr.ip().to_string()),
         listen_port: listen.map(|addr| addr.port()),
-        dht_enabled: session.get_dht().is_some(),
+        dht_enabled: session.dht_enabled(),
         pex_enabled: true,
-        lsd_enabled: session.lsd.is_some(),
+        lsd_enabled: session.lsd_enabled(),
         upnp_port_forward: session.upnp_port_forward(),
         encryption: session.encryption_mode(),
         peer_transport: session.peer_transport(),
         anonymous_mode: session.anonymous_mode(),
-        bind_device: session.bind_device_name().map(str::to_owned),
+        bind_device: session.bind_device_name(),
+        bind_address: session.bind_status().address.map(|a| a.to_string()),
+        bind_status: session.bind_status(),
         http_api_listen,
         pending: session.pending_network(),
         pending_status: session.saved_network_status(),
@@ -702,6 +779,34 @@ pub async fn h_set_network(
         Err(message) => return ApiError::from((StatusCode::BAD_REQUEST, message)).into_response(),
     };
     let session = state.api.session();
+    let bind = match validate_bind_update(
+        update.bind_device.as_deref(),
+        update.bind_address.as_deref(),
+        session.bind_device_name(),
+        session.bind_status().address,
+    ) {
+        Ok(bind) => bind,
+        Err(message) => return ApiError::from((StatusCode::BAD_REQUEST, message)).into_response(),
+    };
+    // The interface binding applies at once: listener, DHT, UDP trackers and
+    // LSD restart on it. It is saved with the session settings.
+    if let Some(bind) = bind {
+        if let Err(e) = session.rebind(bind.device, bind.address).await {
+            return ApiError::from((
+                StatusCode::BAD_REQUEST,
+                e.context("could not bind to the interface"),
+            ))
+            .into_response();
+        }
+        if settings.is_empty() && update.reset != Some(true) {
+            return Json(serde_json::json!({
+                "restart_required": false,
+                "message": "Interface binding applied.",
+                "bind_status": session.bind_status(),
+            }))
+            .into_response();
+        }
+    }
     // The encryption mode is the one setting that applies at once, to new
     // connections. Everything else here is saved for the next start.
     if let Some(mode) = settings.encryption {
@@ -968,6 +1073,45 @@ pub async fn h_set_on_complete(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bind_update_validation() {
+        use super::{BindUpdate, validate_bind_update};
+        let cur_dev = Some("wg0".to_owned());
+        let cur_addr = Some("10.8.0.2".parse().unwrap());
+        // Absent fields: no change.
+        assert_eq!(
+            validate_bind_update(None, None, cur_dev.clone(), cur_addr),
+            Ok(None)
+        );
+        // One field keeps the other.
+        assert_eq!(
+            validate_bind_update(Some(""), None, cur_dev.clone(), cur_addr),
+            Ok(Some(BindUpdate {
+                device: None,
+                address: cur_addr
+            }))
+        );
+        assert_eq!(
+            validate_bind_update(None, Some("[::1]"), cur_dev.clone(), cur_addr),
+            Ok(Some(BindUpdate {
+                device: cur_dev.clone(),
+                address: Some("::1".parse().unwrap())
+            }))
+        );
+        // Unspecified means any.
+        assert_eq!(
+            validate_bind_update(None, Some("0.0.0.0"), None, None),
+            Ok(Some(BindUpdate {
+                device: None,
+                address: None
+            }))
+        );
+        assert!(validate_bind_update(Some("../etc"), None, None, None).is_err());
+        assert!(validate_bind_update(Some("a\nb"), None, None, None).is_err());
+        assert!(validate_bind_update(None, Some("fe80::1%eth0"), None, None).is_err());
+        assert!(validate_bind_update(None, Some("nope"), None, None).is_err());
+    }
+
     use std::path::Path;
 
     use super::*;

@@ -1,8 +1,10 @@
 mod downloads_opts;
 mod helpers;
+mod netwatch;
 mod network;
 mod on_complete;
 mod peer_sources;
+pub(crate) mod rebind;
 pub(crate) mod scheduler;
 mod types;
 
@@ -11,6 +13,7 @@ pub use downloads_opts::{
     validate_excluded_names,
 };
 pub use on_complete::{CompletedTorrent, EventDetails, HookAction, OnCompleteHook, TorrentEvent};
+pub use rebind::{BindLinkState, BindStatus, InterfaceInfo, list_interfaces};
 pub(crate) use scheduler::PolicyFlags;
 pub use scheduler::QueueMove;
 use scheduler::encode_limit;
@@ -76,15 +79,14 @@ use crate::{
 use anyhow::{Context, bail};
 use arc_swap::ArcSwapOption;
 use buffers::ByteBufOwned;
-use dht::{Dht, DhtBuilder, DhtConfig, Id20, PersistentDht};
+use dht::{Dht, Id20};
 use futures::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use itertools::Itertools;
-use librqbit_utp::BindDevice;
 use librtbit_core::{
     AnnouncePort, crate_version, peer_id::generate_azereus_style, spawn_utils::spawn_with_cancel,
     torrent_metainfo::ValidatedTorrentMetaV1Info,
 };
-use librtbit_lsd::{LocalServiceDiscovery, LocalServiceDiscoveryOptions};
+use librtbit_lsd::LocalServiceDiscovery;
 use parking_lot::RwLock;
 use tokio::sync::Notify;
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -129,17 +131,21 @@ pub struct Session {
     // Network
     peer_id: Id20,
     announce_port: AnnouncePort,
-    listen_addr: Option<SocketAddr>,
+    /// Where the peer listener is bound. Changes on a rebind; `None` while the
+    /// kill switch holds the listener closed.
+    listen_addr: parking_lot::RwLock<Option<SocketAddr>>,
     /// Whether a UPnP port forward was requested at startup. The forwarder
     /// itself is spawned once and there is no runtime switch.
     upnp_port_forward: bool,
-    /// The network interface given with `--bind-device`, if any. Fixed for
-    /// the life of the process.
-    bind_device_name: Option<String>,
-    dht: Option<Dht>,
+    /// Interface/address binding, the kill switch and what to restart on a
+    /// rebind (see [`rebind`]).
+    pub(crate) net: rebind::NetBinding,
+    /// Swapped on a rebind; empty while the kill switch is engaged.
+    dht: ArcSwapOption<dht::DhtState>,
     pub(crate) connector: Arc<StreamConnector>,
-    reqwest_client: reqwest::Client,
-    udp_tracker_client: Option<UdpTrackerClient>,
+    /// Rebuilt on a rebind, so it binds to the new interface.
+    reqwest_client: parking_lot::RwLock<reqwest::Client>,
+    udp_tracker_client: parking_lot::RwLock<Option<UdpTrackerClient>>,
     disable_trackers: bool,
 
     // Lifecycle management
@@ -183,7 +189,7 @@ pub struct Session {
     persistence_deletes: tokio_util::task::TaskTracker,
     trackers: HashSet<url::Url>,
 
-    pub(crate) lsd: Option<LocalServiceDiscovery>,
+    pub(crate) lsd: parking_lot::RwLock<Option<LocalServiceDiscovery>>,
 
     // Categories
     category_manager: CategoryManager,
@@ -441,14 +447,6 @@ impl Session {
                 warn!("uploading disabled");
             }
 
-            let bind_device = match opts.bind_device_name.as_ref() {
-                Some(name) => Some(
-                    BindDevice::new_from_name(name)
-                        .with_context(|| format!("error creating bind device {name}"))?,
-                ),
-                None => None,
-            };
-
             async fn persistence_factory(
                 opts: &SessionOptions,
                 spawner: BlockingSpawner,
@@ -510,6 +508,7 @@ impl Session {
             let mut persisted_proxy: Option<String> = None;
             let mut pending_network: Option<NetworkSettings> = None;
             let mut saved_advanced = AdvancedSettings::default();
+            let mut saved_bind: Option<crate::session_persistence::BindSettings> = None;
             let mut restored_on_complete = OnCompleteHook::default();
             let mut incomplete_folder: Option<PathBuf> = None;
             let mut auto_tmm_default = false;
@@ -533,6 +532,7 @@ impl Session {
                         persisted_proxy = settings.proxy_url;
                         pending_network = settings.network;
                         saved_advanced = settings.advanced.unwrap_or_default().sanitized();
+                        saved_bind = settings.bind;
                         if let Some(hook) = settings.on_complete {
                             restored_on_complete = hook;
                         }
@@ -595,15 +595,44 @@ impl Session {
             // drop the uTP socket (and kill its dispatcher) while task_listener is
             // still in accept(), which logs "error accepting uTP: dispatcher dead".
             let listener_token = token.child_token();
+
+            // A binding set at runtime wins over --bind-device, like the other
+            // saved network values.
+            let mut bind_address = None;
+            let mut bind_explicit = false;
+            if let Some(bind) = saved_bind.filter(|_| !opts.ignore_saved_network) {
+                if bind.device != opts.bind_device_name {
+                    info!(
+                        "saved network interface overrides the startup flag: --bind-device: {:?} -> {:?}",
+                        opts.bind_device_name, bind.device
+                    );
+                }
+                opts.bind_device_name = bind.device;
+                bind_explicit = true;
+                bind_address = bind.address;
+                if let (Some(ip), Some(listen)) = (bind_address, opts.listen.as_mut()) {
+                    listen.listen_addr.set_ip(ip);
+                }
+            }
+            let bind_device = rebind::make_bind_device(opts.bind_device_name.as_deref())?;
+            // The first generation of network services. A rebind or the kill
+            // switch cancels these and starts a new one.
+            let net_services_token = token.child_token();
+            let net_listener_token = listener_token.child_token();
+            let mut started_listen_opts = None;
             let span_id = opts.root_span.as_ref().and_then(|s| s.id());
             let listen_result = match opts.listen.take() {
                 None => None,
                 Some(listen_opts) => {
                     let started = listen_opts
-                        .start(span_id.clone(), listener_token.clone(), bind_device.as_ref())
+                        .clone()
+                        .start(span_id.clone(), net_listener_token.clone(), bind_device.as_ref())
                         .await;
                     match (started, cli_listen) {
-                        (Ok(listener), _) => Some(listener),
+                        (Ok(listener), _) => {
+                            started_listen_opts = Some(listen_opts);
+                            Some(listener)
+                        }
                         (Err(e), Some(cli))
                             if saved_network_status == Some(SavedNetworkStatus::Applied) =>
                         {
@@ -614,8 +643,9 @@ impl Session {
                                 cli.listen_addr
                             );
                             saved_network_status = Some(SavedNetworkStatus::FellBack);
+                            started_listen_opts = Some(cli.clone());
                             Some(
-                                cli.start(span_id, listener_token.clone(), bind_device.as_ref())
+                                cli.start(span_id, net_listener_token.clone(), bind_device.as_ref())
                                     .await
                                     .context("error starting listeners")?,
                             )
@@ -627,7 +657,7 @@ impl Session {
 
             let has_proxy = opts.connect.as_ref().and_then(|s| s.proxy_url.as_ref()).is_some();
 
-            let dht = if opts.disable_dht || has_proxy {
+            let dht_spec = if opts.disable_dht || has_proxy {
                 if has_proxy && !opts.disable_dht {
                     warn!("DHT disabled: SOCKS proxy configured (DHT uses UDP which cannot be proxied)");
                 }
@@ -651,26 +681,19 @@ impl Session {
                         None => false,
                     }
                 };
-                let dht = if !persist_dht {
-                    DhtBuilder::with_config(DhtConfig {
-                        bootstrap_addrs: opts.dht_bootstrap_addrs.clone(),
-                        cancellation_token: Some(token.child_token()),
-                        bind_device: bind_device.as_ref(),
-                        ..Default::default()
-                    })
-                    .await
-                    .context("error initializing DHT")?
+                Some(if persist_dht {
+                    rebind::DhtSpec::Persistent(pdht_config)
                 } else {
-                    PersistentDht::create(
-                        Some(pdht_config),
-                        Some(token.clone()),
-                        bind_device.as_ref(),
-                    )
-                    .await
-                    .context("error initializing persistent DHT")?
-                };
-
-                Some(dht)
+                    rebind::DhtSpec::Plain {
+                        bootstrap_addrs: opts.dht_bootstrap_addrs.clone(),
+                    }
+                })
+            };
+            let dht = match dht_spec.as_ref() {
+                Some(spec) => {
+                    Some(rebind::start_dht(spec, &net_services_token, bind_device.as_ref()).await?)
+                }
+                None => None,
             };
             let peer_opts = opts
                 .connect
@@ -711,22 +734,11 @@ impl Session {
                 None => None,
             };
 
-            let reqwest_client = {
-                let builder = if let Some(proxy_url) = proxy_url.as_deref() {
-                    let proxy = reqwest::Proxy::all(proxy_url)
-                        .context("error creating proxy for HTTP")?;
-                    reqwest::Client::builder().proxy(proxy)
-                } else {
-                    let mut b = reqwest::Client::builder();
-                    #[cfg(not(windows))]
-                    if let Some(bd) = opts.bind_device_name.as_ref() {
-                        b = b.interface(bd);
-                    }
-                    b
-                };
-
-                builder.build().context("error building HTTP(S) client")?
-            };
+            let reqwest_client = rebind::build_http_client(
+                proxy_url.as_deref(),
+                opts.bind_device_name.as_deref(),
+                bind_address,
+            )?;
 
             let stream_connector = Arc::new(
                 StreamConnector::new(StreamConnectorArgs {
@@ -775,7 +787,7 @@ impl Session {
                 None
             } else {
                 Some(
-                    UdpTrackerClient::new(token.clone(), bind_device.as_ref())
+                    UdpTrackerClient::new(net_services_token.clone(), bind_device.as_ref())
                         .await
                         .context("error creating UDP tracker client")?,
                 )
@@ -812,14 +824,7 @@ impl Session {
                     }
                     None
                 } else {
-                    LocalServiceDiscovery::new(LocalServiceDiscoveryOptions {
-                        cancel_token: token.clone(),
-                        bind_device: bind_device.as_ref(),
-                        ..Default::default()
-                    })
-                    .await
-                    .inspect_err(|e| warn!("error starting local service discovery: {e:#}"))
-                    .ok()
+                    rebind::start_lsd(&net_services_token, bind_device.as_ref()).await
                 }
             };
 
@@ -832,13 +837,32 @@ impl Session {
             let recheck_throttle = Arc::new(crate::file_ops::ReadThrottle::default());
             recheck_throttle.set_mibps(saved_advanced.recheck_read_mibps.or(opts.recheck_read_mibps));
 
+            // Keep the port actually bound, so a restart announces the same one.
+            if let (Some(lo), Some(l)) = (started_listen_opts.as_mut(), listen_result.as_ref()) {
+                lo.listen_addr.set_port(l.addr.port());
+            }
+            let net_spec = rebind::NetSpec {
+                dht: dht_spec,
+                lsd: !(opts.disable_local_service_discovery || has_proxy),
+                udp_trackers: !has_proxy,
+                listen: started_listen_opts,
+            };
+            let net = rebind::NetBinding::new(
+                net_spec,
+                opts.bind_device_name.clone(),
+                bind_address,
+                net_services_token.clone(),
+                net_listener_token.clone(),
+            );
+            net.set_explicit(bind_explicit);
+
             let session = Arc::new(Self {
                 persistence,
                 persistence_deletes: tokio_util::task::TaskTracker::new(),
                 bitv_factory,
                 peer_id,
-                bind_device_name: opts.bind_device_name.clone(),
-                dht,
+                net,
+                dht: ArcSwapOption::new(dht),
                 peer_connect_timeout_secs: AtomicU64::new(
                     peer_opts.connect_timeout.map(|d| d.as_secs()).unwrap_or(0),
                 ),
@@ -879,19 +903,19 @@ impl Session {
                         .and_then(|l| l.announce_port)
                         .and_then(NonZeroU16::new),
                 ),
-                listen_addr: listen_result.as_ref().map(|l| l.addr),
+                listen_addr: parking_lot::RwLock::new(listen_result.as_ref().map(|l| l.addr)),
                 upnp_port_forward: listen_result
                     .as_ref()
                     .is_some_and(|l| l.enable_upnp_port_forwarding),
                 default_storage_factory: opts.default_storage_factory,
-                reqwest_client,
+                reqwest_client: parking_lot::RwLock::new(reqwest_client),
                 connector: stream_connector,
                 root_span: opts.root_span,
                 stats: Arc::new(SessionStats::new()),
                 concurrent_initialize_semaphore: Arc::new(tokio::sync::Semaphore::new(
                     resolved_concurrent_init_limit,
                 )),
-                udp_tracker_client,
+                udp_tracker_client: parking_lot::RwLock::new(udp_tracker_client),
                 ratelimits: Limits::new(opts.ratelimits),
                 peer_limit_atomic: AtomicUsize::new(resolved_peer_limit),
                 concurrent_init_limit_atomic: AtomicUsize::new(resolved_concurrent_init_limit),
@@ -910,7 +934,7 @@ impl Session {
                 saved_network_status,
                 allowlist,
                 banned_peers: RwLock::new(restored_bans),
-                lsd,
+                lsd: parking_lot::RwLock::new(lsd),
                 fastresume_validation_denom,
                 category_manager,
                 tag_manager,
@@ -929,45 +953,15 @@ impl Session {
                 watch_cancels: Default::default(),
             });
 
-            if let Some(mut listen) = listen_result {
-                if let Some(tcp) = listen.tcp_socket.take() {
-                    session.spawn(
-                        debug_span!(parent: session.rs(), "tcp_listen", addr = ?listen.addr),
-                        "tcp_listen",
-                        {
-                            let this = session.clone();
-                            async move { this.task_listener(tcp).await }
-                        },
-                    );
-                }
-                if let Some(utp) = listen.utp_socket.take() {
-                    session.spawn(
-                        debug_span!(parent: session.rs(), "utp_listen", addr = ?listen.addr),
-                        "utp_listen",
-                        {
-                            let this = session.clone();
-                            async move { this.task_listener(utp).await }
-                        },
-                    );
-                }
-                if listen.enable_upnp_port_forwarding
-                    && let Some(announce_port) = listen.announce_port
-                {
-                    info!(port = announce_port, "starting UPnP port forwarder");
-                    let bind_device = bind_device.clone();
-                    session.spawn(
-                        debug_span!(parent: session.rs(), "upnp_forward", port = announce_port),
-                        "upnp_forward",
-                        Self::task_upnp_port_forwarder(announce_port, bind_device),
-                    );
-                    info!(port = announce_port, "starting NAT-PMP port forwarder");
-                    session.spawn(
-                        debug_span!(parent: session.rs(), "natpmp_forward", port = announce_port),
-                        "natpmp_forward",
-                        Self::task_natpmp_port_forwarder(announce_port),
-                    );
-                }
+            if let Some(listen) = listen_result {
+                session.spawn_listen_tasks(
+                    listen,
+                    bind_device.clone(),
+                    &net_listener_token,
+                    &net_services_token,
+                );
             }
+            session.start_bind_watch();
 
             if let Some(persistence) = session.persistence.as_ref() {
                 info!("will use {persistence:?} for session persistence");
@@ -1027,8 +1021,8 @@ impl Session {
         .boxed()
     }
 
-    pub fn get_dht(&self) -> Option<&Dht> {
-        self.dht.as_ref()
+    pub fn get_dht(&self) -> Option<Dht> {
+        self.dht.load_full()
     }
 
     fn live_secs(secs: u64) -> Option<Duration> {
@@ -1282,7 +1276,7 @@ impl Session {
                                 || url.starts_with("https://")
                                 || url.starts_with("file://") =>
                         {
-                            helpers::torrent_from_url(&self.reqwest_client, &url).await?
+                            helpers::torrent_from_url(&self.http_client(), &url).await?
                         }
                         AddTorrent::Url(url) => {
                             bail!(
@@ -2583,8 +2577,23 @@ impl Session {
                 auto_tmm_default: Some(self.auto_tmm_default()),
                 banned_peers: self.banned_peers(),
                 downloads,
+                bind: self.saved_bind(),
             })
             .await
+    }
+
+    /// The binding to save: only one set at runtime (or restored from a
+    /// save), so a session that only ever used `--bind-device` keeps following
+    /// the flag. An explicit "any interface" is saved too, so it overrides the
+    /// flag at the next start.
+    fn saved_bind(&self) -> Option<crate::session_persistence::BindSettings> {
+        if !self.net.is_explicit() {
+            return None;
+        }
+        Some(crate::session_persistence::BindSettings {
+            device: self.net.device(),
+            address: self.net.address(),
+        })
     }
 
     /// Network settings saved for the next start, if any.
@@ -2739,7 +2748,7 @@ impl Session {
                 if !already_complete && hook.is_complete_enabled() {
                     let mut event = TorrentEvent::from_handle(TorrentEvent::EVENT, &handle);
                     event.completed_at = Some(completion_on);
-                    let client = session.reqwest_client.clone();
+                    let client = session.http_client();
                     // Detached so a slow command or webhook never delays the torrent's own tasks.
                     session.spawn(
                         debug_span!(parent: handle.shared.span.clone(), "on_complete", id),
@@ -2767,7 +2776,7 @@ impl Session {
             return;
         }
         let event = TorrentEvent::from_handle(event, handle);
-        let client = self.reqwest_client.clone();
+        let client = self.http_client();
         let id = handle.id();
         self.spawn(
             debug_span!(parent: handle.shared.span.clone(), "torrent_hook", id, event = event.event),
@@ -2914,7 +2923,23 @@ impl Session {
     }
 
     pub fn listen_addr(&self) -> Option<SocketAddr> {
-        self.listen_addr
+        *self.listen_addr.read()
+    }
+
+    /// True when the session runs local service discovery (even while the
+    /// kill switch holds it closed).
+    pub fn lsd_enabled(&self) -> bool {
+        self.net.spec.lsd
+    }
+
+    /// True when the session runs the DHT (even while the kill switch holds
+    /// it closed).
+    pub fn dht_enabled(&self) -> bool {
+        self.net.spec.dht.is_some()
+    }
+
+    pub(crate) fn http_client(&self) -> reqwest::Client {
+        self.reqwest_client.read().clone()
     }
 
     /// True when startup asked the router to forward the peer port.
