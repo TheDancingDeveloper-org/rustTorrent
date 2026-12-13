@@ -87,14 +87,6 @@ impl Launcher {
         cmd
     }
 
-    /// `rtbit auth reset-password -u <username>`; the caller pipes the password to stdin.
-    /// A running daemon reads credentials at start, so run it while the daemon is stopped.
-    pub fn reset_password_command(&self, username: &str) -> Command {
-        let mut cmd = self.base_command();
-        cmd.args(["auth", "reset-password", "-u", username]);
-        cmd
-    }
-
     /// Start the daemon on `port`. Its log goes to the log file; stderr is drained into a
     /// short tail so a start failure can say why (rtbit never prints the password).
     pub fn spawn(&self, port: u16) -> std::io::Result<SpawnedDaemon> {

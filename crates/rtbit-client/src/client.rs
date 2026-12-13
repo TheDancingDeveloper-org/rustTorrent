@@ -27,6 +27,9 @@ struct Tokens {
     refresh: Option<String>,
 }
 
+/// Creating a torrent hashes all of its content before the daemon answers.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
 /// A client for the daemon's own HTTP API. It never calls the WebUI API v2 paths.
 ///
 /// A clone shares the sign-in: when one copy refreshes the token pair, the others
@@ -62,6 +65,12 @@ impl Client {
             refresh: None,
             shared: Arc::default(),
         })
+    }
+
+    /// Whether this client talks to the daemon at `url` (same origin and path).
+    #[must_use]
+    pub fn is_for(&self, url: &str) -> bool {
+        normalize_base(url).is_ok_and(|other| other == self.base)
     }
 
     /// The timeout a later add-by-file call should use.
@@ -1139,6 +1148,86 @@ impl Client {
         .await
     }
 
+    /// `GET /auth/read_only_user`. The read-only account's username, if there is one.
+    pub async fn read_only_user(&mut self) -> Result<Option<String>, Error> {
+        let reply: crate::types::ReadOnlyUser = self.authed_get("auth/read_only_user").await?;
+        Ok(reply.username)
+    }
+
+    /// `POST /auth/read_only_user`. Adds or replaces the read-only account.
+    /// The daemon answers 409 when `username` is the admin's.
+    pub async fn set_read_only_user(
+        &mut self,
+        username: &str,
+        password: &str,
+    ) -> Result<(), Error> {
+        self.authed_post_json(
+            "auth/read_only_user",
+            &serde_json::json!({ "username": username, "password": password }),
+        )
+        .await
+    }
+
+    /// `DELETE /auth/read_only_user`. Removes the read-only account and ends its sessions.
+    pub async fn remove_read_only_user(&mut self) -> Result<(), Error> {
+        self.authed_delete("auth/read_only_user").await
+    }
+
+    /// `GET /auth/api_keys`. The keys themselves are never returned here.
+    pub async fn api_keys(&mut self) -> Result<Vec<crate::types::ApiKey>, Error> {
+        self.authed_get("auth/api_keys").await
+    }
+
+    /// `POST /auth/api_keys`. The reply is the only one that holds the key.
+    pub async fn create_api_key(
+        &mut self,
+        name: &str,
+        role: crate::types::Role,
+    ) -> Result<crate::types::CreatedApiKey, Error> {
+        let body = serde_json::json!({ "name": name, "role": role });
+        let response = self.post_json_once("auth/api_keys", &body).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode(self.post_json_once("auth/api_keys", &body).await?).await
+        } else {
+            decode(response).await
+        }
+    }
+
+    /// `DELETE /auth/api_keys/{id}`.
+    pub async fn delete_api_key(&mut self, id: &str) -> Result<(), Error> {
+        self.authed_delete(&format!("auth/api_keys/{}", urlencoding_minimal(id)))
+            .await
+    }
+
+    /// `POST /torrents/create`. Makes a torrent from `path`, a file or folder on the
+    /// daemon's machine, and seeds it. The daemon hashes the content before it answers,
+    /// so this waits much longer than other calls. It refuses (403) unless it was started
+    /// with `--http-api-allow-create`.
+    pub async fn create_torrent(
+        &mut self,
+        path: &str,
+        name: Option<&str>,
+        trackers: &[String],
+    ) -> Result<crate::types::CreatedTorrent, Error> {
+        let mut route = "torrents/create?output=magnet".to_owned();
+        if let Some(name) = name {
+            route.push_str("&name=");
+            route.push_str(&urlencoding_minimal(name));
+        }
+        for tracker in trackers {
+            route.push_str("&trackers=");
+            route.push_str(&urlencoding_minimal(tracker));
+        }
+        let response = self.post_create_once(&route, path).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_created(self.post_create_once(&route, path).await?).await
+        } else {
+            decode_created(response).await
+        }
+    }
+
     /// `POST /torrents` with the bytes of a `.torrent` file.
     pub async fn add_torrent_file(
         &mut self,
@@ -1292,6 +1381,30 @@ impl Client {
             response
         };
         decode_or_default(response).await
+    }
+
+    async fn authed_delete(&mut self, path: &str) -> Result<(), Error> {
+        let none: Option<&()> = None;
+        let delete = reqwest::Method::DELETE;
+        let response = self.send_json_once(delete.clone(), path, none).await?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            decode_empty(self.send_json_once(delete, path, none).await?).await
+        } else {
+            decode_empty(response).await
+        }
+    }
+
+    async fn post_create_once(&self, route: &str, path: &str) -> Result<reqwest::Response, Error> {
+        let token = self.access.as_deref().ok_or(Error::Unauthorised)?;
+        self.http
+            .post(self.url(route)?)
+            .bearer_auth(token)
+            .timeout(CREATE_TIMEOUT)
+            .body(path.to_owned())
+            .send()
+            .await
+            .map_err(|err| Error::Unreachable(err.to_string()))
     }
 
     async fn authed_post_empty(&mut self, path: &str) -> Result<(), Error> {
@@ -1588,6 +1701,33 @@ struct FilePriorityBody {
 #[derive(Serialize)]
 struct TrackersBody<'a> {
     trackers: &'a [String],
+}
+
+async fn decode_created(
+    response: reqwest::Response,
+) -> Result<crate::types::CreatedTorrent, Error> {
+    let status = response.status();
+    if !status.is_success() {
+        return Err(error_with_body(status, response).await);
+    }
+    let header = |name: &str| {
+        let value = response.headers().get(name)?;
+        value.to_str().ok().map(str::to_owned)
+    };
+    let id = header("torrent-id").and_then(|id| id.parse().ok());
+    let info_hash = header("torrent-info-hash");
+    let (Some(id), Some(info_hash)) = (id, info_hash) else {
+        return Err(Error::Unreachable("the reply names no torrent".to_owned()));
+    };
+    let magnet = response
+        .text()
+        .await
+        .map_err(|err| Error::Unreachable(format!("bad body: {err}")))?;
+    Ok(crate::types::CreatedTorrent {
+        id,
+        info_hash,
+        magnet,
+    })
 }
 
 async fn decode_haves(response: reqwest::Response) -> Result<PieceProgress, Error> {

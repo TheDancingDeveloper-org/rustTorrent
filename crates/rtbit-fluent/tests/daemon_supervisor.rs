@@ -272,9 +272,9 @@ fn a_stored_password_reset_outside_the_app_raises_existing_credentials() {
     assert!(sup.take_notices().is_empty(), "a fresh password signs in");
     assert_eq!(sup.stop(), StopOutcome::Graceful);
 
-    let mut reset = config
-        .launcher
-        .reset_password_command(&config.username)
+    let mut reset = std::process::Command::new(&config.launcher.rtbit)
+        .envs(config.launcher.env.iter().map(|(k, v)| (k, v)))
+        .args(["auth", "reset-password", "-u", &config.username])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

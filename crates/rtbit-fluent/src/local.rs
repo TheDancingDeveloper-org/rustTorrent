@@ -2,11 +2,13 @@
 //!
 //! [`LocalDaemon`] owns the [`DaemonSupervisor`](crate::daemon::DaemonSupervisor), turns its
 //! status into a [`LocalPhase`] the UI can show, and tells the shell when to sign in
-//! ([`LocalEvent::Ready`]). Every blocking supervisor call (`stop`, the password reset) runs on
-//! the background executor, never on the UI thread.
+//! ([`LocalEvent::Ready`]). The blocking `stop` runs on the background executor, never on the
+//! UI thread.
 //!
-//! The Web UI section of Settings goes through [`plan_web_ui`], a pure function that says
-//! whether a change needs the daemon restarted and with what bind address, port and password.
+//! The Web UI section of Settings goes through [`plan_web_ui`], a pure function that says what
+//! applying it does. A new admin password goes to the running daemon over its API
+//! ([`LocalDaemon::change_password`]). The bind address and port are startup flags the daemon
+//! refuses to change over its API, so they need a restart ([`LocalDaemon::apply`]).
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::PathBuf;
@@ -14,11 +16,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AsyncApp, Context, EventEmitter, Task, WeakEntity};
+use rtbit_client::Error;
 use rtbit_ui_core::OsKeychain;
 
+use crate::bridge::Bridge;
 use crate::daemon::{
-    AdminPassword, DaemonNotice, DaemonStatus, DaemonSupervisor, IdentityCheck, Launcher,
-    LocalDaemonSettings, StopOutcome, SupervisorConfig, remember_password, reset_password,
+    AdminPassword, DaemonNotice, DaemonStatus, DaemonSupervisor, IdentityCheck,
+    LocalDaemonSettings, StopOutcome, SupervisorConfig, remember_password,
 };
 
 /// How often the UI reads the supervisor's status. Reading is a mutex lock, never a wait.
@@ -39,8 +43,8 @@ pub trait Supervise: Send + 'static {
     /// `false` when the daemon is no longer the one the supervisor attached to or started.
     fn identity_check(&self) -> IdentityCheck;
     fn take_notices(&self) -> Vec<DaemonNotice>;
-    /// Keep `password` under `keychain_key` and use it from now on: the user signed in with it
-    /// after the stored one was refused.
+    /// Use `password` from now on and keep it under `keychain_key`: the daemon accepted it, from
+    /// the sign-in form or as the new password. On an error it is still used for this run.
     fn remember_password(&self, keychain_key: &str, password: AdminPassword) -> Result<(), String>;
     /// Blocks until the daemon is down. Background executor only.
     fn stop(self: Box<Self>) -> StopOutcome;
@@ -64,9 +68,8 @@ impl Supervise for DaemonSupervisor {
     }
 
     fn remember_password(&self, keychain_key: &str, password: AdminPassword) -> Result<(), String> {
-        remember_password(&OsKeychain, keychain_key, &password)?;
-        self.set_password(password);
-        Ok(())
+        self.set_password(password.clone());
+        remember_password(&OsKeychain, keychain_key, &password)
     }
 
     fn stop(self: Box<Self>) -> StopOutcome {
@@ -76,23 +79,11 @@ impl Supervise for DaemonSupervisor {
 
 /// Starts a supervisor for a config.
 pub type Starter = Arc<dyn Fn(SupervisorConfig) -> Box<dyn Supervise> + Send + Sync>;
-/// Replaces the admin password while the daemon is stopped, and keeps it in the keychain:
-/// `(launcher, username, keychain_key, password)`.
-pub type PasswordReset =
-    Arc<dyn Fn(&Launcher, &str, &str, &AdminPassword) -> Result<(), String> + Send + Sync>;
 
 /// The real supervisor, with the OS keychain.
 #[must_use]
 pub fn os_starter() -> Starter {
     Arc::new(|config| Box::new(DaemonSupervisor::start(config, OsKeychain)))
-}
-
-/// `rtbit auth reset-password` with the OS keychain.
-#[must_use]
-pub fn os_password_reset() -> PasswordReset {
-    Arc::new(|launcher, username, keychain_key, password| {
-        reset_password(&OsKeychain, launcher, username, keychain_key, password)
-    })
 }
 
 /// What the UI shows for the local daemon.
@@ -211,7 +202,11 @@ pub enum LocalEvent {
 pub struct WebUiState {
     pub remote_access: bool,
     pub port: u16,
+    /// The admin password is one a person chose, not the generated one only the keychain holds.
     pub password_set: bool,
+    /// The app does not know the admin password (the account was made or reset outside it), so
+    /// changing it needs the current one typed.
+    pub needs_current: bool,
 }
 
 /// The Web UI section as the user left it. The passwords are empty unless being changed.
@@ -219,6 +214,8 @@ pub struct WebUiState {
 pub struct WebUiDraft {
     pub remote_access: bool,
     pub port: String,
+    /// The current password, asked for only when [`WebUiState::needs_current`].
+    pub current: String,
     pub password: String,
     pub confirm: String,
 }
@@ -229,6 +226,7 @@ impl std::fmt::Debug for WebUiDraft {
         f.debug_struct("WebUiDraft")
             .field("remote_access", &self.remote_access)
             .field("port", &self.port)
+            .field("current", &redact(&self.current))
             .field("password", &redact(&self.password))
             .field("confirm", &redact(&self.confirm))
             .finish()
@@ -241,16 +239,30 @@ pub struct RestartPlan {
     pub bind_ip: IpAddr,
     pub port: u16,
     pub remote_access: bool,
-    /// Set when the user chose a new admin password.
-    pub new_password: Option<AdminPassword>,
+}
+
+/// A new admin password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordChange {
+    /// The current password as typed; `None` when the app holds it.
+    pub current: Option<AdminPassword>,
+    pub new: AdminPassword,
 }
 
 /// What applying the Web UI section does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WebUiPlan {
     Unchanged,
-    /// Every change here (bind, port, password) needs the engine restarted.
-    Restart(RestartPlan),
+    Apply(WebUiChange),
+}
+
+/// The steps of a Web UI change: the password first, while the daemon runs, then the restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebUiChange {
+    /// Applied to the running daemon over its API.
+    pub password: Option<PasswordChange>,
+    /// A new bind address or port needs the engine restarted.
+    pub restart: Option<RestartPlan>,
 }
 
 /// The bind address for the remote-access switch: every interface, or loopback only.
@@ -272,7 +284,7 @@ pub fn plan_web_ui(current: &WebUiState, draft: &WebUiDraft) -> Result<WebUiPlan
         .ok()
         .filter(|port| *port > 0)
         .ok_or("Enter a port from 1 to 65535.")?;
-    let new_password = if draft.password.is_empty() && draft.confirm.is_empty() {
+    let password = if draft.password.is_empty() && draft.confirm.is_empty() {
         None
     } else if draft.password.chars().count() < MIN_PASSWORD_CHARS {
         return Err(format!(
@@ -280,24 +292,46 @@ pub fn plan_web_ui(current: &WebUiState, draft: &WebUiDraft) -> Result<WebUiPlan
         ));
     } else if draft.password != draft.confirm {
         return Err("The passwords do not match.".to_owned());
+    } else if current.needs_current && draft.current.is_empty() {
+        return Err("Enter the current admin password.".to_owned());
     } else {
-        Some(AdminPassword::from_user(draft.password.clone()))
+        Some(PasswordChange {
+            current: current
+                .needs_current
+                .then(|| AdminPassword::from_user(draft.current.clone())),
+            new: AdminPassword::from_user(draft.password.clone()),
+        })
     };
-    if draft.remote_access && !current.password_set && new_password.is_none() {
+    if draft.remote_access && !current.password_set && password.is_none() {
         return Err(PASSWORD_FIRST.to_owned());
     }
-    if draft.remote_access == current.remote_access
-        && port == current.port
-        && new_password.is_none()
-    {
+    let moved = draft.remote_access != current.remote_access || port != current.port;
+    if !moved && password.is_none() {
         return Ok(WebUiPlan::Unchanged);
     }
-    Ok(WebUiPlan::Restart(RestartPlan {
-        bind_ip: bind_ip(draft.remote_access),
-        port,
-        remote_access: draft.remote_access,
-        new_password,
+    Ok(WebUiPlan::Apply(WebUiChange {
+        password,
+        restart: moved.then(|| RestartPlan {
+            bind_ip: bind_ip(draft.remote_access),
+            port,
+            remote_access: draft.remote_access,
+        }),
     }))
+}
+
+/// Why the daemon did not change the password.
+fn password_error(err: &Error) -> String {
+    match err {
+        Error::Unauthorised => "The current admin password is wrong.".to_owned(),
+        Error::Daemon {
+            message: Some(message),
+            ..
+        } => format!("The password was not changed: {message}."),
+        Error::Daemon { status, .. } if status.as_u16() == 429 => {
+            "Too many failed sign-ins. Wait a while, then try again.".to_owned()
+        }
+        err => format!("The password was not changed: {err}."),
+    }
 }
 
 /// The address to give Sonarr, Radarr or a browser. With remote access on, this computer's
@@ -327,7 +361,6 @@ fn lan_ip() -> Option<IpAddr> {
 pub struct LocalDaemon {
     config: SupervisorConfig,
     starter: Starter,
-    reset: PasswordReset,
     supervisor: Option<Box<dyn Supervise>>,
     phase: LocalPhase,
     poll_interval: Duration,
@@ -341,11 +374,10 @@ impl EventEmitter<LocalEvent> for LocalDaemon {}
 
 impl LocalDaemon {
     #[must_use]
-    pub fn new(config: SupervisorConfig, starter: Starter, reset: PasswordReset) -> Self {
+    pub fn new(config: SupervisorConfig, starter: Starter) -> Self {
         Self {
             config,
             starter,
-            reset,
             supervisor: None,
             phase: LocalPhase::Off,
             poll_interval: POLL_INTERVAL,
@@ -410,11 +442,16 @@ impl LocalDaemon {
 
     /// The Web UI settings the daemon runs with now.
     #[must_use]
-    pub fn web_ui(&self, password_set: bool) -> WebUiState {
+    pub fn web_ui(&self) -> WebUiState {
+        // The supervisor drops a stored password the daemon refuses, so what it holds says what
+        // the daemon's password is. With none, someone made or reset the account themselves.
+        let password = self.credentials().map(|(_, password)| password);
+        let running = matches!(self.phase, LocalPhase::Running { .. });
         WebUiState {
             remote_access: self.config.launcher.bind_ip.is_unspecified(),
             port: LocalDaemonSettings::load(&self.config.launcher.paths.settings_file()).port,
-            password_set,
+            password_set: password.as_ref().map_or(running, |p| !p.is_generated()),
+            needs_current: running && password.is_none(),
         }
     }
 
@@ -518,17 +555,90 @@ impl LocalDaemon {
         })
     }
 
-    /// Apply a Web UI change: stop the daemon, set the new password (if any) and port, then start
-    /// it again with the new bind address. The daemon is started again even when a step fails,
-    /// with whatever was applied.
+    /// Set a new admin password on the running daemon (`POST /auth/change_credentials`), sign in
+    /// again with it (the change ends every session) and keep it in the keychain. An account the
+    /// app did not make is renamed to the app's, so later launches can sign in to it.
+    pub fn change_password(
+        &self,
+        change: PasswordChange,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let (LocalPhase::Running { url, .. }, Some(identity), true) = (
+            self.phase.clone(),
+            self.identity_check(),
+            cx.has_global::<Bridge>(),
+        ) else {
+            return Task::ready(Err(
+                "The engine is not running, so its password cannot be changed.".to_owned(),
+            ));
+        };
+        let known = self.credentials().map(|(_, password)| password);
+        let username = self.config.username.clone();
+        let rename = known.is_none().then(|| username.clone());
+        let Some(current) = known.or(change.current) else {
+            return Task::ready(Err("Enter the current admin password.".to_owned()));
+        };
+        let new = change.new.clone();
+        // The client stays locked for both calls, so no poll runs on the ended session.
+        let rx = cx.global::<Bridge>().call(move |client| async move {
+            let mut client = client.lock().await;
+            if !client.is_for(&url) {
+                return Ok(Err(
+                    "Sign in to the engine on this computer before changing its password.",
+                ));
+            }
+            // As for a sign-in: never send a password to a listener that took the daemon's port.
+            let ours = tokio::task::spawn_blocking(move || identity(&url))
+                .await
+                .unwrap_or(false);
+            if !ours {
+                return Ok(Err("The engine changed. Try again in a moment."));
+            }
+            let changed = client
+                .change_credentials(current.expose(), rename.as_deref(), Some(new.expose()))
+                .await;
+            let signed_in = match &changed {
+                // The reply may have been lost after the daemon saved the password: ask it.
+                Ok(()) | Err(Error::Unreachable(_)) => {
+                    client.login(&username, new.expose()).await.is_ok()
+                }
+                Err(_) => false,
+            };
+            match changed {
+                Err(err) if !signed_in => Err(err),
+                _ => Ok(Ok(())),
+            }
+        });
+        let keychain_key = self.config.keychain_key.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            match rx.await {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(message))) => return Err(message.to_owned()),
+                Ok(Err(err)) => return Err(password_error(&err)),
+                Err(_) => return Err("The password change was cancelled.".to_owned()),
+            }
+            let kept = this.read_with(cx, |this, _| {
+                let supervisor = this.supervisor.as_ref()?;
+                supervisor.remember_password(&keychain_key, change.new).ok()
+            });
+            if matches!(kept, Ok(Some(()))) {
+                return Ok(());
+            }
+            Err(
+                "The new password is set, but the OS keychain did not keep it. rustTorrent will \
+                 ask you to sign in with it the next time it starts."
+                    .to_owned(),
+            )
+        })
+    }
+
+    /// Apply a bind address or port change: stop the daemon, save the port, then start it again
+    /// with the new bind address. The daemon is started again even when a step fails, with
+    /// whatever was applied.
     pub fn apply(&mut self, plan: RestartPlan, cx: &mut Context<Self>) -> Task<Result<(), String>> {
         let supervisor = self.supervisor.take();
         self.set_phase(LocalPhase::Applying, cx);
         let launcher = self.config.launcher.clone();
-        let username = self.config.username.clone();
-        let keychain_key = self.config.keychain_key.clone();
-        let reset = Arc::clone(&self.reset);
-        let password = plan.new_password.clone();
         let port = plan.port;
         let work = cx.background_executor().spawn(async move {
             if let Some(supervisor) = supervisor
@@ -539,9 +649,6 @@ impl LocalDaemon {
                      restart it. Stop it yourself, then apply again."
                         .to_owned(),
                 );
-            }
-            if let Some(password) = &password {
-                reset(&launcher, &username, &keychain_key, password)?;
             }
             let settings_file = launcher.paths.settings_file();
             let mut settings = LocalDaemonSettings::load(&settings_file);
@@ -578,7 +685,7 @@ pub(crate) mod fake {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::daemon::{DaemonPaths, RunningDaemon};
+    use crate::daemon::{DaemonPaths, Launcher, RunningDaemon};
 
     /// The fake daemon's keychain entry.
     pub const FAKE_KEYCHAIN_KEY: &str = "fake-daemon";
@@ -590,11 +697,7 @@ pub(crate) mod fake {
         pub password: Option<AdminPassword>,
         pub started: Vec<SupervisorConfig>,
         pub stops: usize,
-        pub resets: Vec<AdminPassword>,
-        pub reset_error: Option<String>,
-        /// The keychain entry each reset was asked to write.
-        pub reset_keys: Vec<String>,
-        /// `(keychain_key, password)` for each password kept after a form sign-in.
+        /// `(keychain_key, password)` for each password kept.
         pub remembered: Vec<(String, AdminPassword)>,
         /// The daemon fails its identity check (a listener took its port).
         pub foreign: bool,
@@ -679,7 +782,7 @@ pub(crate) mod fake {
         pub fn daemon(&self, root: &std::path::Path) -> LocalDaemon {
             let mut config =
                 SupervisorConfig::new(Launcher::new(root.join("rtbit"), DaemonPaths::under(root)));
-            // Not the app default, so a reset that ignores the config shows (WI-5424).
+            // Not the app default, so a password kept elsewhere shows (WI-5424).
             config.keychain_key = FAKE_KEYCHAIN_KEY.to_owned();
             let starter_state = Arc::clone(&self.0);
             let starter: Starter = Arc::new(move |config| {
@@ -689,18 +792,7 @@ pub(crate) mod fake {
                 drop(state);
                 Box::new(FakeSupervisor(Arc::clone(&starter_state)))
             });
-            let reset_state = Arc::clone(&self.0);
-            let reset: PasswordReset = Arc::new(move |_, _, keychain_key, password| {
-                let mut state = reset_state.lock().unwrap();
-                state.reset_keys.push(keychain_key.to_owned());
-                if let Some(err) = state.reset_error.clone() {
-                    return Err(err);
-                }
-                state.resets.push(password.clone());
-                state.password = Some(password.clone());
-                Ok(())
-            });
-            LocalDaemon::new(config, starter, reset)
+            LocalDaemon::new(config, starter)
         }
     }
 }
@@ -709,7 +801,7 @@ pub(crate) mod fake {
 mod tests {
     use gpui::{AppContext as _, TestAppContext};
 
-    use super::fake::{FAKE_KEYCHAIN_KEY, Fake};
+    use super::fake::Fake;
     use super::*;
 
     fn current(remote_access: bool, password_set: bool) -> WebUiState {
@@ -717,6 +809,7 @@ mod tests {
             remote_access,
             port: 3030,
             password_set,
+            needs_current: false,
         }
     }
 
@@ -731,6 +824,7 @@ mod tests {
         WebUiDraft {
             remote_access,
             port: port.into(),
+            current: String::new(),
             password: password.into(),
             confirm: password.into(),
         }
@@ -750,34 +844,30 @@ mod tests {
             plan_web_ui(&current(false, false), &draft(true, "3030", "")),
             Err(PASSWORD_FIRST.to_owned())
         );
-        // With a password typed now, it binds every interface and resets the password.
-        let Ok(WebUiPlan::Restart(plan)) =
+        // With a password typed now, it binds every interface and changes the password.
+        let Ok(WebUiPlan::Apply(change)) =
             plan_web_ui(&current(false, false), &draft(true, "3030", "long enough"))
         else {
-            panic!("expected a restart");
+            panic!("expected a change");
         };
-        assert_eq!(plan.bind_ip, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         assert_eq!(
-            plan.new_password.as_ref().map(AdminPassword::expose),
-            Some("long enough")
+            change.restart.unwrap().bind_ip,
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         );
+        assert_eq!(change.password.unwrap().new.expose(), "long enough");
         // A password set earlier is enough.
         assert!(matches!(
             plan_web_ui(&current(false, true), &draft(true, "3030", "")),
-            Ok(WebUiPlan::Restart(RestartPlan {
-                new_password: None,
-                ..
+            Ok(WebUiPlan::Apply(WebUiChange {
+                password: None,
+                restart: Some(_),
             }))
         ));
     }
 
     #[test]
-    fn port_and_password_changes_restart_and_bad_input_is_refused() {
-        let Ok(WebUiPlan::Restart(plan)) =
-            plan_web_ui(&current(false, false), &draft(false, " 8080 ", ""))
-        else {
-            panic!("expected a restart");
-        };
+    fn only_a_port_change_restarts_and_bad_input_is_refused() {
+        let plan = restart_plan(&current(false, false), &draft(false, " 8080 ", ""));
         assert_eq!(plan.port, 8080);
         assert_eq!(plan.bind_ip, IpAddr::V4(Ipv4Addr::LOCALHOST));
         for port in ["0", "70000", "x", ""] {
@@ -795,6 +885,57 @@ mod tests {
     }
 
     #[test]
+    fn a_password_change_alone_needs_no_restart() {
+        let typed = draft(false, "3030", "long enough");
+        let Ok(WebUiPlan::Apply(change)) = plan_web_ui(&current(false, false), &typed) else {
+            panic!("expected a change");
+        };
+        assert_eq!(change.restart, None);
+        assert_eq!(change.password.unwrap().current, None);
+
+        // An account the app has no password for: the current one must be typed.
+        let outside = WebUiState {
+            needs_current: true,
+            ..current(false, true)
+        };
+        assert!(plan_web_ui(&outside, &typed).is_err());
+        let typed = WebUiDraft {
+            current: "old one".into(),
+            ..typed
+        };
+        assert!(!format!("{typed:?}").contains("old one"));
+        let Ok(WebUiPlan::Apply(change)) = plan_web_ui(&outside, &typed) else {
+            panic!("expected a change");
+        };
+        assert_eq!(
+            change.password.unwrap().current.unwrap().expose(),
+            "old one"
+        );
+    }
+
+    /// WI-5577: whether a password was chosen comes from the one the daemon accepted, not from a
+    /// saved flag that can drift.
+    #[gpui::test]
+    fn web_ui_reads_the_password_state_from_the_supervisor(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let daemon = cx.new(|_| fake.daemon(dir.path()));
+        daemon.update(cx, |d, cx| d.start(cx));
+        let state = |cx: &mut TestAppContext| {
+            let web_ui = daemon.read_with(cx, |d, _| d.web_ui());
+            (web_ui.password_set, web_ui.needs_current)
+        };
+        assert_eq!(state(cx), (false, false), "not known before it runs");
+        fake.running(3030);
+        daemon.update(cx, |d, cx| d.poll(cx));
+        assert_eq!(state(cx), (true, true), "an account made outside the app");
+        fake.state().password = Some(AdminPassword::generate());
+        assert_eq!(state(cx), (false, false));
+        fake.state().password = Some(AdminPassword::from_user("chosen".into()));
+        assert_eq!(state(cx), (true, false));
+    }
+
+    #[test]
     fn loopback_url_and_failure_hints() {
         assert_eq!(web_ui_url(false, 3030), "http://127.0.0.1:3030");
         assert!(web_ui_url(true, 3030).ends_with(":3030"));
@@ -804,6 +945,16 @@ mod tests {
         };
         assert!(keychain.hint().unwrap().contains("Credential Manager"));
         assert_eq!(LocalPhase::Starting.hint(), None);
+    }
+
+    fn restart_plan(current: &WebUiState, draft: &WebUiDraft) -> RestartPlan {
+        match plan_web_ui(current, draft) {
+            Ok(WebUiPlan::Apply(WebUiChange {
+                password: None,
+                restart: Some(plan),
+            })) => plan,
+            other => panic!("expected only a restart, got {other:?}"),
+        }
     }
 
     fn record(
@@ -885,7 +1036,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn apply_stops_resets_saves_the_port_and_starts_with_the_new_bind(cx: &mut TestAppContext) {
+    fn apply_stops_saves_the_port_and_starts_with_the_new_bind(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::default();
         let daemon = cx.new(|_| fake.daemon(dir.path()));
@@ -894,12 +1045,10 @@ mod tests {
         fake.running(3030);
         daemon.update(cx, |d, cx| d.poll(cx));
 
-        let Ok(WebUiPlan::Restart(plan)) = plan_web_ui(
-            &daemon.read_with(cx, |d, _| d.web_ui(false)),
-            &draft(true, "8080", "long enough"),
-        ) else {
-            panic!("expected a restart");
-        };
+        let plan = restart_plan(
+            &daemon.read_with(cx, |d, _| d.web_ui()),
+            &draft(true, "8080", ""),
+        );
         let task = daemon.update(cx, |d, cx| d.apply(plan, cx));
         cx.run_until_parked();
         assert_eq!(cx.foreground_executor().block_test(task), Ok(()));
@@ -907,24 +1056,12 @@ mod tests {
 
         let state = fake.state();
         assert_eq!(state.stops, 1);
-        assert_eq!(state.resets.len(), 1);
-        assert_eq!(
-            state.reset_keys,
-            [FAKE_KEYCHAIN_KEY],
-            "the config's keychain entry"
-        );
         assert_eq!(state.started.len(), 2);
         assert!(state.started[1].launcher.bind_ip.is_unspecified());
         drop(state);
-        let web_ui = daemon.read_with(cx, |d, _| d.web_ui(true));
-        assert_eq!(
-            web_ui,
-            WebUiState {
-                remote_access: true,
-                port: 8080,
-                password_set: true
-            }
-        );
+        let web_ui = daemon.read_with(cx, |d, _| d.web_ui());
+        assert!(web_ui.remote_access);
+        assert_eq!(web_ui.port, 8080);
         assert!(events.borrow().contains(&LocalEvent::Applied));
     }
 
@@ -936,12 +1073,10 @@ mod tests {
         daemon.update(cx, |d, cx| d.start(cx));
         fake.running(3030);
         daemon.update(cx, |d, cx| d.poll(cx));
-        let Ok(WebUiPlan::Restart(plan)) = plan_web_ui(
-            &daemon.read_with(cx, |d, _| d.web_ui(false)),
+        let plan = restart_plan(
+            &daemon.read_with(cx, |d, _| d.web_ui()),
             &draft(false, "8080", ""),
-        ) else {
-            panic!("expected a restart");
-        };
+        );
         let apply = daemon.update(cx, |d, cx| d.apply(plan, cx));
         let stop = daemon.update(cx, |d, cx| d.shutdown(LocalPhase::Stopped, cx));
         for _ in 0..10 {
@@ -968,34 +1103,29 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_failed_reset_keeps_the_old_settings_and_restarts(cx: &mut TestAppContext) {
+    fn a_failed_port_save_keeps_the_old_settings_and_restarts(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::default();
-        fake.state().reset_error = Some("nope".into());
+        fake.state().password = Some(AdminPassword::from_user("chosen".into()));
         let daemon = cx.new(|_| fake.daemon(dir.path()));
         let events = record(&daemon, cx);
         daemon.update(cx, |d, cx| d.start(cx));
-        let Ok(WebUiPlan::Restart(plan)) = plan_web_ui(
-            &daemon.read_with(cx, |d, _| d.web_ui(false)),
-            &draft(true, "8080", "long enough"),
-        ) else {
-            panic!("expected a restart");
-        };
+        let plan = restart_plan(
+            &daemon.read_with(cx, |d, _| d.web_ui()),
+            &draft(true, "8080", ""),
+        );
+        // A folder where the settings file goes, so the port cannot be saved.
+        let file = daemon.read_with(cx, |d, _| d.config().launcher.paths.settings_file());
+        std::fs::create_dir_all(file).unwrap();
         let task = daemon.update(cx, |d, cx| d.apply(plan, cx));
         cx.run_until_parked();
-        assert_eq!(
-            cx.foreground_executor().block_test(task),
-            Err("nope".into())
-        );
+        let error = cx.foreground_executor().block_test(task).unwrap_err();
+        assert!(error.contains("could not save the port"), "{error}");
         cx.run_until_parked();
         assert_eq!(fake.state().started.len(), 2);
         assert!(!fake.state().started[1].launcher.bind_ip.is_unspecified());
-        assert_eq!(daemon.read_with(cx, |d, _| d.web_ui(false)).port, 3030);
-        assert!(
-            events
-                .borrow()
-                .contains(&LocalEvent::ApplyFailed("nope".into()))
-        );
+        assert_eq!(daemon.read_with(cx, |d, _| d.web_ui()).port, 3030);
+        assert!(events.borrow().contains(&LocalEvent::ApplyFailed(error)));
     }
 
     #[gpui::test]

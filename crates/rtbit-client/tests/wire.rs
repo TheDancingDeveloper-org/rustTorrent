@@ -1732,6 +1732,108 @@ async fn tag_peer_log_and_credential_routes_post_their_bodies() {
     server.verify().await;
 }
 
+/// WI-5577: the read-only user, API keys and torrent creation.
+#[tokio::test]
+async fn account_key_and_create_routes_match_the_daemon() {
+    use rtbit_client::Role;
+    use wiremock::matchers::{body_string, query_param};
+
+    let server = MockServer::start().await;
+    let mut client = logged_in(&server).await;
+    assert!(client.is_for(&server.uri()));
+    assert!(client.is_for(&format!("{}/", server.uri())));
+    assert!(!client.is_for("http://127.0.0.1:1"));
+
+    Mock::given(method("GET"))
+        .and(path("/auth/read_only_user"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"username": "viewer"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/auth/read_only_user"))
+        .and(body_json(
+            serde_json::json!({"username": "viewer", "password": "pw"}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let key = serde_json::json!(
+        {"id": "ab12", "name": "sonarr", "role": "read_only", "created_at": 1700000000}
+    );
+    Mock::given(method("GET"))
+        .and(path("/auth/api_keys"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([key])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut created = key.clone();
+    created["key"] = "rtb_secret".into();
+    Mock::given(method("POST"))
+        .and(path("/auth/api_keys"))
+        .and(body_json(
+            serde_json::json!({"name": "sonarr", "role": "read_only"}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(created))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for route in ["/auth/read_only_user", "/auth/api_keys/ab12"] {
+        Mock::given(method("DELETE"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/torrents/create"))
+        .and(query_param("output", "magnet"))
+        .and(query_param("name", "My files & more"))
+        .and(query_param("trackers", "http://t.example/announce?a=1&b=2"))
+        .and(body_string("/data/my files"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("torrent-id", "7")
+                .insert_header("torrent-info-hash", "00ff")
+                .set_body_string("magnet:?xt=urn:btih:00ff"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    assert_eq!(
+        client.read_only_user().await.unwrap().as_deref(),
+        Some("viewer")
+    );
+    client.set_read_only_user("viewer", "pw").await.unwrap();
+    client.remove_read_only_user().await.unwrap();
+    let keys = client.api_keys().await.unwrap();
+    assert_eq!(keys[0].role, Role::ReadOnly);
+    let created = client
+        .create_api_key("sonarr", Role::ReadOnly)
+        .await
+        .unwrap();
+    assert_eq!(created.info, keys[0]);
+    assert_eq!(created.key, "rtb_secret");
+    assert!(!format!("{created:?}").contains("rtb_secret"));
+    client.delete_api_key("ab12").await.unwrap();
+    let torrent = client
+        .create_torrent(
+            "/data/my files",
+            Some("My files & more"),
+            &["http://t.example/announce?a=1&b=2".to_owned()],
+        )
+        .await
+        .unwrap();
+    assert_eq!((torrent.id, torrent.info_hash.as_str()), (7, "00ff"));
+    assert_eq!(torrent.magnet, "magnet:?xt=urn:btih:00ff");
+    server.verify().await;
+}
+
 async fn mount_login(server: &MockServer) {
     Mock::given(method("POST"))
         .and(path("/auth/login"))

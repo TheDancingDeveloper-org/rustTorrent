@@ -443,7 +443,7 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/autobrr/releases", get(autobrr::h_releases_list));
 
     // Auth endpoints — status is always available; login/refresh/logout need token store;
-    // setup and change_credentials need credential store.
+    // setup, change_credentials and read_only_user need credential store.
     api_router = api_router.route("/auth/status", get(super::auth::h_auth_status));
 
     if state.opts.token_store.is_some() {
@@ -459,6 +459,12 @@ pub fn make_api_router(state: ApiState) -> Router {
             .route(
                 "/auth/change_credentials",
                 post(super::auth::h_auth_change_credentials),
+            )
+            .route(
+                "/auth/read_only_user",
+                get(super::auth::h_read_only_user_get)
+                    .post(super::auth::h_read_only_user_set)
+                    .delete(super::auth::h_read_only_user_delete),
             );
     }
 

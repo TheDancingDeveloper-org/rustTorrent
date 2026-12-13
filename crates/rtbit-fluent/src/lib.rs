@@ -164,11 +164,7 @@ fn watch_handovers(instance: instance::Instance, shell: gpui::Entity<shell::Shel
 fn local_daemon(settings: &AppSettings) -> Option<local::LocalDaemon> {
     let mut config = daemon::SupervisorConfig::for_current_user()?;
     config.launcher.bind_ip = local::bind_ip(settings.remote_access);
-    Some(local::LocalDaemon::new(
-        config,
-        local::os_starter(),
-        local::os_password_reset(),
-    ))
+    Some(local::LocalDaemon::new(config, local::os_starter()))
 }
 
 /// The size and, when known, the origin to open the window at. `FluentApp` clamps the origin

@@ -1,10 +1,11 @@
 //! The app-side Settings tabs (WI-5412): "Web UI / remote access", "Desktop", and the
 //! "Connect to a remote daemon" entry at the bottom of Advanced.
 //!
-//! Web UI changes (bind address, port, admin password) need the managed daemon restarted. The
-//! screen builds a [`RestartPlan`](crate::local::RestartPlan) with
-//! [`plan_web_ui`](crate::local::plan_web_ui), asks the user to confirm, then hands the plan to
-//! [`LocalDaemon::apply`](crate::local::LocalDaemon::apply).
+//! The screen builds a [`WebUiChange`](crate::local::WebUiChange) with
+//! [`plan_web_ui`](crate::local::plan_web_ui). A new admin password goes to the running daemon
+//! ([`LocalDaemon::change_password`](crate::local::LocalDaemon::change_password)) at once. A new
+//! bind address or port needs the daemon restarted, so the screen asks the user to confirm, then
+//! calls [`LocalDaemon::apply`](crate::local::LocalDaemon::apply).
 
 use fluent_layout::{MessageBar, MessageIntent};
 use fluent_primitives::{Button, ButtonAppearance, Field, Label, Switch, TextInput};
@@ -12,18 +13,21 @@ use gpui::{App, AsyncApp, ClickEvent, Context, Div, Entity, WeakEntity, Window, 
 
 use super::settings::{SettingsEvent, SettingsScreen};
 use crate::app_settings::{AppSettings, SettingsStore};
-use crate::local::{LocalDaemon, RestartPlan, WebUiDraft, WebUiPlan, plan_web_ui, web_ui_url};
+use crate::local::{
+    LocalDaemon, RestartPlan, WebUiChange, WebUiDraft, WebUiPlan, plan_web_ui, web_ui_url,
+};
 use crate::{associations, autostart};
 
 /// The app-side tabs' state.
 pub struct DesktopForm {
     port: Entity<TextInput>,
+    current: Entity<TextInput>,
     password: Entity<TextInput>,
     confirm: Entity<TextInput>,
     remote_access: bool,
     local: Option<Entity<LocalDaemon>>,
-    /// A validated plan waiting for the user's "Restart engine".
-    pending: Option<RestartPlan>,
+    /// A validated change waiting for the user's "Restart engine".
+    pending: Option<WebUiChange>,
     applying: bool,
     error: Option<String>,
     notice: Option<String>,
@@ -33,6 +37,11 @@ impl DesktopForm {
     pub fn new(cx: &mut Context<SettingsScreen>) -> Self {
         Self {
             port: cx.new(|_| TextInput::new()),
+            current: cx.new(|_| {
+                TextInput::new()
+                    .placeholder("Current admin password")
+                    .masked(true)
+            }),
             password: cx.new(|_| {
                 TextInput::new()
                     .placeholder("New admin password")
@@ -78,21 +87,25 @@ impl SettingsScreen {
 
     /// Refill the Web UI tab from the running settings and clear the password fields.
     pub fn reset_web_ui(&mut self, cx: &mut Context<Self>) {
-        let password_set = prefs(cx).password_set;
         if let Some(local) = &self.desktop.local {
-            let current = local.read(cx).web_ui(password_set);
+            let current = local.read(cx).web_ui();
             self.desktop.remote_access = current.remote_access;
             let port = current.port.to_string();
             self.desktop
                 .port
                 .update(cx, |field, cx| field.set_value(&port, cx));
         }
-        for field in [&self.desktop.password, &self.desktop.confirm] {
-            field.update(cx, |field, cx| field.set_value("", cx));
-        }
+        self.clear_passwords(cx);
         self.desktop.pending = None;
         self.desktop.error = None;
         cx.notify();
+    }
+
+    fn clear_passwords(&mut self, cx: &mut Context<Self>) {
+        let form = &self.desktop;
+        for field in [&form.current, &form.password, &form.confirm] {
+            field.update(cx, |field, cx| field.set_value("", cx));
+        }
     }
 
     /// The Web UI tab as the user left it.
@@ -100,6 +113,7 @@ impl SettingsScreen {
         WebUiDraft {
             remote_access: self.desktop.remote_access,
             port: self.desktop.port.read(cx).text().to_owned(),
+            current: self.desktop.current.read(cx).text().to_owned(),
             password: self.desktop.password.read(cx).text().to_owned(),
             confirm: self.desktop.confirm.read(cx).text().to_owned(),
         }
@@ -112,10 +126,10 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    /// The plan waiting for confirmation, if any.
+    /// The restart waiting for confirmation, if any.
     #[must_use]
     pub fn pending_restart(&self) -> Option<&RestartPlan> {
-        self.desktop.pending.as_ref()
+        self.desktop.pending.as_ref()?.restart.as_ref()
     }
 
     /// The Web UI tab's error message.
@@ -124,12 +138,13 @@ impl SettingsScreen {
         self.desktop.error.as_deref()
     }
 
-    /// "Apply": validate, then ask for confirmation before the restart.
+    /// "Apply": validate, then ask for confirmation when the engine must restart. A password
+    /// change alone applies at once.
     pub fn request_web_ui_apply(&mut self, cx: &mut Context<Self>) {
         let Some(local) = &self.desktop.local else {
             return;
         };
-        let current = local.read(cx).web_ui(prefs(cx).password_set);
+        let current = local.read(cx).web_ui();
         self.desktop.notice = None;
         match plan_web_ui(&current, &self.web_ui_draft(cx)) {
             Err(message) => {
@@ -140,9 +155,13 @@ impl SettingsScreen {
                 self.desktop.error = None;
                 self.desktop.notice = Some("Nothing to change.".to_owned());
             }
-            Ok(WebUiPlan::Restart(plan)) => {
+            Ok(WebUiPlan::Apply(change)) => {
                 self.desktop.error = None;
-                self.desktop.pending = Some(plan);
+                if change.restart.is_none() {
+                    self.apply_web_ui(change, cx);
+                } else {
+                    self.desktop.pending = Some(change);
+                }
             }
         }
         cx.notify();
@@ -153,29 +172,48 @@ impl SettingsScreen {
         cx.notify();
     }
 
-    /// "Restart engine": apply the confirmed plan. Saved settings follow the outcome.
+    /// "Restart engine": apply the confirmed change.
     pub fn confirm_web_ui_apply(&mut self, cx: &mut Context<Self>) {
-        let (Some(local), Some(plan)) = (self.desktop.local.clone(), self.desktop.pending.take())
-        else {
+        if let Some(change) = self.desktop.pending.take() {
+            self.apply_web_ui(change, cx);
+        }
+    }
+
+    /// Change the password on the running engine, then restart it if the change needs that. A
+    /// failed password change leaves the engine as it is. Saved settings follow the outcome.
+    fn apply_web_ui(&mut self, change: WebUiChange, cx: &mut Context<Self>) {
+        let Some(local) = self.desktop.local.clone() else {
             return;
         };
+        if self.desktop.applying {
+            return;
+        }
         self.desktop.applying = true;
-        let remote_access = plan.remote_access;
-        let new_password = plan.new_password.is_some();
-        let task = local.update(cx, |local, cx| local.apply(plan, cx));
+        let WebUiChange { password, restart } = change;
+        let password =
+            password.map(|password| local.update(cx, |l, cx| l.change_password(password, cx)));
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let result = task.await;
+            let result = async {
+                if let Some(task) = password {
+                    task.await?;
+                    // Typed passwords are done with, even if the restart below fails.
+                    let _ = this.update(cx, |this, cx| this.clear_passwords(cx));
+                }
+                let Some(plan) = restart else {
+                    return Ok("The admin password is changed.");
+                };
+                let remote_access = plan.remote_access;
+                local.update(cx, |l, cx| l.apply(plan, cx)).await?;
+                cx.update(|cx| update_prefs(cx, |prefs| prefs.remote_access = remote_access));
+                Ok::<_, String>("Applied. The engine is starting again.")
+            }
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.desktop.applying = false;
                 match result {
-                    Ok(()) => {
-                        update_prefs(cx, |prefs| {
-                            prefs.remote_access = remote_access;
-                            prefs.password_set |= new_password;
-                        });
+                    Ok(message) => {
                         this.reset_web_ui(cx);
-                        this.desktop.notice =
-                            Some("Applied. The engine is starting again.".to_owned());
+                        this.desktop.notice = Some(message.to_owned());
                     }
                     Err(message) => this.desktop.error = Some(message),
                 }
@@ -237,6 +275,11 @@ impl SettingsScreen {
             .trim()
             .parse::<u16>()
             .unwrap_or_default();
+        let needs_current = self
+            .desktop
+            .local
+            .as_ref()
+            .is_some_and(|local| local.read(cx).web_ui().needs_current);
         let switch_me = me.clone();
         body = body
             .child(
@@ -262,9 +305,19 @@ impl SettingsScreen {
             .child(Field::new(self.desktop.port.clone()).label("Port (restarts the engine)"))
             .child(Label::new(
                 "Admin password: set one to sign in from a browser, Sonarr or Radarr. Changing \
-                 it restarts the engine, and the admin account is then named \"admin\" (an \
-                 account with another name is renamed).",
+                 it signs out every other device.",
             ))
+            .children(needs_current.then(|| {
+                Label::new(
+                    "This account was set up outside the app, so enter its current password \
+                     too. It is then named \"admin\". If you forgot the password, run \
+                     \"rtbit auth reset-password\".",
+                )
+            }))
+            .children(
+                needs_current
+                    .then(|| Field::new(self.desktop.current.clone()).label("Current password")),
+            )
             .child(Field::new(self.desktop.password.clone()).label("New password"))
             .child(Field::new(self.desktop.confirm.clone()).label("Confirm password"))
             .child(Label::new(format!(
@@ -307,7 +360,7 @@ impl SettingsScreen {
             div().flex().child(
                 Button::new("web-ui-apply")
                     .label(if self.desktop.applying {
-                        "Restarting…"
+                        "Applying…"
                     } else {
                         "Apply"
                     })
@@ -476,10 +529,14 @@ mod tests {
     }
 
     use gpui::TestAppContext;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
+    use crate::bridge::Bridge;
+    use crate::daemon::AdminPassword;
     use crate::local::PASSWORD_FIRST;
-    use crate::local::fake::Fake;
+    use crate::local::fake::{FAKE_KEYCHAIN_KEY, Fake};
 
     fn screen_with_local(
         cx: &mut TestAppContext,
@@ -507,6 +564,7 @@ mod tests {
     fn remote_access_without_a_password_is_refused_before_any_restart(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::default();
+        fake.state().password = Some(AdminPassword::generate());
         let (screen, _local) = screen_with_local(cx, dir.path(), &fake);
         screen.update(cx, |s, cx| {
             s.set_remote_access(true, cx);
@@ -519,40 +577,205 @@ mod tests {
         assert_eq!(fake.state().stops, 0);
     }
 
+    /// A daemon that signs in with `new_password` and answers a password change with `status`,
+    /// and a bridge signed in to it.
+    fn serve_password_change(
+        cx: &mut TestAppContext,
+        status: u16,
+    ) -> (tokio::runtime::Runtime, MockServer) {
+        cx.executor().allow_parking();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let tokens = r#"{"access_token":"a","refresh_token":"r","role":"admin"}"#;
+        let ok = ResponseTemplate::new(200).set_body_raw(tokens, "application/json");
+        let server = runtime.block_on(async {
+            let server = MockServer::start().await;
+            for route in ["/auth/login", "/auth/refresh"] {
+                Mock::given(method("POST"))
+                    .and(path(route))
+                    .respond_with(ok.clone())
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(method("POST"))
+                .and(path("/auth/change_credentials"))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+            server
+        });
+        let bridge = Bridge::new(&server.uri()).unwrap();
+        let login =
+            bridge.call(|client| async move { client.lock().await.login("admin", "old").await });
+        runtime.block_on(login).unwrap().unwrap();
+        cx.update(|cx| bridge.install(cx));
+        (runtime, server)
+    }
+
+    /// The JSON bodies posted to `route`, in order.
+    fn posted(
+        runtime: &tokio::runtime::Runtime,
+        server: &MockServer,
+        route: &str,
+    ) -> Vec<serde_json::Value> {
+        let requests = runtime.block_on(server.received_requests()).unwrap();
+        requests
+            .iter()
+            .filter(|r| r.url.path() == route)
+            .map(|r| r.body_json().unwrap())
+            .collect()
+    }
+
+    fn settle(screen: &Entity<SettingsScreen>, cx: &mut TestAppContext) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if screen.read_with(cx, |s, _| !s.desktop.applying) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the change never finished");
+    }
+
+    /// WI-5577: the password goes to the running daemon; nothing restarts.
     #[gpui::test]
-    fn confirmed_change_restarts_and_records_the_password(cx: &mut TestAppContext) {
+    fn a_password_change_uses_the_api_without_a_restart(cx: &mut TestAppContext) {
+        let (runtime, server) = serve_password_change(cx, 200);
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::default();
+        let old = AdminPassword::generate();
+        fake.state().password = Some(old.clone());
+        let (screen, local) = screen_with_local(cx, dir.path(), &fake);
+        fake.running(server.address().port());
+        local.update(cx, |l, cx| l.poll(cx));
+
+        type_into(&screen, cx, "a long password");
+        screen.update(cx, |s, cx| s.request_web_ui_apply(cx));
+        settle(&screen, cx);
+
+        screen.read_with(cx, |s, cx| {
+            assert_eq!(s.web_ui_error(), None);
+            assert!(s.pending_restart().is_none());
+            assert_eq!(s.web_ui_draft(cx).password, "");
+        });
+        assert_eq!(
+            posted(&runtime, &server, "/auth/change_credentials"),
+            [serde_json::json!({
+                "current_password": old.expose(),
+                "new_username": null,
+                "new_password": "a long password",
+            })]
+        );
+        // The change ended the session, so the app signed in again with the new password.
+        let logins = posted(&runtime, &server, "/auth/login");
+        assert_eq!(logins.last().unwrap()["password"], "a long password");
+        let state = fake.state();
+        assert_eq!((state.stops, state.started.len()), (0, 1));
+        assert!(state.identity_checks > 0);
+        let chosen = AdminPassword::from_user("a long password".into());
+        assert_eq!(state.remembered, [(FAKE_KEYCHAIN_KEY.to_owned(), chosen)]);
+        drop(state);
+        assert!(local.read_with(cx, |l, _| l.web_ui().password_set));
+    }
+
+    /// An account made outside the app: its typed password is sent, and it is renamed.
+    #[gpui::test]
+    fn an_outside_account_needs_its_current_password(cx: &mut TestAppContext) {
+        let (runtime, server) = serve_password_change(cx, 200);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        let (screen, local) = screen_with_local(cx, dir.path(), &fake);
+        fake.running(server.address().port());
+        local.update(cx, |l, cx| l.poll(cx));
+
+        type_into(&screen, cx, "a long password");
+        screen.update(cx, |s, cx| s.request_web_ui_apply(cx));
+        assert!(screen.read_with(cx, |s, _| s.web_ui_error().is_some()));
+        screen.update(cx, |s, cx| {
+            s.desktop
+                .current
+                .update(cx, |f, cx| f.set_value("theirs", cx));
+            s.request_web_ui_apply(cx);
+        });
+        settle(&screen, cx);
+        assert!(screen.read_with(cx, |s, _| s.web_ui_error().is_none()));
+        let sent = posted(&runtime, &server, "/auth/change_credentials");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["current_password"], "theirs");
+        assert_eq!(sent[0]["new_username"], "admin");
+    }
+
+    /// A refused password stops there: no restart, nothing kept, remote access stays off.
+    #[gpui::test]
+    fn a_refused_password_change_does_not_restart(cx: &mut TestAppContext) {
+        let (_runtime, server) = serve_password_change(cx, 401);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        fake.state().password = Some(AdminPassword::generate());
+        let (screen, local) = screen_with_local(cx, dir.path(), &fake);
+        fake.running(server.address().port());
+        local.update(cx, |l, cx| l.poll(cx));
+        type_into(&screen, cx, "a long password");
+        screen.update(cx, |s, cx| {
+            s.set_remote_access(true, cx);
+            s.request_web_ui_apply(cx);
+            s.confirm_web_ui_apply(cx);
+        });
+        settle(&screen, cx);
+        let error = screen.read_with(cx, |s, _| s.web_ui_error().map(str::to_owned));
+        assert_eq!(
+            error.as_deref(),
+            Some("The current admin password is wrong.")
+        );
+        assert_eq!(fake.state().stops, 0);
+        assert!(fake.state().remembered.is_empty());
+        assert!(!cx.update(|cx| prefs(cx)).remote_access);
+    }
+
+    /// The bridge is signed in to some other daemon: the password must not go there.
+    #[gpui::test]
+    fn a_password_change_is_not_sent_to_another_daemon(cx: &mut TestAppContext) {
+        let (runtime, server) = serve_password_change(cx, 200);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        fake.state().password = Some(AdminPassword::generate());
         let (screen, _local) = screen_with_local(cx, dir.path(), &fake);
+        type_into(&screen, cx, "a long password");
+        screen.update(cx, |s, cx| s.request_web_ui_apply(cx));
+        settle(&screen, cx);
+        assert!(screen.read_with(cx, |s, _| s.web_ui_error().is_some()));
+        assert!(posted(&runtime, &server, "/auth/change_credentials").is_empty());
+    }
+
+    #[gpui::test]
+    fn confirmed_change_sets_the_password_then_restarts(cx: &mut TestAppContext) {
+        let (runtime, server) = serve_password_change(cx, 200);
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::default();
+        fake.state().password = Some(AdminPassword::generate());
+        let (screen, local) = screen_with_local(cx, dir.path(), &fake);
+        fake.running(server.address().port());
+        local.update(cx, |l, cx| l.poll(cx));
         type_into(&screen, cx, "a long password");
         screen.update(cx, |s, cx| {
             s.set_remote_access(true, cx);
             s.request_web_ui_apply(cx);
         });
-        // Nothing restarts until the user confirms.
+        // Nothing changes until the user confirms.
         assert!(screen.read_with(cx, |s, _| s.pending_restart().is_some()));
-        assert_eq!(fake.state().stops, 0);
         screen.update(cx, |s, cx| s.cancel_web_ui_apply(cx));
         assert!(screen.read_with(cx, |s, _| s.pending_restart().is_none()));
+        assert_eq!(fake.state().stops, 0);
+        assert!(posted(&runtime, &server, "/auth/change_credentials").is_empty());
 
         screen.update(cx, |s, cx| s.request_web_ui_apply(cx));
         screen.update(cx, |s, cx| s.confirm_web_ui_apply(cx));
-        cx.run_until_parked();
+        settle(&screen, cx);
         let state = fake.state();
-        assert_eq!(state.stops, 1);
-        assert_eq!(state.resets.len(), 1);
-        assert!(
-            state
-                .started
-                .last()
-                .unwrap()
-                .launcher
-                .bind_ip
-                .is_unspecified()
-        );
+        assert_eq!((state.stops, state.remembered.len()), (1, 1));
+        let last = state.started.last().unwrap();
+        assert!(last.launcher.bind_ip.is_unspecified());
         drop(state);
-        let prefs = cx.update(|cx| prefs(cx));
-        assert!(prefs.remote_access && prefs.password_set);
+        assert!(cx.update(|cx| prefs(cx)).remote_access);
         // The password fields are cleared after the apply.
         screen.read_with(cx, |s, cx| assert_eq!(s.web_ui_draft(cx).password, ""));
     }
@@ -571,6 +794,8 @@ mod tests {
             .unwrap();
         assert_eq!(plan.port, 9090);
         assert!(plan.bind_ip.is_loopback());
-        assert!(plan.new_password.is_none());
+        assert!(screen.read_with(cx, |s, _| {
+            s.desktop.pending.as_ref().unwrap().password.is_none()
+        }));
     }
 }
