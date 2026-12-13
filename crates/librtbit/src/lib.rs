@@ -42,6 +42,7 @@ macro_rules! aframe {
 mod stat_gen;
 
 pub mod alt_speed;
+pub mod anonymous;
 pub mod api;
 mod api_error;
 #[cfg(feature = "rss")]

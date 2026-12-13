@@ -584,6 +584,7 @@ mod tests {
                 upnp_port_forward: Some(true),
                 encryption: Some(crate::EncryptionMode::Required),
                 peer_transport: Some(crate::PeerTransport::Both),
+                anonymous_mode: Some(true),
             }),
             advanced: Some(super::super::AdvancedSettings {
                 connect_timeout_secs: Some(15),

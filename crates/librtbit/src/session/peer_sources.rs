@@ -95,7 +95,8 @@ impl Session {
         };
         let tracker_rx = TrackerComms::start_with_shared_announce_port(
             info_hash,
-            self.peer_id,
+            // Read once per torrent start (see `anonymous`).
+            self.connector.anonymous().peer_id(self.peer_id),
             trackers.into_iter().collect(),
             Box::new(tracker_rx_stats),
             force_tracker_interval,

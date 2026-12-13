@@ -93,6 +93,31 @@ impl Session {
         self.connector.mse().set_mode(mode);
     }
 
+    /// The network interface peer, tracker and DHT sockets are bound to.
+    pub fn bind_device_name(&self) -> Option<&str> {
+        self.bind_device_name.as_deref()
+    }
+
+    /// True when anonymous mode is on (see [`crate::anonymous`]).
+    pub fn anonymous_mode(&self) -> bool {
+        self.connector.anonymous().enabled()
+    }
+
+    /// Turn anonymous mode on or off. Applies to new peer connections at once
+    /// and to tracker announces of torrents started afterwards. Returns false
+    /// when it was turned on with no proxy set, so every outgoing peer
+    /// connection will be refused until one is.
+    pub fn set_anonymous_mode(&self, enabled: bool) -> bool {
+        self.connector.anonymous().set_enabled(enabled);
+        if enabled && !self.connector.has_proxy() {
+            tracing::warn!(
+                "anonymous mode turned on with no proxy set: outgoing peer connections will be refused"
+            );
+            return false;
+        }
+        true
+    }
+
     /// Peek the first 20 bytes of an incoming connection: a plaintext
     /// BitTorrent handshake starts with `\x13BitTorrent protocol`, anything
     /// else is taken as an MSE handshake. Applies the encryption mode and
@@ -210,6 +235,7 @@ impl Session {
 
         let connector = this.connector.clone();
         let peer_id = this.peer_id;
+        let anon_peer_id = connector.anonymous().peer_id(peer_id);
         drop(this);
 
         // A proxy set at runtime only carries TCP. Taking uTP peers directly
@@ -229,7 +255,7 @@ impl Session {
             .context("error reading handshake")?;
         trace!("received handshake from {addr}: {:?}", h);
 
-        if h.peer_id == peer_id {
+        if h.peer_id == peer_id || h.peer_id == anon_peer_id {
             bail!("seems like we are connecting to ourselves, ignoring");
         }
 

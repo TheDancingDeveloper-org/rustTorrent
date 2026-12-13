@@ -320,6 +320,41 @@ async fn set_preferences_without_encryption_leaves_the_mode_alone() {
 }
 
 #[tokio::test]
+async fn preferences_report_and_toggle_anonymous_mode_and_binding() {
+    let (state, session, _output) = qbit_state().await;
+    let prefs = || async {
+        serde_json::to_value(
+            h_app_preferences(axum::extract::State(state.clone()))
+                .await
+                .0,
+        )
+        .unwrap()
+    };
+    let p = prefs().await;
+    assert_eq!(p["anonymous_mode"], false);
+    // No --bind-device and a wildcard listener: both report empty (any).
+    assert_eq!(p["current_network_interface"], "");
+    assert!(p["current_interface_address"].is_string());
+
+    assert_eq!(
+        set_prefs(&state, r#"{"anonymous_mode":true}"#).await,
+        StatusCode::OK
+    );
+    assert!(session.anonymous_mode());
+    assert_eq!(prefs().await["anonymous_mode"], true);
+
+    // Absent key leaves it alone.
+    assert_eq!(set_prefs(&state, r#"{"dl_limit":0}"#).await, StatusCode::OK);
+    assert!(session.anonymous_mode());
+
+    assert_eq!(
+        set_prefs(&state, r#"{"anonymous_mode":false}"#).await,
+        StatusCode::OK
+    );
+    assert!(!session.anonymous_mode());
+}
+
+#[tokio::test]
 async fn app_version_is_on_the_5x_line() {
     assert!(h_app_version().await.starts_with("v5."));
 }

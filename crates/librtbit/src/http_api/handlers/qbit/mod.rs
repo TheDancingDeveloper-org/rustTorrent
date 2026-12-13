@@ -446,6 +446,11 @@ struct QbitPreferences {
     max_seeding_time: i64,
     max_inactive_seeding_time_enabled: bool,
     max_inactive_seeding_time: i64,
+    /// Interface name sockets are bound to; empty means any.
+    current_network_interface: String,
+    /// Address the peer listener is bound to; empty means all addresses.
+    current_interface_address: String,
+    anonymous_mode: bool,
 }
 
 #[derive(Deserialize)]
@@ -500,6 +505,8 @@ struct SetPreferences {
     /// 0 = TCP and uTP, 1 = TCP, 2 = uTP. Saved for the next start.
     #[serde(default)]
     bittorrent_protocol: Option<serde_json::Value>,
+    #[serde(default)]
+    anonymous_mode: Option<bool>,
 }
 
 /// A preferences byte-rate limit as rtbit stores it: 0 or negative means

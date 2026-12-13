@@ -127,6 +127,8 @@ pub struct SettingsDraft {
     pub encryption: EncryptionMode,
     /// TCP, uTP or both. Applies at the next start.
     pub peer_transport: PeerTransport,
+    /// Anonymous mode. Like `encryption` it applies at once.
+    pub anonymous_mode: bool,
     /// Read-only: peer exchange is always on in the daemon.
     pub pex: bool,
     /// The saved proxy URL, shown read-only. The daemon has already masked the password.
@@ -194,6 +196,7 @@ impl SettingsDraft {
             upnp: net.upnp,
             encryption: net.encryption,
             peer_transport: net.peer_transport,
+            anonymous_mode: net.anonymous_mode,
             pex: snap.network.pex_enabled,
             proxy_shown: snap.proxy.proxy_url.clone().unwrap_or_default(),
             proxy_edit: String::new(),
@@ -515,19 +518,23 @@ impl SettingsDraft {
                 lsd: self.lsd,
                 encryption: shown.encryption,
                 peer_transport: self.peer_transport,
+                anonymous_mode: shown.anonymous_mode,
             };
-            let encryption_changed = self.encryption != shown.encryption;
+            let encryption =
+                (self.encryption != shown.encryption).then(|| self.encryption.as_str().to_owned());
+            let anonymous_mode =
+                (self.anonymous_mode != shown.anonymous_mode).then_some(self.anonymous_mode);
             if edited != shown {
                 let mut body = network_body(&edited, &base.network)?;
-                if encryption_changed {
-                    body.encryption = Some(self.encryption.as_str().to_owned());
-                }
+                body.encryption = encryption;
+                body.anonymous_mode = anonymous_mode;
                 out.network = Some(body);
-            } else if encryption_changed {
-                // Only the mode changed: send it alone, so nothing else is
-                // saved and no restart is asked for.
+            } else if encryption.is_some() || anonymous_mode.is_some() {
+                // Only settings that apply at once changed: send them alone,
+                // so nothing else is saved and no restart is asked for.
                 out.network = Some(NetworkSettings {
-                    encryption: Some(self.encryption.as_str().to_owned()),
+                    encryption,
+                    anonymous_mode,
                     ..NetworkSettings::default()
                 });
             }
@@ -664,6 +671,8 @@ struct NetworkStart {
     encryption: EncryptionMode,
     /// Applies at the next start, like the address and port.
     peer_transport: PeerTransport,
+    /// Compared apart, like `encryption`.
+    anonymous_mode: bool,
 }
 
 impl NetworkStart {
@@ -694,6 +703,7 @@ impl NetworkStart {
                 .or(net.peer_transport.as_deref())
                 .and_then(PeerTransport::parse)
                 .unwrap_or_default(),
+            anonymous_mode: pending.anonymous_mode.unwrap_or(net.anonymous_mode),
         }
     }
 }
@@ -715,6 +725,7 @@ fn network_body(edited: &NetworkStart, net: &NetworkConfig) -> Result<NetworkSet
         upnp_port_forward: Some(edited.upnp),
         encryption: None,
         peer_transport: Some(edited.peer_transport.as_str().to_owned()),
+        anonymous_mode: None,
         reset: (ip.is_empty() && saved_ip.is_some()).then_some(true),
     })
 }
@@ -996,6 +1007,9 @@ pub struct SettingsScreen {
     encryption: EncryptionMode,
     peer_transport: PeerTransport,
     share_action: ShareLimitAction,
+    anonymous_mode: bool,
+    /// `--bind-device` interface from the last load, shown read-only.
+    bind_device: Option<String>,
     alt_enabled: bool,
     schedule_enabled: bool,
     /// Saved proxy, shown read-only. Set by the last load.
@@ -1035,6 +1049,8 @@ impl SettingsScreen {
             encryption: EncryptionMode::default(),
             peer_transport: PeerTransport::default(),
             share_action: ShareLimitAction::default(),
+            anonymous_mode: false,
+            bind_device: None,
             proxy_shown: String::new(),
             clear_proxy: false,
             pex: false,
@@ -1094,6 +1110,7 @@ impl SettingsScreen {
             upnp: self.upnp,
             encryption: self.encryption,
             peer_transport: self.peer_transport,
+            anonymous_mode: self.anonymous_mode,
             pex: self.pex,
             proxy_shown: self.proxy_shown.clone(),
             proxy_edit: text(&self.form.proxy_edit),
@@ -1228,6 +1245,8 @@ impl SettingsScreen {
         self.encryption = draft.encryption;
         self.peer_transport = draft.peer_transport;
         self.share_action = draft.share_action;
+        self.anonymous_mode = draft.anonymous_mode;
+        self.bind_device = snap.network.bind_device.clone();
         self.pex = draft.pex;
         self.proxy_shown = draft.proxy_shown.clone();
         self.clear_proxy = false;
@@ -1970,6 +1989,37 @@ impl SettingsScreen {
                          back, required refuses plaintext.",
                         colors,
                     )),
+                )
+                .child(
+                    card(
+                        "Privacy",
+                        Some("Applies to new connections at once."),
+                        colors,
+                    )
+                    .child(captioned(
+                        switch_row(
+                            "anonymous",
+                            "Anonymous mode",
+                            self.anonymous_mode,
+                            me,
+                            |s, v| s.anonymous_mode = v,
+                        ),
+                        "Hide the client name and id from peers and refuse direct \
+                             peer connections. Needs a proxy, or no peer can connect.",
+                        colors,
+                    ))
+                    .child(
+                        Label::new(match self.bind_device.as_deref() {
+                            Some(dev) => {
+                                format!("Bound to interface {dev} (startup flag --bind-device).")
+                            }
+                            None => "Not bound to an interface. Set one at startup \
+                                         with --bind-device."
+                                .to_owned(),
+                        })
+                        .size(LabelSize::Caption)
+                        .color(muted(colors)),
+                    ),
                 )
                 .child(
                     card(
@@ -2718,6 +2768,29 @@ mod tests {
         assert_eq!(body.reset, Some(true));
         assert_eq!(body.listen_ip, None);
         assert_eq!(body.listen_port, Some(6881));
+    }
+
+    #[test]
+    fn anonymous_mode_alone_posts_only_the_switch() {
+        let mut snap = snapshot();
+        snap.network.can_save = true;
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        assert!(!draft.anonymous_mode);
+        draft.anonymous_mode = true;
+        let body = draft.changes(&snap).unwrap().network.unwrap();
+        assert_eq!(
+            body,
+            NetworkSettings {
+                anonymous_mode: Some(true),
+                ..NetworkSettings::default()
+            }
+        );
+        // A saved value wins over the running one.
+        snap.network.pending = Some(NetworkSettings {
+            anonymous_mode: Some(true),
+            ..NetworkSettings::default()
+        });
+        assert!(SettingsDraft::from_snapshot(&snap).anonymous_mode);
     }
 
     #[test]

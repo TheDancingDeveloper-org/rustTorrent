@@ -852,6 +852,12 @@ pub struct NetworkConfig {
     /// with. Absent from a daemon without the switch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_transport: Option<String>,
+    /// Anonymous mode. An older daemon omits it (off).
+    #[serde(default)]
+    pub anonymous_mode: bool,
+    /// The `--bind-device` interface, or `None` for any.
+    #[serde(default)]
+    pub bind_device: Option<String>,
     #[serde(default)]
     pub http_api_listen: String,
     /// Values saved for the next start. `None` when nothing is saved.
@@ -881,6 +887,8 @@ impl Default for NetworkConfig {
             upnp_port_forward: false,
             encryption: None,
             peer_transport: None,
+            anonymous_mode: false,
+            bind_device: None,
             http_api_listen: String::new(),
             pending: None,
             pending_status: None,
@@ -910,6 +918,9 @@ pub struct NetworkSettings {
     /// Peer transport: `tcp`, `utp` or `both`. Saved for the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_transport: Option<String>,
+    /// Anonymous mode. Applies at once and is saved for the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anonymous_mode: Option<bool>,
     /// Forget every saved value first. Other fields in the same body are saved on top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset: Option<bool>,

@@ -320,6 +320,7 @@ pub(crate) struct StreamConnector {
     stats: ConnectStatsAtomic,
     ipv4_only: bool,
     mse: crate::mse_stream::MseContext,
+    anonymous: crate::anonymous::AnonymousMode,
 }
 
 impl std::fmt::Debug for StreamConnector {
@@ -356,6 +357,7 @@ impl StreamConnector {
             stats: Default::default(),
             ipv4_only: config.ipv4_only,
             mse: Default::default(),
+            anonymous: Default::default(),
         })
     }
 
@@ -410,12 +412,17 @@ impl StreamConnector {
         &self.mse
     }
 
-    pub(crate) fn set_proxy(&self, proxy: Option<ProxyConfig>) {
-        *self.proxy_config.write() = proxy;
+    /// Anonymous-mode switch and the peer id it shows.
+    pub fn anonymous(&self) -> &crate::anonymous::AnonymousMode {
+        &self.anonymous
     }
 
     pub(crate) fn has_proxy(&self) -> bool {
         self.proxy_config.read().is_some()
+    }
+
+    pub(crate) fn set_proxy(&self, proxy: Option<ProxyConfig>) {
+        *self.proxy_config.write() = proxy;
     }
 
     /// The transport this connector uses for outgoing peer connections, or
@@ -457,6 +464,13 @@ impl StreamConnector {
                 Box::new(r.into_vectored_compat()),
                 Box::new(w),
             ));
+        }
+
+        // Anonymous mode forces proxy use: never reach a peer directly.
+        if self.anonymous.enabled() {
+            return Err(Error::Anyhow(anyhow::anyhow!(
+                "anonymous mode is on and no proxy is set; refusing a direct connection to {addr}"
+            )));
         }
 
         // Try to connect over TCP first. If in 1 second we haven't connected, try uTP also (if configured).
@@ -601,8 +615,25 @@ mod proxy_config_tests {
             stats: Default::default(),
             ipv4_only: false,
             mse: Default::default(),
+            anonymous: Default::default(),
         };
         let shown = format!("{connector:?}");
         assert!(!shown.contains(password), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn anonymous_mode_refuses_direct_peer_connections() {
+        let connector = super::StreamConnector::new(super::StreamConnectorArgs {
+            enable_tcp: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        connector.anonymous().set_enabled(true);
+        let err = match connector.connect("127.0.0.1:9".parse().unwrap()).await {
+            Ok(_) => panic!("direct connection allowed in anonymous mode"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(err.contains("anonymous mode"), "{err}");
     }
 }
