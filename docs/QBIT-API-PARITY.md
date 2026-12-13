@@ -250,10 +250,30 @@ Remaining work, roughly by cost:
 - `ManagedTorrent::set_location()` is **stopped-only** (409 when live) and
   **same-filesystem only** — a cross-device `rename` (EXDEV) is refused and
   rolled back, not copied. `qbit_save_path` reports the new root after a move.
-- **v2**: cross-filesystem relocation (async copy+delete, à la
-  `move_completed_torrent`), live relocation, and persistence across restart.
+- **v2 (WI-5544, 2026-12-13)**: done. `Session::set_location` moves live
+  torrents too (I/O paused for the move): a rename on one filesystem, else a
+  copy with size verification, a storage re-open at the new root and only
+  then deletion of the sources — no recheck. Progress is reported as
+  `stats.moving` (compat state `moving`); `setLocation` runs a cross-device
+  copy in the background. The new root is persisted.
 
-> **⚠️ Restart caveat (rename and relocation both).** These overrides are
+### Incomplete-download directory and automatic management (WI-5544)
+
+- Per-torrent `download_path` (`torrents/setDownloadPath`, native
+  `POST /torrents/{id}/set_download_path`, `torrents/add` `downloadPath` /
+  `useDownloadPath`), per-category `downloadPath` (create/editCategory, native
+  category `download_path`) and the session-wide incomplete folder
+  (preferences `temp_path_enabled`/`temp_path`, native `/session/folders`
+  `incomplete_folder`). An unfinished torrent keeps its data there and moves
+  to its save path on completion; both paths are persisted.
+- Automatic torrent management: `setAutoManagement(true)` moves the data to
+  the category's save path; a category change moves it; editing a
+  category's save path moves every auto-managed torrent in it. The default
+  for new torrents is `auto_tmm_enabled` (native `auto_tmm_default`).
+
+> **Resolved:** renames and relocations are now persisted.
+>
+> **⚠️ Historical restart caveat (rename and relocation both).** These overrides are
 > in-memory only. Persistence still records the add-time `output_folder` and
 > derives filenames from the immutable `.torrent` info, so after a
 > rename/relocation **and a restart** the torrent re-adds at its original root

@@ -80,6 +80,17 @@ pub struct TorrentStats {
     /// concurrent init slot rather than actively checking files.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queued_for_init: Option<bool>,
+    /// Set while the torrent's storage is being moved; I/O is paused meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moving: Option<MoveProgress>,
+}
+
+/// Progress of a storage move (`set_location`, category or completion move).
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct MoveProgress {
+    pub destination: std::path::PathBuf,
+    pub total_bytes: u64,
+    pub moved_bytes: u64,
 }
 
 impl std::fmt::Display for TorrentStats {

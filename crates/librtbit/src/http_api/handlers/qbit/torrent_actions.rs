@@ -233,6 +233,21 @@ pub(super) async fn h_torrents_add(
     let api = &state.api_state.api;
     let mut had_error = false;
 
+    // Incomplete-download directory: `downloadPath`, else (unless
+    // `useDownloadPath=false`) the category's, then the session's.
+    let download_path = if extras.use_download_path == Some(false) {
+        None
+    } else {
+        extras.download_path.clone().or_else(|| {
+            let session = api.session();
+            category
+                .as_deref()
+                .and_then(|name| session.categories().get(name))
+                .and_then(|cat| cat.download_path)
+                .or_else(|| session.incomplete_folder())
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+    };
     let base_opts = || AddTorrentOptions {
         paused,
         // A stopped add is not checked until it is started or rechecked.
@@ -242,9 +257,32 @@ pub(super) async fn h_torrents_add(
         tags: tags.clone(),
         ratelimits,
         skip_hash_check: extras.skip_checking,
+        download_path: download_path.clone(),
+        auto_tmm: extras.auto_tmm,
         ..Default::default()
     };
-    let save_root = savepath.unwrap_or_else(|| api.api_output_folder());
+    // Automatic torrent management places the torrent by its category; an
+    // explicit save path turns it off, as upstream does.
+    let auto_tmm = extras
+        .auto_tmm
+        .unwrap_or_else(|| savepath.is_none() && api.session().auto_tmm_default());
+    let category_root = auto_tmm
+        .then(|| {
+            category
+                .as_deref()
+                .and_then(|name| api.session().categories().get(name))
+                .and_then(|cat| cat.save_path)
+                .map(|p| {
+                    crate::session::expand_folder_template(&p, category.as_deref())
+                        .to_string_lossy()
+                        .into_owned()
+                })
+        })
+        .flatten();
+    let save_root = match savepath {
+        Some(path) if !auto_tmm => path,
+        _ => category_root.unwrap_or_else(|| api.api_output_folder()),
+    };
 
     for url in urls {
         let mut opts = base_opts();
@@ -944,12 +982,16 @@ pub(super) async fn h_torrents_set_auto_management(
     State(state): State<Arc<QbitState>>,
     body: Bytes,
 ) -> impl IntoResponse {
-    set_torrent_boolean(&state, &body, |shared, enabled| {
-        shared
-            .auto_management
-            .store(enabled, std::sync::atomic::Ordering::Relaxed);
-    })
-    .await;
+    let form: SetBooleanForm = serde_urlencoded::from_bytes(&body).unwrap_or_default();
+    let api = &state.api_state.api;
+    let enabled = form.value.eq_ignore_ascii_case("true");
+    for idx in resolve_hashes(api, &form.hashes) {
+        if let Ok(handle) = api.mgr_handle(idx)
+            && let Err(error) = api.session().set_auto_management(&handle, enabled).await
+        {
+            warn!(%error, "qbit compat: automatic management move failed");
+        }
+    }
     (StatusCode::OK, "Ok.")
 }
 

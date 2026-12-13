@@ -98,7 +98,7 @@ pub const SUPPORTED_SCHEMES: [&str; 4] = ["http:", "https:", "magnet:", "file:"]
 
 pub type TorrentId = usize;
 
-fn expand_folder_template(folder: &Path, category: Option<&str>) -> PathBuf {
+pub(crate) fn expand_folder_template(folder: &Path, category: Option<&str>) -> PathBuf {
     let folder = folder.to_string_lossy();
     if !folder.contains("{category}") {
         return PathBuf::from(folder.as_ref());
@@ -223,6 +223,10 @@ pub struct Session {
     pub(crate) fastresume_validation_denom: Option<u32>,
     // Move-on-complete: destination folder for finished torrents
     completed_folder: RwLock<Option<PathBuf>>,
+    // Keep incomplete torrents here; they move to their save path on completion.
+    incomplete_folder: RwLock<Option<PathBuf>>,
+    // Automatic torrent management default for new torrents.
+    auto_tmm_default: std::sync::atomic::AtomicBool,
 
     // Run once per torrent when it finishes downloading.
     on_complete: RwLock<OnCompleteHook>,
@@ -507,6 +511,8 @@ impl Session {
             let mut pending_network: Option<NetworkSettings> = None;
             let mut saved_advanced = AdvancedSettings::default();
             let mut restored_on_complete = OnCompleteHook::default();
+            let mut incomplete_folder: Option<PathBuf> = None;
+            let mut auto_tmm_default = false;
             let mut restored_bans: HashSet<IpAddr> = HashSet::new();
             let mut restored_downloads = DownloadsSettings::default();
             if let Some(p) = persistence.as_ref() {
@@ -530,6 +536,8 @@ impl Session {
                         if let Some(hook) = settings.on_complete {
                             restored_on_complete = hook;
                         }
+                        incomplete_folder = settings.incomplete_folder;
+                        auto_tmm_default = settings.auto_tmm_default.unwrap_or(false);
                         restored_bans = settings
                             .banned_peers
                             .iter()
@@ -907,6 +915,8 @@ impl Session {
                 category_manager,
                 tag_manager,
                 completed_folder: RwLock::new(resolved_completed_folder),
+                incomplete_folder: RwLock::new(incomplete_folder),
+                auto_tmm_default: std::sync::atomic::AtomicBool::new(auto_tmm_default),
                 on_complete: RwLock::new(restored_on_complete),
                 max_active_downloads: AtomicUsize::new(max_active_downloads),
                 max_active_seeds: AtomicUsize::new(max_active_seeds),
@@ -1541,6 +1551,9 @@ impl Session {
             }
         }
 
+        let defaults_placed = opts.output_folder.is_none()
+            && opts.sub_folder.is_none()
+            && opts.output_folder_root.is_none();
         let default_output_folder =
             expand_folder_template(&self.output_folder.read().clone(), opts.category.as_deref());
         let category_save_path = opts
@@ -1590,6 +1603,44 @@ impl Session {
                 .ancestors()
                 .nth(name.components().count())
                 .map(Path::to_path_buf);
+        }
+
+        // Incomplete-download directory: an explicit one wins; otherwise, for
+        // a torrent placed by the defaults, the category's, then the
+        // session's. Data already at the save path stays there.
+        let download_root = opts
+            .download_path
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                if !defaults_placed {
+                    return None;
+                }
+                opts.category
+                    .as_deref()
+                    .and_then(|name| self.category_manager.get(name))
+                    .and_then(|cat| cat.download_path)
+                    .or_else(|| self.incomplete_folder())
+            })
+            .map(|p| expand_folder_template(&p, opts.category.as_deref()));
+        let mut output_folder = output_folder;
+        let mut pending_save_path = None;
+        let download_path = download_root.clone();
+        if let Some(root) = download_root {
+            let has_data = metadata
+                .file_infos
+                .iter()
+                .any(|fi| !fi.attrs.padding && output_folder.join(&fi.relative_filename).exists());
+            if !has_data {
+                let sub = self
+                    .get_default_subfolder_for_torrent(&metadata.info, name.as_deref())?
+                    .unwrap_or_default();
+                let staged = root.join(sub);
+                if staged != output_folder {
+                    pending_save_path = Some(std::mem::replace(&mut output_folder, staged));
+                }
+            }
         }
 
         if opts.list_only {
@@ -1667,9 +1718,14 @@ impl Session {
                 ratelimit_override: RwLock::new(opts.ratelimits),
                 name_override: RwLock::new(None),
                 comment_override: RwLock::new(None),
-                auto_management: std::sync::atomic::AtomicBool::new(false),
+                auto_management: std::sync::atomic::AtomicBool::new(
+                    opts.auto_tmm.unwrap_or_else(|| self.auto_tmm_default()),
+                ),
                 super_seeding: std::sync::atomic::AtomicBool::new(false),
                 output_folder_override: RwLock::new(output_folder),
+                download_path: RwLock::new(download_path),
+                pending_save_path: RwLock::new(pending_save_path),
+                move_progress: parking_lot::Mutex::new(None),
                 tracker_status,
                 added_on: opts.added_on.unwrap_or_else(|| {
                     std::time::SystemTime::now()
@@ -1946,13 +2002,265 @@ impl Session {
     /// Relocate a torrent's files under `new_root`. A live torrent is paused
     /// for the move (so no writes race it) and resumed afterwards; the new
     /// location is persisted.
+    ///
+    /// On one filesystem the files are renamed. Across filesystems they are
+    /// copied, checked by size, the storage is re-opened at the new root and
+    /// only then are the sources deleted, so no recheck is needed. Progress
+    /// shows in the stats as `moving` while the move runs.
     pub async fn set_location(
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
         new_root: PathBuf,
     ) -> anyhow::Result<()> {
-        self.with_writes_paused(handle, |h| h.set_location(new_root))
+        if handle.output_folder() == new_root {
+            return Ok(());
+        }
+        let total_bytes = handle
+            .with_metadata(|m| m.info.lengths().total_length())
+            .unwrap_or_default();
+        {
+            let mut progress = handle.shared().move_progress.lock();
+            if progress.is_some() {
+                bail!("the torrent's storage is already being moved");
+            }
+            *progress = Some(crate::torrent_state::stats::MoveProgress {
+                destination: new_root.clone(),
+                total_bytes,
+                moved_bytes: 0,
+            });
+        }
+        struct ClearProgress<'a>(&'a ManagedTorrentHandle);
+        impl Drop for ClearProgress<'_> {
+            fn drop(&mut self) {
+                *self.0.shared().move_progress.lock() = None;
+            }
+        }
+        let _clear = ClearProgress(handle);
+
+        let was_live = handle.live().is_some();
+        if was_live {
+            handle.pause()?;
+        }
+        let result = self.relocate_stopped(handle, new_root).await;
+        if was_live {
+            let peer_rx = self.make_peer_rx_managed_torrent(handle, true);
+            if let Err(error) = handle.start(peer_rx, false) {
+                warn!(?error, "error resuming torrent after moving its files");
+            }
+        }
+        if result.is_ok() {
+            self.try_update_persistence_metadata(handle).await;
+        }
+        result
+    }
+
+    /// Like [`Self::set_location`], but returns once the move has started when
+    /// it has to copy across filesystems; the copy then runs in the
+    /// background. A same-filesystem move still completes before returning.
+    pub async fn spawn_set_location(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        new_root: PathBuf,
+    ) -> anyhow::Result<()> {
+        if handle.shared().move_progress.lock().is_some() {
+            bail!("the torrent's storage is already being moved");
+        }
+        if same_filesystem(&handle.output_folder(), &new_root) {
+            return self.set_location(handle, new_root).await;
+        }
+        let session = self.clone();
+        let handle = handle.clone();
+        let id = handle.id();
+        self.spawn(
+            debug_span!(parent: self.rs(), "move_storage", id),
+            "move_storage",
+            async move {
+                if let Err(e) = session.set_location(&handle, new_root).await {
+                    error!(id, "error moving torrent storage: {e:#}");
+                }
+                Ok(())
+            },
+        );
+        Ok(())
+    }
+
+    /// Move a stopped torrent's files to `new_root`: a rename when possible,
+    /// else copy, verify, re-open and delete.
+    async fn relocate_stopped(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        new_root: PathBuf,
+    ) -> anyhow::Result<()> {
+        #[cfg(test)]
+        let skip_rename = self
+            .force_copy_fallback
+            .load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let skip_rename = false;
+        if !skip_rename {
+            match handle.set_location(new_root.clone()) {
+                Ok(()) => return Ok(()),
+                Err(e) if !is_cross_device(&e) => return Err(e),
+                Err(e) => debug!("rename across filesystems failed ({e:#}), copying instead"),
+            }
+        }
+        self.copy_relocate(handle, new_root).await
+    }
+
+    async fn copy_relocate(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        dest_base: PathBuf,
+    ) -> anyhow::Result<()> {
+        let id = handle.id();
+        let current_output = handle.output_folder();
+        let metadata = handle
+            .metadata
+            .load_full()
+            .context("torrent metadata not loaded")?;
+
+        // Directories this move creates, outermost first, so a rollback can
+        // remove them (only if empty) without touching pre-existing ones.
+        let mut created_dirs: Vec<PathBuf> = Vec::new();
+        create_dir_all_tracked(&dest_base, &mut created_dirs)
             .await
+            .with_context(|| format!("error creating directory {dest_base:?}"))?;
+
+        // Resolve what is actually on disk for each file: an incomplete file
+        // lives under `<name>.part`. Every non-padding file is moved, selected
+        // or not, since a shared piece can put data in an unselected file.
+        let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
+        // `.part` files left next to a finished file of the same name. The
+        // final file wins; the stale `.part` is removed with the sources.
+        let mut stale_parts: Vec<PathBuf> = Vec::new();
+        for fi in metadata.file_infos.iter() {
+            if fi.attrs.padding {
+                continue;
+            }
+            let full = current_output.join(&fi.relative_filename);
+            let part = crate::storage::filesystem::part_path(&full);
+            let src = if tokio::fs::try_exists(&full).await.unwrap_or(false) {
+                if tokio::fs::try_exists(&part).await.unwrap_or(false) {
+                    warn!(
+                        id,
+                        ?part,
+                        "both a file and a stale .part exist; moving the file, dropping the .part"
+                    );
+                    stale_parts.push(part);
+                }
+                full
+            } else if tokio::fs::try_exists(&part).await.unwrap_or(false) {
+                part
+            } else {
+                debug!(id, ?full, "file is not on disk, not moving it");
+                continue;
+            };
+            let relative = src
+                .strip_prefix(&current_output)
+                .context("bug: file is outside the torrent's folder")?;
+            let dst = dest_base.join(relative);
+            moves.push((src, dst));
+        }
+
+        // Never overwrite a file already at the destination: the copy is
+        // created exclusively, so a clash fails the move and the rollback only
+        // removes files this move created.
+        let mut copied: Vec<PathBuf> = Vec::new();
+        let copy_result: anyhow::Result<()> = async {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut buf = vec![0u8; 1 << 20];
+            for (src, dst) in moves.iter() {
+                if let Some(parent) = dst.parent() {
+                    create_dir_all_tracked(parent, &mut created_dirs)
+                        .await
+                        .with_context(|| format!("error creating directory {parent:?}"))?;
+                }
+                let mut reader = tokio::fs::File::open(src)
+                    .await
+                    .with_context(|| format!("error opening {src:?}"))?;
+                let mut writer = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dst)
+                    .await
+                    .with_context(|| format!("error creating {dst:?} (does it already exist?)"))?;
+                copied.push(dst.clone());
+                loop {
+                    let n = reader
+                        .read(&mut buf)
+                        .await
+                        .with_context(|| format!("error reading {src:?}"))?;
+                    if n == 0 {
+                        break;
+                    }
+                    writer
+                        .write_all(&buf[..n])
+                        .await
+                        .with_context(|| format!("error writing {dst:?}"))?;
+                    if let Some(p) = handle.shared().move_progress.lock().as_mut() {
+                        p.moved_bytes += n as u64;
+                    }
+                }
+                writer
+                    .flush()
+                    .await
+                    .with_context(|| format!("error flushing {dst:?}"))?;
+                writer
+                    .sync_all()
+                    .await
+                    .with_context(|| format!("error syncing {dst:?}"))?;
+                // Verify: the copy must be as long as its source.
+                let src_len = tokio::fs::metadata(src).await?.len();
+                let dst_len = tokio::fs::metadata(dst).await?.len();
+                if src_len != dst_len {
+                    bail!("copy of {src:?} is {dst_len} bytes, expected {src_len}");
+                }
+            }
+            Ok(())
+        }
+        .await;
+        let reopen_result = match copy_result {
+            Ok(()) => handle.reopen_storage_at(dest_base.clone()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = reopen_result {
+            for dst in &copied {
+                let _ = tokio::fs::remove_file(dst).await;
+            }
+            // Deepest first; remove_dir only removes empty directories.
+            for dir in created_dirs.iter().rev() {
+                let _ = tokio::fs::remove_dir(dir).await;
+            }
+            return Err(e);
+        }
+
+        // The torrent now reads from `dest_base`; drop the old copies.
+        for (src, _) in moves.iter() {
+            if let Err(e) = tokio::fs::remove_file(src).await {
+                warn!(id, ?src, "error removing source file after copy: {e}");
+            }
+        }
+        for part in stale_parts.iter() {
+            if let Err(e) = tokio::fs::remove_file(part).await {
+                warn!(id, ?part, "error removing stale .part file: {e}");
+            }
+        }
+        // Best-effort prune of emptied source subdirectories, deepest first.
+        let mut dirs: std::collections::BTreeSet<PathBuf> = Default::default();
+        for fi in metadata.file_infos.iter() {
+            let mut dir = fi.relative_filename.parent();
+            while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
+                dirs.insert(d.to_owned());
+                dir = d.parent();
+            }
+        }
+        let mut dirs: Vec<_> = dirs.into_iter().collect();
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for d in dirs {
+            let _ = tokio::fs::remove_dir(current_output.join(d)).await;
+        }
+        info!(id, ?dest_base, "torrent storage copied to its new location");
+        Ok(())
     }
 
     /// Rename files within a torrent, as `(file_id, new_relative_path)`. Like
@@ -2221,6 +2529,28 @@ impl Session {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// The session-wide incomplete-download folder, if any.
+    pub fn incomplete_folder(&self) -> Option<PathBuf> {
+        self.incomplete_folder.read().clone()
+    }
+
+    /// Set the session-wide incomplete-download folder. Applies to torrents
+    /// added after the call.
+    pub fn set_incomplete_folder(&self, folder: Option<PathBuf>) {
+        *self.incomplete_folder.write() = folder;
+    }
+
+    /// Whether new torrents start with automatic torrent management on.
+    pub fn auto_tmm_default(&self) -> bool {
+        self.auto_tmm_default
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_auto_tmm_default(&self, enabled: bool) {
+        self.auto_tmm_default
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Set the completed folder (move-on-complete destination).
     pub fn set_completed_folder(&self, folder: Option<PathBuf>) {
         *self.completed_folder.write() = folder;
@@ -2249,6 +2579,8 @@ impl Session {
                 network,
                 advanced,
                 on_complete,
+                incomplete_folder: self.incomplete_folder(),
+                auto_tmm_default: Some(self.auto_tmm_default()),
                 banned_peers: self.banned_peers(),
                 downloads,
             })
@@ -2373,7 +2705,21 @@ impl Session {
                 };
                 session.try_update_persistence_metadata(&handle).await;
 
-                let completed_folder = session.completed_folder.read().clone();
+                // Kept in its download path: move to the save path now.
+                let pending = handle.shared().pending_save_path.read().clone();
+                let completed_folder = if let Some(save_path) = pending {
+                    info!(id, ?save_path, "torrent completed, moving from its download path");
+                    match session.set_location(&handle, save_path).await {
+                        Ok(()) => {
+                            *handle.shared().pending_save_path.write() = None;
+                            session.try_update_persistence_metadata(&handle).await;
+                        }
+                        Err(e) => error!(id, "error moving completed torrent to its save path: {e:#}"),
+                    }
+                    None
+                } else {
+                    session.completed_folder.read().clone()
+                };
                 if let Some(completed_folder) = completed_folder {
                     let category = handle.shared().category.read().clone();
                     let completed_folder =
@@ -2537,17 +2883,7 @@ impl Session {
                 same_fs_stale_parts.push(part);
             }
         }
-        #[cfg(test)]
-        let skip_relocation = self
-            .force_copy_fallback
-            .load(std::sync::atomic::Ordering::Relaxed);
-        #[cfg(not(test))]
-        let skip_relocation = false;
-        let relocated = if skip_relocation {
-            Err(anyhow::anyhow!("same-filesystem relocation skipped"))
-        } else {
-            self.set_location(handle, dest_base.clone()).await
-        };
+        let relocated = self.set_location(handle, dest_base.clone()).await;
         match relocated {
             Ok(()) => {
                 for part in same_fs_stale_parts.iter() {
@@ -2571,163 +2907,10 @@ impl Session {
                     );
                 }
                 info!(id, ?dest_base, "completed torrent moved successfully");
-                return Ok(());
-            }
-            Err(e) => {
-                debug!(
-                    id,
-                    "in-place relocation failed ({e:#}), falling back to copy+delete"
-                );
-            }
-        }
-
-        // Cross-device fallback: copy every file under `dest_base` first (the
-        // sources stay in place), then re-open the torrent's storage there, and
-        // only then delete the sources. The torrent keeps seeding from the new
-        // files with no restart, and any failure before the re-open leaves the
-        // old location (and its files) untouched.
-        // Directories this move creates, outermost first, so a rollback can
-        // remove them (only if empty) without touching pre-existing ones.
-        let mut created_dirs: Vec<PathBuf> = Vec::new();
-        create_dir_all_tracked(&dest_base, &mut created_dirs)
-            .await
-            .with_context(|| format!("error creating completed directory {dest_base:?}"))?;
-
-        // Resolve what is actually on disk for each file. The metadata already
-        // carries renamed paths (rename_files rewrites `relative_filename`), but
-        // an incomplete file lives under `<name>.part`. Every non-padding file
-        // is moved, selected or not: storage writes each chunk into every file
-        // it spans, so an unselected (only_files) file can hold data of a piece
-        // that a selected file shares and that counts as have. Only files that
-        // are missing under both names are skipped.
-        let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
-        // `.part` files left next to a finished file of the same name. The
-        // final file wins; the stale `.part` is removed with the sources.
-        let mut stale_parts: Vec<PathBuf> = Vec::new();
-        for fi in metadata.file_infos.iter() {
-            if fi.attrs.padding {
-                continue;
-            }
-            let full = current_output.join(&fi.relative_filename);
-            let src = if tokio::fs::try_exists(&full).await.unwrap_or(false) {
-                let part = crate::storage::filesystem::part_path(&full);
-                if tokio::fs::try_exists(&part).await.unwrap_or(false) {
-                    warn!(
-                        id,
-                        ?part,
-                        "both a file and a stale .part exist; moving the file, dropping the .part"
-                    );
-                    stale_parts.push(part);
-                }
-                full
-            } else {
-                let part = crate::storage::filesystem::part_path(&full);
-                if tokio::fs::try_exists(&part).await.unwrap_or(false) {
-                    part
-                } else {
-                    warn!(id, ?full, "file is not on disk, not moving it");
-                    continue;
-                }
-            };
-            let relative = src
-                .strip_prefix(&current_output)
-                .context("bug: file is outside the torrent's folder")?;
-            let dst = dest_base.join(relative);
-            moves.push((src, dst));
-        }
-
-        // Never overwrite a file already at the destination: the copy is
-        // created exclusively, so a clash fails the move and the rollback only
-        // removes files this move created.
-        let mut copied: Vec<PathBuf> = Vec::new();
-        let copy_result: anyhow::Result<()> = async {
-            for (src, dst) in moves.iter() {
-                if let Some(parent) = dst.parent() {
-                    create_dir_all_tracked(parent, &mut created_dirs)
-                        .await
-                        .with_context(|| format!("error creating directory {parent:?}"))?;
-                }
-                let mut reader = tokio::fs::File::open(src)
-                    .await
-                    .with_context(|| format!("error opening {src:?}"))?;
-                let mut writer = tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(dst)
-                    .await
-                    .with_context(|| format!("error creating {dst:?} (does it already exist?)"))?;
-                copied.push(dst.clone());
-                tokio::io::copy(&mut reader, &mut writer)
-                    .await
-                    .with_context(|| format!("error copying {src:?} to {dst:?}"))?;
-                tokio::io::AsyncWriteExt::flush(&mut writer)
-                    .await
-                    .with_context(|| format!("error flushing {dst:?}"))?;
-                writer
-                    .sync_all()
-                    .await
-                    .with_context(|| format!("error syncing {dst:?}"))?;
-            }
-            Ok(())
-        }
-        .await;
-        let reopen_result = match copy_result {
-            Ok(()) => {
-                self.with_writes_paused(handle, |h| h.reopen_storage_at(dest_base.clone()))
-                    .await
+                Ok(())
             }
             Err(e) => Err(e),
-        };
-        if let Err(e) = reopen_result {
-            for dst in &copied {
-                let _ = tokio::fs::remove_file(dst).await;
-            }
-            // Deepest first; remove_dir only removes empty directories.
-            for dir in created_dirs.iter().rev() {
-                let _ = tokio::fs::remove_dir(dir).await;
-            }
-            return Err(e);
         }
-
-        // The torrent now reads from `dest_base` and the new location is
-        // persisted; drop the old copies.
-        for (src, _) in moves.iter() {
-            if let Err(e) = tokio::fs::remove_file(src).await {
-                warn!(id, ?src, "error removing source file after copy: {e}");
-            }
-        }
-        for part in stale_parts.iter() {
-            if let Err(e) = tokio::fs::remove_file(part).await {
-                warn!(id, ?part, "error removing stale .part file: {e}");
-            }
-        }
-        // Best-effort prune of emptied source subdirectories, deepest first.
-        let mut dirs: std::collections::BTreeSet<PathBuf> = Default::default();
-        for fi in metadata.file_infos.iter() {
-            let mut dir = fi.relative_filename.parent();
-            while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
-                dirs.insert(d.to_owned());
-                dir = d.parent();
-            }
-        }
-        let mut dirs: Vec<_> = dirs.into_iter().collect();
-        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-        for d in dirs {
-            let _ = tokio::fs::remove_dir(current_output.join(d)).await;
-        }
-        if current_output != session_output
-            && let Err(e) = tokio::fs::remove_dir(&current_output).await
-        {
-            debug!(
-                id,
-                ?current_output,
-                "could not remove source directory (may not be empty): {e}"
-            );
-        }
-
-        info!(id, ?dest_base, "completed torrent moved successfully");
-
-        Ok(())
     }
 
     pub fn listen_addr(&self) -> Option<SocketAddr> {
@@ -2770,16 +2953,26 @@ impl Session {
 
         *handle.shared().category.write() = category;
 
-        if let Some(target) = target_dir {
-            let current = handle.output_folder();
-            let subfolder = handle
-                .with_metadata(|m| self.get_default_subfolder_for_torrent(&m.info, None))
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten();
-            let dest = target.join(subfolder.unwrap_or_default());
+        // A category with a save path moves the torrent there; under
+        // automatic management a category without one means the default folder.
+        let auto = handle
+            .shared()
+            .auto_management
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let dest = match target_dir {
+            Some(target) => Some(target.join(self.torrent_subfolder(&handle))),
+            None if auto => Some(self.auto_managed_save_path(&handle)),
+            None => None,
+        };
+        if let Some(dest) = dest {
+            let current = handle
+                .shared()
+                .pending_save_path
+                .read()
+                .clone()
+                .unwrap_or_else(|| handle.output_folder());
             if current != dest
-                && let Err(e) = self.set_location(&handle, dest).await
+                && let Err(e) = self.set_save_path(&handle, dest).await
             {
                 warn!(?e, "category relocation failed; reverting category");
                 *handle.shared().category.write() = old_category;
@@ -2787,6 +2980,126 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// The torrent's folder name under a save path or download path: the
+    /// default subfolder for a multi-file torrent, empty otherwise.
+    fn torrent_subfolder(&self, handle: &ManagedTorrentHandle) -> PathBuf {
+        handle
+            .with_metadata(|m| self.get_default_subfolder_for_torrent(&m.info, None))
+            .ok()
+            .and_then(|r| r.ok())
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Set (or with `None`, clear) the torrent's incomplete-download
+    /// directory. An unfinished torrent moves there now and on to its save
+    /// path when it completes; clearing it moves the data back to the save
+    /// path. A finished torrent only records the setting.
+    pub async fn set_download_path(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        path: Option<PathBuf>,
+    ) -> anyhow::Result<()> {
+        let finished = handle.stats().finished;
+        *handle.shared().download_path.write() = path.clone();
+        if !finished {
+            let pending = handle.shared().pending_save_path.read().clone();
+            match path {
+                Some(root) => {
+                    let dest = root.join(self.torrent_subfolder(handle));
+                    let save_path = pending.unwrap_or_else(|| handle.output_folder());
+                    if dest != handle.output_folder() {
+                        self.set_location(handle, dest).await?;
+                    }
+                    *handle.shared().pending_save_path.write() = Some(save_path);
+                }
+                None => {
+                    if let Some(save_path) = pending {
+                        self.set_location(handle, save_path).await?;
+                        *handle.shared().pending_save_path.write() = None;
+                    }
+                }
+            }
+        }
+        self.try_update_persistence_metadata(handle).await;
+        Ok(())
+    }
+
+    /// Change the torrent's save path. While it waits in its download path
+    /// this only retargets the move on completion; otherwise the data moves.
+    pub async fn set_save_path(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        new_root: PathBuf,
+    ) -> anyhow::Result<()> {
+        let waiting = handle.shared().pending_save_path.read().is_some();
+        if waiting && !handle.stats().finished {
+            *handle.shared().pending_save_path.write() = Some(new_root);
+            self.try_update_persistence_metadata(handle).await;
+            return Ok(());
+        }
+        self.set_location(handle, new_root).await
+    }
+
+    /// Where automatic torrent management puts this torrent: its category's
+    /// save path (else the session's default folder) plus its subfolder.
+    fn auto_managed_save_path(&self, handle: &ManagedTorrentHandle) -> PathBuf {
+        let category = handle.shared().category.read().clone();
+        let base = category
+            .as_deref()
+            .and_then(|name| self.category_manager.get(name))
+            .and_then(|cat| cat.save_path)
+            .unwrap_or_else(|| self.output_folder.read().clone());
+        expand_folder_template(&base, category.as_deref()).join(self.torrent_subfolder(handle))
+    }
+
+    /// Turn automatic torrent management on or off. Turning it on moves the
+    /// data to the path its category implies.
+    pub async fn set_auto_management(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        enabled: bool,
+    ) -> anyhow::Result<()> {
+        handle
+            .shared()
+            .auto_management
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        if enabled {
+            let dest = self.auto_managed_save_path(handle);
+            self.set_save_path(handle, dest).await?;
+        }
+        self.try_update_persistence_metadata(handle).await;
+        Ok(())
+    }
+
+    /// After a category's save path changed: move every auto-managed torrent
+    /// in it to the new path. Returns the first error after trying them all.
+    pub async fn relocate_category_torrents(
+        self: &Arc<Self>,
+        category: &str,
+    ) -> anyhow::Result<()> {
+        let handles: Vec<ManagedTorrentHandle> = self.with_torrents(|torrents| {
+            torrents
+                .filter(|(_, h)| {
+                    h.shared().category.read().as_deref() == Some(category)
+                        && h.shared()
+                            .auto_management
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                })
+                .map(|(_, h)| h.clone())
+                .collect()
+        });
+        let mut first_error = None;
+        for handle in handles {
+            let dest = self.auto_managed_save_path(&handle);
+            if let Err(e) = self.set_save_path(&handle, dest).await {
+                warn!(id = handle.id(), "auto-managed relocation failed: {e:#}");
+                first_error.get_or_insert(e);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
     }
 
     pub fn tags(&self) -> &TagManager {
@@ -2827,6 +3140,34 @@ impl Session {
 /// Ok only when nothing exists at `path`. An existing entry and any probe
 /// failure other than NotFound (e.g. permission denied) both refuse the move,
 /// each with its real cause.
+/// Whether an error chain carries a cross-device (EXDEV) rename failure.
+fn is_cross_device(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::CrossesDevices)
+    })
+}
+
+/// Whether `a` and `b` (or their nearest existing ancestors) are on one
+/// filesystem. Unknown counts as different.
+fn same_filesystem(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dev = |p: &Path| {
+            p.ancestors()
+                .find_map(|a| std::fs::metadata(a).ok())
+                .map(|m| m.dev())
+        };
+        matches!((dev(a), dev(b)), (Some(x), Some(y)) if x == y)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
 async fn ensure_destination_absent(path: &Path) -> anyhow::Result<()> {
     match tokio::fs::symlink_metadata(path).await {
         Ok(_) => anyhow::bail!("{path:?} already exists"),

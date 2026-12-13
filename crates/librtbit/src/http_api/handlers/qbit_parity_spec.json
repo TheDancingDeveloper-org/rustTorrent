@@ -1129,8 +1129,8 @@
     {
       "endpoint": "torrents/setAutoManagement",
       "method": "POST",
-      "status": "partial",
-      "notes": "Persists the per-torrent auto-management flag and reports it in torrents/info auto_tmm.",
+      "status": "full",
+      "notes": "Persists the flag (auto_tmm in torrents/info). Turning it on moves the data to the category's save path (else the default folder); editCategory with a new savePath moves every auto-managed torrent in the category. New torrents default to the auto_tmm_enabled preference.",
       "response": {
         "content": "text"
       }
@@ -1164,7 +1164,11 @@
     {
       "endpoint": "torrents/setDownloadPath",
       "method": "POST",
-      "status": "missing"
+      "status": "full",
+      "notes": "Sets the per-torrent incomplete-download directory (id/path); an unfinished torrent moves there and on to its save path when it completes. An empty path clears it and moves the data back. Persisted; reported as download_path in torrents/info.",
+      "response": {
+        "content": "text"
+      }
     },
     {
       "endpoint": "torrents/setForceStart",
@@ -1179,7 +1183,7 @@
       "endpoint": "torrents/setLocation",
       "method": "POST",
       "status": "partial",
-      "notes": "Moves all files to a new root; stopped-only (409 if running) and same-filesystem only (cross-device rejected). Not persisted across restarts.",
+      "notes": "Moves all files to a new root, live or stopped. Same filesystem: rename. Across filesystems: copied, size-verified and deleted in the background with the torrent's I/O paused, reported as state moving; no recheck. The new location is persisted.",
       "response": {
         "content": "text"
       }
@@ -1193,8 +1197,8 @@
     {
       "endpoint": "torrents/setSavePath",
       "method": "POST",
-      "status": "partial",
-      "notes": "Alias of setLocation (id/path form): stopped-only, same-filesystem move. Not persisted across restarts.",
+      "status": "full",
+      "notes": "Like setLocation (id/path form); a torrent still in its download path only has its save path retargeted. Persisted.",
       "response": {
         "content": "text"
       }

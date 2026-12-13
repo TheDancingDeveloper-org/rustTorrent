@@ -413,6 +413,7 @@ struct QbitPreferences {
     save_path: String,
     temp_path_enabled: bool,
     temp_path: String,
+    auto_tmm_enabled: bool,
     max_connec: i32,
     max_connec_per_torrent: i32,
     max_uploads: i32,
@@ -465,6 +466,12 @@ struct SetPreferencesForm {
 struct SetPreferences {
     #[serde(default)]
     announce_port: Option<u16>,
+    #[serde(default)]
+    temp_path_enabled: Option<bool>,
+    #[serde(default)]
+    temp_path: Option<String>,
+    #[serde(default)]
+    auto_tmm_enabled: Option<bool>,
     #[serde(default)]
     queueing_enabled: Option<bool>,
     #[serde(default)]
@@ -672,7 +679,8 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
         .route("/setUploadLimit", post(h_torrents_set_upload_limit))
         .route("/setShareLimits", post(h_torrents_set_share_limits))
         .route("/setLocation", post(h_torrents_set_location))
-        .route("/setSavePath", post(h_torrents_set_location))
+        .route("/setSavePath", post(h_torrents_set_save_path))
+        .route("/setDownloadPath", post(h_torrents_set_download_path))
         .route("/setCategory", post(h_torrents_set_category))
         .route("/setComment", post(h_torrents_set_comment))
         .route("/setAutoManagement", post(h_torrents_set_auto_management))

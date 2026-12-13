@@ -78,12 +78,25 @@ pub async fn h_get_session_ratelimits(State(state): State<ApiState>) -> Result<i
 pub struct FoldersConfig {
     pub download_folder: String,
     pub completed_folder: Option<String>,
+    /// Keep incomplete torrents here; they move to their save path when done.
+    #[serde(default)]
+    pub incomplete_folder: Option<String>,
+    /// Automatic torrent management default for new torrents. Absent on a
+    /// write leaves it unchanged.
+    #[serde(default)]
+    pub auto_tmm_default: Option<bool>,
 }
 
 pub async fn h_get_folders(State(state): State<ApiState>) -> Result<impl IntoResponse> {
     Ok(Json(FoldersConfig {
         download_folder: state.api.api_output_folder(),
         completed_folder: state.api.api_completed_folder(),
+        incomplete_folder: state
+            .api
+            .session()
+            .incomplete_folder()
+            .map(|p| p.to_string_lossy().into_owned()),
+        auto_tmm_default: Some(state.api.session().auto_tmm_default()),
     }))
 }
 
@@ -93,7 +106,12 @@ pub async fn h_set_folders(
 ) -> axum::response::Response {
     match state
         .api
-        .api_set_folders(config.download_folder, config.completed_folder)
+        .api_set_folders(
+            config.download_folder,
+            config.completed_folder,
+            config.incomplete_folder,
+            config.auto_tmm_default,
+        )
         .await
     {
         Ok(()) => Json(EmptyJsonResponse {}).into_response(),

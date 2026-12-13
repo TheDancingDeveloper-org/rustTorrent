@@ -176,8 +176,12 @@ pub(super) async fn h_app_preferences(
 
     axum::Json(QbitPreferences {
         save_path,
-        temp_path_enabled: false,
-        temp_path: String::new(),
+        temp_path_enabled: session.incomplete_folder().is_some(),
+        temp_path: session
+            .incomplete_folder()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        auto_tmm_enabled: session.auto_tmm_default(),
         max_connec: -1,
         max_connec_per_torrent: -1,
         max_uploads: -1,
@@ -365,6 +369,27 @@ pub(super) async fn h_app_set_preferences(
                 warn!(%error, "qbit compat: error saving network settings");
             }
         }
+    }
+    let folders_changed = preferences.temp_path_enabled.is_some()
+        || preferences.temp_path.is_some()
+        || preferences.auto_tmm_enabled.is_some();
+    if let Some(enabled) = preferences.auto_tmm_enabled {
+        session.set_auto_tmm_default(enabled);
+    }
+    if preferences.temp_path_enabled.is_some() || preferences.temp_path.is_some() {
+        let enabled = preferences
+            .temp_path_enabled
+            .unwrap_or_else(|| session.incomplete_folder().is_some());
+        let path = preferences
+            .temp_path
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| session.incomplete_folder());
+        session.set_incomplete_folder(if enabled { path } else { None });
+    }
+    if folders_changed && let Err(error) = session.persist_session_settings().await {
+        warn!(%error, "qbit compat: error saving incomplete-folder settings");
     }
     if let Some(transport) = peer_transport
         && session.has_persistence()

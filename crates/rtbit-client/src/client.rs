@@ -287,6 +287,34 @@ impl Client {
         .await
     }
 
+    /// `POST /torrents/{id}/set_download_path`. Sets (or with `None` clears)
+    /// the incomplete-download directory.
+    pub async fn set_torrent_download_path(
+        &mut self,
+        id: u64,
+        path: Option<&str>,
+    ) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/set_download_path"),
+            &serde_json::json!({ "path": path }),
+        )
+        .await
+    }
+
+    /// `POST /torrents/{id}/set_auto_management`. Turning it on moves the
+    /// data to the category's save path.
+    pub async fn set_torrent_auto_management(
+        &mut self,
+        id: u64,
+        enabled: bool,
+    ) -> Result<(), Error> {
+        self.authed_post_json(
+            &format!("torrents/{id}/set_auto_management"),
+            &serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+    }
+
     /// `POST /torrents/{id}/rename`. Changes the torrent's display name.
     pub async fn rename_torrent(&mut self, id: u64, name: &str) -> Result<(), Error> {
         self.authed_post_json(

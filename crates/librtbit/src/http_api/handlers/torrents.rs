@@ -1093,6 +1093,9 @@ pub async fn h_create_torrent(
 pub struct CreateOrEditCategoryRequest {
     pub name: String,
     pub save_path: Option<PathBuf>,
+    /// Incomplete-download directory for the category's torrents.
+    #[serde(default)]
+    pub download_path: Option<PathBuf>,
     #[serde(default)]
     pub ratio_limit: Option<f64>,
     #[serde(default)]
@@ -1279,6 +1282,7 @@ pub async fn h_create_or_edit_category(
     State(state): State<ApiState>,
     axum::Json(req): axum::Json<CreateOrEditCategoryRequest>,
 ) -> Result<impl IntoResponse> {
+    let name = req.name.clone();
     state
         .api
         .api_create_or_edit_category(
@@ -1293,6 +1297,10 @@ pub async fn h_create_or_edit_category(
                 action: req.share_limit_action,
             },
         )
+        .await?;
+    state
+        .api
+        .api_set_category_download_path(&name, req.download_path)
         .await
         .map(axum::Json)
 }
@@ -1333,8 +1341,64 @@ pub async fn h_set_torrent_location(
     let location = PathBuf::from(location);
     state.api.validate_download_location(&location)?;
     let handle = state.api.mgr_handle(idx)?;
-    handle
-        .set_location(location)
+    // Live torrents move too; a cross-filesystem copy runs in the background
+    // and shows in the stats as `moving`.
+    state
+        .api
+        .session()
+        .spawn_set_location(&handle, location)
+        .await
+        .with_status(StatusCode::CONFLICT)?;
+    Ok(axum::Json(crate::api::EmptyJsonResponse::default()))
+}
+
+#[derive(Deserialize)]
+pub struct SetTorrentDownloadPathRequest {
+    /// The incomplete-download directory; `null` or empty clears it.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+pub async fn h_set_torrent_download_path(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<SetTorrentDownloadPathRequest>,
+) -> Result<impl IntoResponse> {
+    let path = req
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
+    if let Some(path) = &path {
+        state.api.validate_download_location(path)?;
+    }
+    let handle = state.api.mgr_handle(idx)?;
+    state
+        .api
+        .session()
+        .set_download_path(&handle, path)
+        .await
+        .with_status(StatusCode::CONFLICT)?;
+    Ok(axum::Json(crate::api::EmptyJsonResponse::default()))
+}
+
+#[derive(Deserialize)]
+pub struct SetAutoManagementRequest {
+    pub enabled: bool,
+}
+
+pub async fn h_set_torrent_auto_management(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<SetAutoManagementRequest>,
+) -> Result<impl IntoResponse> {
+    let handle = state.api.mgr_handle(idx)?;
+    state
+        .api
+        .session()
+        .set_auto_management(&handle, req.enabled)
+        .await
         .with_status(StatusCode::CONFLICT)?;
     Ok(axum::Json(crate::api::EmptyJsonResponse::default()))
 }

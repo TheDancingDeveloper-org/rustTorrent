@@ -302,6 +302,14 @@ pub fn make_api_router(state: ApiState) -> Router {
                 "/torrents/{id}/set_location",
                 post(torrents::h_set_torrent_location),
             )
+            .route(
+                "/torrents/{id}/set_download_path",
+                post(torrents::h_set_torrent_download_path),
+            )
+            .route(
+                "/torrents/{id}/set_auto_management",
+                post(torrents::h_set_torrent_auto_management),
+            )
             .route("/torrents/{id}/rename", post(torrents::h_rename_torrent))
             .route(
                 "/torrents/{id}/seed_limits",

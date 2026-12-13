@@ -22,6 +22,9 @@ pub(super) async fn h_categories(State(state): State<Arc<QbitState>>) -> impl In
                 QbitCategory {
                     name,
                     save_path,
+                    download_path: category
+                        .download_path
+                        .map(|path| path.to_string_lossy().into_owned()),
                     ratio_limit: category.ratio_limit.unwrap_or(-1.0),
                     seeding_time_limit: category
                         .seeding_time_limit
@@ -42,6 +45,10 @@ pub(super) struct CreateCategoryForm {
     pub(super) category: String,
     #[serde(default, alias = "savePath")]
     pub(super) save_path: String,
+    /// The incomplete-download directory. Absent leaves it unchanged; empty
+    /// clears it.
+    #[serde(default, alias = "downloadPath")]
+    pub(super) download_path: Option<String>,
     #[serde(default, alias = "ratioLimit")]
     pub(super) ratio_limit: Option<f64>,
     #[serde(default, alias = "seedingTimeLimit")]
@@ -112,8 +119,11 @@ async fn save_category(state: &QbitState, form: CreateCategoryForm) -> axum::res
         .categories()
         .get(&form.category)
         .and_then(|c| c.share_limit_action);
-    let save_path = (!form.save_path.is_empty()).then(|| form.save_path.into());
-    match state
+    let save_path: Option<std::path::PathBuf> =
+        (!form.save_path.is_empty()).then(|| form.save_path.into());
+    let name = form.category.clone();
+    let download_path = form.download_path.clone();
+    let result = state
         .api_state
         .api
         .api_create_or_edit_category(
@@ -130,11 +140,22 @@ async fn save_category(state: &QbitState, form: CreateCategoryForm) -> axum::res
                 action,
             },
         )
-        .await
-    {
-        Ok(_) => (StatusCode::OK, "Ok.").into_response(),
-        Err(error) => qbit_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        .await;
+    if let Err(error) = result {
+        return qbit_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
     }
+    if let Some(path) = download_path {
+        let path = (!path.trim().is_empty()).then(|| std::path::PathBuf::from(path));
+        if let Err(error) = state
+            .api_state
+            .api
+            .api_set_category_download_path(&name, path)
+            .await
+        {
+            return qbit_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+        }
+    }
+    (StatusCode::OK, "Ok.").into_response()
 }
 
 #[derive(Deserialize, Default)]

@@ -742,9 +742,19 @@ impl Api {
         &self,
         download_folder: String,
         completed_folder: Option<String>,
+        incomplete_folder: Option<String>,
+        auto_tmm_default: Option<bool>,
     ) -> Result<()> {
         self.api_set_output_folder(download_folder);
         self.api_set_completed_folder(completed_folder);
+        self.session.set_incomplete_folder(
+            incomplete_folder
+                .filter(|f| !f.trim().is_empty())
+                .map(PathBuf::from),
+        );
+        if let Some(enabled) = auto_tmm_default {
+            self.session.set_auto_tmm_default(enabled);
+        }
         self.session
             .persist_session_settings()
             .await
@@ -874,6 +884,9 @@ impl Api {
         limits: crate::session::ShareLimits,
     ) -> Result<EmptyJsonResponse> {
         let mgr = self.session.categories();
+        let old_save_path = mgr.get(&name).map(|c| c.save_path);
+        let category = name.clone();
+        let new_save_path = save_path.clone();
         if mgr.exists(&name) {
             mgr.edit(&name, save_path, limits)
                 .context("error editing category")?;
@@ -886,6 +899,31 @@ impl Api {
             .await
             .context("error persisting categories")?;
         self.session.policy_pass().await;
+        // Automatic torrent management: an edited save path moves the
+        // category's auto-managed torrents.
+        if let Some(old) = old_save_path
+            && old != new_save_path
+            && let Err(error) = self.session.relocate_category_torrents(&category).await
+        {
+            tracing::warn!(%error, category, "moving auto-managed torrents failed");
+        }
+        Ok(Default::default())
+    }
+
+    /// Set a category's incomplete-download directory (`None` clears it).
+    pub async fn api_set_category_download_path(
+        &self,
+        name: &str,
+        path: Option<PathBuf>,
+    ) -> Result<EmptyJsonResponse> {
+        self.session
+            .categories()
+            .set_download_path(name, path)
+            .context("error setting category download path")?;
+        self.session
+            .persist_categories()
+            .await
+            .context("error persisting categories")?;
         Ok(Default::default())
     }
 
