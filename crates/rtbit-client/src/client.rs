@@ -639,12 +639,56 @@ impl Client {
         .await
     }
 
-    /// `POST /session/network`. Saved for the next start; see
-    /// [`NetworkSettings`](crate::types::NetworkSettings) for the fields that
-    /// also apply at once.
-    /// The daemon answers 409 when session persistence is off.
+    /// `POST /session/network`. Saved for the next start; the fields of
+    /// [`NetworkSettings`](crate::types::NetworkSettings) that say so also apply
+    /// at once. The daemon answers 409 when a field that needs a restart is set
+    /// and session persistence is off.
     pub async fn set_network(&mut self, body: &crate::types::NetworkSettings) -> Result<(), Error> {
         self.authed_post_json("session/network", body).await
+    }
+
+    /// Switch uploading off or on for the whole session, at once.
+    pub async fn set_upload_disabled(&mut self, disabled: bool) -> Result<(), Error> {
+        self.set_network(&crate::types::NetworkSettings {
+            disable_upload: Some(disabled),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Switch trackers off or on for the whole session, at once.
+    pub async fn set_trackers_disabled(&mut self, disabled: bool) -> Result<(), Error> {
+        self.set_network(&crate::types::NetworkSettings {
+            disable_trackers: Some(disabled),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Force a tracker refresh interval (30 to 86400 seconds), or let trackers
+    /// decide with `None`.
+    pub async fn set_tracker_interval(&mut self, secs: Option<u64>) -> Result<(), Error> {
+        self.set_network(&crate::types::NetworkSettings {
+            tracker_interval_secs: Some(secs.unwrap_or(0)),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Turn the UPnP media server on or off. `friendly_name` renames it (`""`
+    /// is the default name); `None` keeps the name. The daemon answers 400 when
+    /// its HTTP API listens on localhost only.
+    pub async fn set_upnp_server(
+        &mut self,
+        enabled: bool,
+        friendly_name: Option<&str>,
+    ) -> Result<(), Error> {
+        self.set_network(&crate::types::NetworkSettings {
+            upnp_server_enabled: Some(enabled),
+            upnp_server_friendly_name: friendly_name.map(str::to_owned),
+            ..Default::default()
+        })
+        .await
     }
 
     /// `GET /session/network/interfaces`: the OS interfaces, for the bind dropdown.

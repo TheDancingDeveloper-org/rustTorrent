@@ -146,7 +146,11 @@ pub struct Session {
     /// Rebuilt on a rebind, so it binds to the new interface.
     reqwest_client: parking_lot::RwLock<reqwest::Client>,
     udp_tracker_client: parking_lot::RwLock<Option<UdpTrackerClient>>,
-    disable_trackers: bool,
+    /// Tracker switch and forced interval, watched by every announce loop.
+    tracker_policy: tokio::sync::watch::Sender<tracker_comms::TrackerPolicy>,
+    /// Set once the HTTP server is up (see [`crate::upnp_media_server`]).
+    #[cfg(all(feature = "http-api", feature = "upnp-serve-adapter"))]
+    pub(crate) upnp_server: std::sync::OnceLock<Arc<crate::upnp_media_server::UpnpMediaServer>>,
 
     // Lifecycle management
     cancellation_token: CancellationToken,
@@ -221,8 +225,8 @@ pub struct Session {
     root_span: Option<tracing::Span>,
 
     // Feature flags
-    #[cfg(feature = "disable-upload")]
-    _disable_upload: bool,
+    /// Shared with every torrent, so a change applies to running ones.
+    upload_disabled: Arc<std::sync::atomic::AtomicBool>,
     pub ipv4_only: bool,
     pub peer_limit: Option<usize>,
 
@@ -292,6 +296,15 @@ fn apply_network_settings(opts: &mut SessionOptions, net: &NetworkSettings) {
     }
     if let Some(anonymous) = net.anonymous_mode {
         opts.anonymous_mode = anonymous;
+    }
+    if let Some(disabled) = net.disable_upload {
+        opts.disable_upload = disabled;
+    }
+    if let Some(disabled) = net.disable_trackers {
+        opts.disable_trackers = disabled;
+    }
+    if let Some(interval) = net.tracker_interval() {
+        opts.force_tracker_interval = interval;
     }
 }
 
@@ -390,6 +403,21 @@ fn network_overrides(opts: &SessionOptions, net: &NetworkSettings) -> Vec<String
     if let Some(anonymous) = net.anonymous_mode.filter(|a| *a != opts.anonymous_mode) {
         out.push(format!("--anonymous-mode: {}", on_off(anonymous)));
     }
+    if let Some(disabled) = net.disable_upload.filter(|d| *d != opts.disable_upload) {
+        out.push(format!("--disable-upload: {}", on_off(disabled)));
+    }
+    if let Some(disabled) = net.disable_trackers.filter(|d| *d != opts.disable_trackers) {
+        out.push(format!("--disable-trackers: {}", on_off(disabled)));
+    }
+    if let Some(interval) = net
+        .tracker_interval()
+        .filter(|i| *i != opts.force_tracker_interval)
+    {
+        out.push(format!(
+            "--tracker-refresh-interval: {:?} -> {interval:?}",
+            opts.force_tracker_interval
+        ));
+    }
     out
 }
 
@@ -457,11 +485,6 @@ impl Session {
                 .unwrap_or_else(|| generate_azereus_style(*b"rQ", crate_version!()));
             let token = opts.cancellation_token.take().unwrap_or_default();
             let persist_interval = opts.persist_interval.unwrap_or(PERSIST_INTERVAL);
-
-            #[cfg(feature = "disable-upload")]
-            if opts.disable_upload {
-                warn!("uploading disabled");
-            }
 
             async fn persistence_factory(
                 opts: &SessionOptions,
@@ -577,17 +600,17 @@ impl Session {
             // back to them instead of stopping the daemon.
             let mut cli_listen = opts.listen.clone();
             let mut saved_network_status = None;
-            if let Some(net) = pending_network {
+            if let Some(net) = pending_network.as_ref() {
                 if opts.ignore_saved_network {
                     warn!(
                         "ignoring saved network settings (--ignore-saved-network); using the startup flags"
                     );
                     saved_network_status = Some(SavedNetworkStatus::Ignored);
                 } else {
-                    for change in network_overrides(&opts, &net) {
+                    for change in network_overrides(&opts, net) {
                         info!("saved network setting overrides the startup flag: {change}");
                     }
-                    apply_network_settings(&mut opts, &net);
+                    apply_network_settings(&mut opts, net);
                     saved_network_status = Some(SavedNetworkStatus::Applied);
                 }
             }
@@ -608,6 +631,10 @@ impl Session {
                     "uTP disabled: a proxy is configured and it only carries TCP; \
                      peer connections use TCP through the proxy"
                 );
+            }
+
+            if opts.disable_upload {
+                warn!("uploading disabled");
             }
 
             // The listener token is a child of the session token, but it is only
@@ -943,11 +970,15 @@ impl Session {
                 recheck_throttle,
                 ipv4_only: opts.ipv4_only,
                 trackers: opts.trackers,
-                disable_trackers: opts.disable_trackers,
+                tracker_policy: tokio::sync::watch::Sender::new(tracker_comms::TrackerPolicy {
+                    disabled: opts.disable_trackers,
+                    interval: opts.force_tracker_interval,
+                }),
+                #[cfg(all(feature = "http-api", feature = "upnp-serve-adapter"))]
+                upnp_server: Default::default(),
                 peer_limit: opts.peer_limit.or(Some(200)),
 
-                #[cfg(feature = "disable-upload")]
-                _disable_upload: opts.disable_upload,
+                upload_disabled: Arc::new(opts.disable_upload.into()),
                 blocklist: parking_lot::RwLock::new(blocklist),
                 ip_filter_text: parking_lot::RwLock::new(String::new()),
                 proxy_url: parking_lot::RwLock::new(proxy_url),
@@ -1721,8 +1752,7 @@ impl Session {
                         self.use_part_files
                             .load(std::sync::atomic::Ordering::Relaxed)
                     }),
-                    #[cfg(feature = "disable-upload")]
-                    _disable_upload: self._disable_upload,
+                    upload_disabled: self.upload_disabled.clone(),
                 },
                 connector: self.connector.clone(),
                 session: Arc::downgrade(self),
@@ -2577,7 +2607,7 @@ impl Session {
         };
         // Copy before the await. The proxy URL sits behind a non-Send lock.
         let proxy_url = self.proxy_url.read().clone();
-        let network = *self.pending_network.read();
+        let network = self.pending_network.read().clone();
         let advanced = Some(*self.saved_advanced.read()).filter(|a| !a.is_empty());
         let hook = self.on_complete_hook();
         let on_complete = if hook.is_enabled() { Some(hook) } else { None };
@@ -2621,7 +2651,7 @@ impl Session {
 
     /// Network settings saved for the next start, if any.
     pub fn pending_network(&self) -> Option<NetworkSettings> {
-        *self.pending_network.read()
+        self.pending_network.read().clone()
     }
 
     /// Forget every saved network setting, so the next start uses the
@@ -2645,7 +2675,7 @@ impl Session {
     /// next start; call [`Self::persist_session_settings`] to keep it.
     pub fn set_pending_network(&self, update: NetworkSettings) -> NetworkSettings {
         let mut guard = self.pending_network.write();
-        let mut merged = guard.unwrap_or_default();
+        let mut merged = guard.take().unwrap_or_default();
         if update.listen_ip.is_some() {
             merged.listen_ip = update.listen_ip;
         }
@@ -2676,7 +2706,22 @@ impl Session {
         if update.anonymous_mode.is_some() {
             merged.anonymous_mode = update.anonymous_mode;
         }
-        *guard = (!merged.is_empty()).then_some(merged);
+        if update.disable_upload.is_some() {
+            merged.disable_upload = update.disable_upload;
+        }
+        if update.disable_trackers.is_some() {
+            merged.disable_trackers = update.disable_trackers;
+        }
+        if update.tracker_interval_secs.is_some() {
+            merged.tracker_interval_secs = update.tracker_interval_secs;
+        }
+        if update.upnp_server_enabled.is_some() {
+            merged.upnp_server_enabled = update.upnp_server_enabled;
+        }
+        if update.upnp_server_friendly_name.is_some() {
+            merged.upnp_server_friendly_name = update.upnp_server_friendly_name;
+        }
+        *guard = (!merged.is_empty()).then(|| merged.clone());
         merged
     }
 
@@ -3309,7 +3354,18 @@ mod tests {
                 anonymous_mode: Some(true),
                 mixed_mode: Some(crate::MixedModeAlgorithm::PeerProportional),
                 announce_port: Some(51413),
+                disable_upload: Some(true),
+                disable_trackers: Some(true),
+                tracker_interval_secs: Some(90),
+                upnp_server_enabled: None,
+                upnp_server_friendly_name: None,
             },
+        );
+        assert!(opts.disable_upload);
+        assert!(opts.disable_trackers);
+        assert_eq!(
+            opts.force_tracker_interval,
+            Some(std::time::Duration::from_secs(90))
         );
         assert_eq!(opts.encryption, crate::EncryptionMode::Required);
         assert!(opts.anonymous_mode);

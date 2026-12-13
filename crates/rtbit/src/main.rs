@@ -465,7 +465,6 @@ struct Opts {
     ///
     /// Might be useful e.g. if rtbit upload consumes all your upload bandwidth and interferes
     /// with your other Internet usage.
-    #[cfg(feature = "disable-upload")]
     #[arg(long, env = "RTBIT_DISABLE_UPLOAD")]
     disable_upload: bool,
 
@@ -1218,7 +1217,6 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         fastresume: false,
         fastresume_validation_denom: None,
         cancellation_token: Some(cancel.clone()),
-        #[cfg(feature = "disable-upload")]
         disable_upload: opts.disable_upload,
         ratelimits: LimitsConfig {
             upload_bps: opts.ratelimit_upload_bps,
@@ -1232,6 +1230,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         fetch_allowlist: std::mem::take(&mut opts.fetch_allowlist),
         disable_local_service_discovery: opts.disable_local_peer_discovery,
         disable_trackers: opts.disable_trackers,
+        force_tracker_interval: opts.force_tracker_interval,
         trackers,
         peer_limit: opts.peer_limit,
         runtime_worker_threads: Some(opts.max_blocking_threads as usize),
@@ -1938,46 +1937,28 @@ async fn start_http_api(
     log_startup_banner(listen_addr, basic_auth_user.as_deref(), &startup);
     let http_api = HttpApi::new(api, Some(http_api_opts));
 
-    let mut upnp_server = {
-        match opts.enable_upnp_server {
-            true => {
-                if listen_addr.ip().is_loopback() {
-                    bail!(
-                        "cannot enable UPNP server as HTTP API listen addr is localhost. Change --http-api-listen-addr to start with 0.0.0.0"
-                    );
-                }
-                let server = session
-                    .make_upnp_adapter(
-                        opts.upnp_server_friendly_name.clone().unwrap_or_else(|| {
-                            format!("rtbit@{}", gethostname::gethostname().to_string_lossy())
-                        }),
-                        listen_addr.port(),
-                    )
-                    .await
-                    .context("error starting UPNP server")?;
-                Some(server)
-            }
-            false => None,
-        }
-    };
-
-    let upnp_router = upnp_server.as_mut().and_then(|s| s.take_router().ok());
-    let http_api_fut = http_api.make_http_api_and_run(listener, upnp_router);
+    // Always set up, so it can be switched on later through the API.
+    let upnp_router = session
+        .init_upnp_server(librtbit::upnp_media_server::UpnpMediaServerOptions {
+            http_listen_addr: listen_addr,
+            enabled: opts.enable_upnp_server,
+            friendly_name: opts.upnp_server_friendly_name.clone(),
+            default_friendly_name: format!(
+                "rtbit@{}",
+                gethostname::gethostname().to_string_lossy()
+            ),
+        })
+        .await
+        .context("error starting UPNP server")?;
+    let http_api_fut = http_api.make_http_api_and_run(listener, Some(upnp_router));
 
     Ok((listen_addr, async move {
-        let res = match upnp_server {
-            Some(srv) => {
-                let upnp_fut = srv.run_ssdp_forever();
-
-                tokio::select! {
-                    r = http_api_fut => r,
-                    r = upnp_fut => r
-                }
+        let res = tokio::select! {
+            _ = cancel.cancelled() => {
+                session.stop_upnp_server().await;
+                bail!(librtbit_core::spawn_utils::Cancelled)
             }
-            None => tokio::select! {
-                _ = cancel.cancelled() => bail!(librtbit_core::spawn_utils::Cancelled),
-                r = http_api_fut => r,
-            },
+            r = http_api_fut => r,
         };
         res.context("error running server")
     }))

@@ -32,7 +32,8 @@ pub struct RootDescriptionInputs<'a> {
 pub fn render_root_description_xml(input: &RootDescriptionInputs<'_>) -> String {
     format!(
         include_str!("resources/templates/root_desc.tmpl.xml"),
-        friendly_name = input.friendly_name,
+        // Set by the user, so it may hold markup characters.
+        friendly_name = quick_xml::escape::escape(input.friendly_name),
         manufacturer = input.manufacturer,
         model_name = input.model_name,
         unique_id = input.unique_id,

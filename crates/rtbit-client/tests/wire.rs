@@ -684,6 +684,56 @@ async fn network_set_posts_the_encryption_mode() {
 }
 
 #[tokio::test]
+async fn runtime_toggles_post_only_their_own_field() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("login.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    for body in [
+        serde_json::json!({"disable_upload": true}),
+        serde_json::json!({"disable_trackers": false}),
+        serde_json::json!({"tracker_interval_secs": 120}),
+        serde_json::json!({"tracker_interval_secs": 0}),
+        serde_json::json!({"upnp_server_enabled": true, "upnp_server_friendly_name": "Attic"}),
+        serde_json::json!({"upnp_server_enabled": false}),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/session/network"))
+            .and(body_json(body))
+            .and(header("authorization", "Bearer access-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let mut client = Client::new(server.uri()).unwrap();
+    client.login("ada", "secret").await.unwrap();
+    client.set_upload_disabled(true).await.unwrap();
+    client.set_trackers_disabled(false).await.unwrap();
+    client.set_tracker_interval(Some(120)).await.unwrap();
+    client.set_tracker_interval(None).await.unwrap();
+    client.set_upnp_server(true, Some("Attic")).await.unwrap();
+    client.set_upnp_server(false, None).await.unwrap();
+    server.verify().await;
+
+    // The running values decode; a daemon without them reads as the defaults.
+    let net: rtbit_client::NetworkConfig = serde_json::from_str(
+        r#"{"listen_ip":null,"listen_port":null,"dht_enabled":false,"pex_enabled":true,"lsd_enabled":false,"upnp_port_forward":false,"encryption":null,"disable_upload":true,"disable_trackers":true,"tracker_interval_secs":120,"upnp_server_enabled":true,"upnp_server_friendly_name":"Attic"}"#,
+    )
+    .unwrap();
+    assert!(net.disable_upload && net.disable_trackers && net.upnp_server_enabled);
+    assert_eq!(net.tracker_interval_secs, Some(120));
+    assert_eq!(net.upnp_server_friendly_name.as_deref(), Some("Attic"));
+    let old: rtbit_client::NetworkConfig = serde_json::from_str(&fixture("network.json")).unwrap();
+    assert!(!old.disable_upload && !old.disable_trackers && !old.upnp_server_enabled);
+    assert_eq!(old.tracker_interval_secs, None);
+}
+
+#[tokio::test]
 async fn network_save_without_persistence_is_a_daemon_error() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

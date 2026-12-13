@@ -82,12 +82,7 @@ impl Session {
             })
         };
 
-        apply_tracker_policy(
-            &mut trackers,
-            &self.trackers,
-            self.disable_trackers,
-            is_private,
-        );
+        apply_tracker_policy(&mut trackers, &self.trackers, is_private);
 
         let tracker_rx_stats = PeerRxTorrentInfo {
             info_hash,
@@ -104,6 +99,9 @@ impl Session {
             self.http_client(),
             self.udp_tracker_client.read().clone(),
             tracker_status,
+            // Loops start even while trackers are off: they stay parked and
+            // announce once the switch is back on.
+            self.tracker_policy.subscribe(),
         );
 
         let initial_peers_rx = if initial_peers.is_empty() {
@@ -212,12 +210,9 @@ impl Session {
 fn apply_tracker_policy(
     torrent_trackers: &mut Vec<url::Url>,
     session_trackers: &std::collections::HashSet<url::Url>,
-    disable_trackers: bool,
     is_private: bool,
 ) {
-    if disable_trackers {
-        torrent_trackers.clear();
-    } else if !is_private {
+    if !is_private {
         torrent_trackers.extend(session_trackers.iter().cloned());
     }
 }
@@ -240,7 +235,7 @@ mod tests {
         ];
         let session_trackers = HashSet::from([url("https://global.example/announce")]);
 
-        apply_tracker_policy(&mut torrent_trackers, &session_trackers, false, true);
+        apply_tracker_policy(&mut torrent_trackers, &session_trackers, true);
 
         assert_eq!(
             torrent_trackers,
@@ -256,19 +251,9 @@ mod tests {
         let mut torrent_trackers = vec![url("https://tracker.example/announce")];
         let session_trackers = HashSet::from([url("https://global.example/announce")]);
 
-        apply_tracker_policy(&mut torrent_trackers, &session_trackers, false, false);
+        apply_tracker_policy(&mut torrent_trackers, &session_trackers, false);
 
         assert!(torrent_trackers.contains(&url("https://tracker.example/announce")));
         assert!(torrent_trackers.contains(&url("https://global.example/announce")));
-    }
-
-    #[test]
-    fn disabling_trackers_clears_private_and_public_trackers() {
-        let mut torrent_trackers = vec![url("https://tracker.example/announce")];
-        let session_trackers = HashSet::from([url("https://global.example/announce")]);
-
-        apply_tracker_policy(&mut torrent_trackers, &session_trackers, true, true);
-
-        assert!(torrent_trackers.is_empty());
     }
 }

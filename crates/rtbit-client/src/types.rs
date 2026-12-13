@@ -923,6 +923,22 @@ pub struct NetworkConfig {
     /// Anonymous mode. An older daemon omits it (off).
     #[serde(default)]
     pub anonymous_mode: bool,
+    /// Nothing is shared with peers. An older daemon omits this and the four
+    /// fields below.
+    #[serde(default)]
+    pub disable_upload: bool,
+    /// No tracker is contacted.
+    #[serde(default)]
+    pub disable_trackers: bool,
+    /// Forced tracker refresh interval. `None`: trackers decide.
+    #[serde(default)]
+    pub tracker_interval_secs: Option<u64>,
+    /// Whether the UPnP media server is running.
+    #[serde(default)]
+    pub upnp_server_enabled: bool,
+    /// The media server name. `None` when the daemon has no media server.
+    #[serde(default)]
+    pub upnp_server_friendly_name: Option<String>,
     /// The interface peer, tracker and DHT sockets are bound to, or `None`
     /// for any. Changeable at runtime.
     #[serde(default)]
@@ -965,6 +981,11 @@ impl Default for NetworkConfig {
             peer_transport: None,
             mixed_mode: None,
             anonymous_mode: false,
+            disable_upload: false,
+            disable_trackers: false,
+            tracker_interval_secs: None,
+            upnp_server_enabled: false,
+            upnp_server_friendly_name: None,
             bind_device: None,
             bind_address: None,
             bind_status: None,
@@ -1004,6 +1025,22 @@ pub struct NetworkSettings {
     /// Anonymous mode. Applies at once and is saved for the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anonymous_mode: Option<bool>,
+    /// Share nothing with peers. Applies at once and is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_upload: Option<bool>,
+    /// Contact no tracker. Applies at once and is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_trackers: Option<bool>,
+    /// Forced tracker refresh interval, 30 to 86400; 0 lets trackers decide.
+    /// Applies at once and is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker_interval_secs: Option<u64>,
+    /// Run the UPnP media server. Applies at once and is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upnp_server_enabled: Option<bool>,
+    /// The media server name; `""` is the default. Applies at once and is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upnp_server_friendly_name: Option<String>,
     /// Interface to bind to; `""` means any. Applies at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bind_device: Option<String>,

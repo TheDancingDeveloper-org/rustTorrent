@@ -156,19 +156,13 @@ pub(crate) struct ManagedTorrentOptions {
     pub peer_limit: Option<usize>,
     /// Keep files under a `.part` name until they finish downloading.
     pub part_files: bool,
-    #[cfg(feature = "disable-upload")]
-    pub _disable_upload: bool,
+    /// The session switch, shared so a change reaches running torrents.
+    pub upload_disabled: Arc<AtomicBool>,
 }
 
 impl ManagedTorrentOptions {
-    #[cfg(feature = "disable-upload")]
     pub fn disable_upload(&self) -> bool {
-        self._disable_upload
-    }
-
-    #[cfg(not(feature = "disable-upload"))]
-    pub const fn disable_upload(&self) -> bool {
-        false
+        self.upload_disabled.load(Ordering::Relaxed)
     }
 }
 
