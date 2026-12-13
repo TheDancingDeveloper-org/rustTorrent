@@ -426,6 +426,8 @@ struct QbitPreferences {
     encryption: u32,
     /// 0 = TCP and uTP, 1 = TCP, 2 = uTP. A saved value applies at the next start.
     bittorrent_protocol: u32,
+    /// 0 = prefer TCP, 1 = peer proportional. Applies at once.
+    utp_tcp_mixed_mode: u8,
     queueing_enabled: bool,
     max_active_downloads: i64,
     max_active_uploads: i64,
@@ -512,6 +514,9 @@ struct SetPreferences {
     /// 0 = TCP and uTP, 1 = TCP, 2 = uTP. Saved for the next start.
     #[serde(default)]
     bittorrent_protocol: Option<serde_json::Value>,
+    /// 0 = prefer TCP, 1 = peer proportional. Applies at once and is saved.
+    #[serde(default)]
+    utp_tcp_mixed_mode: Option<serde_json::Value>,
     #[serde(default)]
     anonymous_mode: Option<bool>,
     /// Interface name to bind to, "" for any. Applied at once (WI-5566).

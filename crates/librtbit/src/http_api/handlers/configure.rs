@@ -553,6 +553,9 @@ pub struct NetworkConfig {
     /// The peer transport this process runs with: `tcp`, `utp` or `both`.
     /// A change is saved in `pending` and applies at the next start.
     pub peer_transport: crate::PeerTransport,
+    /// How TCP and uTP peers share the rate limits: `prefer_tcp` or
+    /// `peer_proportional`. A change applies at once.
+    pub mixed_mode: crate::MixedModeAlgorithm,
     /// Anonymous mode (hidden client id, proxy forced). Applies at once.
     pub anonymous_mode: bool,
     /// The interface peer, tracker and DHT sockets are bound to, or null for
@@ -595,6 +598,9 @@ pub struct NetworkConfigUpdate {
     /// `tcp`, `utp` or `both`. Saved for the next start.
     #[serde(default)]
     pub peer_transport: Option<String>,
+    /// `prefer_tcp` or `peer_proportional`. Applies at once and is saved.
+    #[serde(default)]
+    pub mixed_mode: Option<String>,
     #[serde(default)]
     pub anonymous_mode: Option<bool>,
     /// Interface to bind to; an empty string means any. Applies at once.
@@ -639,6 +645,10 @@ pub fn validate_network_update(
         None => None,
         Some(raw) => Some(raw.parse::<crate::PeerTransport>()?),
     };
+    let mixed_mode = match update.mixed_mode.as_deref() {
+        None => None,
+        Some(raw) => Some(raw.parse::<crate::MixedModeAlgorithm>()?),
+    };
     if update.pex_enabled.is_some() {
         return Err("peer exchange is always on and cannot be turned off");
     }
@@ -668,6 +678,7 @@ pub fn validate_network_update(
         upnp_port_forward: update.upnp_port_forward,
         encryption,
         peer_transport,
+        mixed_mode,
         anonymous_mode: update.anonymous_mode,
     };
     if settings.is_empty()
@@ -756,6 +767,7 @@ pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoRes
         upnp_port_forward: session.upnp_port_forward(),
         encryption: session.encryption_mode(),
         peer_transport: session.peer_transport(),
+        mixed_mode: session.mixed_mode(),
         anonymous_mode: session.anonymous_mode(),
         bind_device: session.bind_device_name(),
         bind_address: session.bind_status().address.map(|a| a.to_string()),
@@ -812,13 +824,19 @@ pub async fn h_set_network(
     if let Some(mode) = settings.encryption {
         session.set_encryption_mode(mode);
     }
+    if let Some(mode) = settings.mixed_mode {
+        session.set_mixed_mode(mode);
+    }
     if let Some(anonymous) = settings.anonymous_mode {
         session.set_anonymous_mode(anonymous);
     }
-    let applies_now = settings.encryption.is_some() || settings.anonymous_mode.is_some();
+    let applies_now = settings.encryption.is_some()
+        || settings.anonymous_mode.is_some()
+        || settings.mixed_mode.is_some();
     let restart_required = update.reset == Some(true)
         || !crate::session_persistence::NetworkSettings {
             encryption: None,
+            mixed_mode: None,
             anonymous_mode: None,
             ..settings
         }
@@ -826,7 +844,7 @@ pub async fn h_set_network(
     if !session.has_persistence() && applies_now && !restart_required {
         return Json(serde_json::json!({
             "restart_required": false,
-            "message": "Applied to new connections. Session persistence is off, so it is not saved for the next start.",
+            "message": "Applied to the running session. Session persistence is off, so it is not saved for the next start.",
         }))
         .into_response();
     }

@@ -403,6 +403,9 @@ pub struct SessionOptions {
 
     pub ratelimits: LimitsConfig,
 
+    /// How TCP and uTP peers share the session rate limits.
+    pub mixed_mode: crate::MixedModeAlgorithm,
+
     pub blocklist_url: Option<String>,
     pub allowlist_url: Option<String>,
 

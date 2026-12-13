@@ -116,6 +116,26 @@ impl From<PeerTransportArg> for librtbit::PeerTransport {
     }
 }
 
+/// Mixed-mode rate limiting, as given on the command line, in the
+/// environment or in the config file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum MixedModeArg {
+    /// Apply the session limits to every peer alike.
+    PreferTcp,
+    /// Hold TCP peers to their share of each limit while uTP peers are connected.
+    PeerProportional,
+}
+
+impl From<MixedModeArg> for librtbit::MixedModeAlgorithm {
+    fn from(arg: MixedModeArg) -> Self {
+        match arg {
+            MixedModeArg::PreferTcp => Self::PreferTcp,
+            MixedModeArg::PeerProportional => Self::PeerProportional,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum LogLevel {
     Trace,
@@ -312,6 +332,13 @@ struct Opts {
     /// --disable-tcp-listen and --disable-tcp-connect. Default: tcp.
     #[arg(long = "peer-transport", env = "RTBIT_PEER_TRANSPORT", value_enum)]
     peer_transport: Option<PeerTransportArg>,
+
+    /// How TCP and uTP peers share the rate limits when both are connected:
+    /// prefer-tcp applies the limits to all peers alike; peer-proportional
+    /// also holds TCP peers to their share of each limit, so uTP is not
+    /// starved. Default: prefer-tcp.
+    #[arg(long = "mixed-mode", env = "RTBIT_MIXED_MODE", value_enum)]
+    mixed_mode: Option<MixedModeArg>,
 
     /// The port to listen for incoming connections (applies to both TCP and uTP).
     ///
@@ -1199,6 +1226,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
             peer_limit: None,
             concurrent_init_limit: None,
         },
+        mixed_mode: opts.mixed_mode.map(Into::into).unwrap_or_default(),
         blocklist_url: opts.blocklist_url.take(),
         allowlist_url: opts.allowlist_url.take(),
         fetch_allowlist: std::mem::take(&mut opts.fetch_allowlist),

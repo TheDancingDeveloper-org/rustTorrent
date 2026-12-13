@@ -65,6 +65,9 @@ pub struct NetworkSection {
     /// Same as `--peer-transport`: tcp, utp or both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_transport: Option<crate::PeerTransportArg>,
+    /// Same as `--mixed-mode`: prefer-tcp or peer-proportional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_mode: Option<crate::MixedModeArg>,
 }
 
 #[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -201,6 +204,11 @@ pub fn apply(opts: &mut Opts, matches: &clap::ArgMatches, file: &ConfigFile) -> 
         {
             opts.peer_transport = Some(v);
         }
+        if from_file("mixed_mode")
+            && let Some(v) = section.mixed_mode
+        {
+            opts.mixed_mode = Some(v);
+        }
     }
 
     if let Some(section) = &file.limits {
@@ -270,6 +278,7 @@ pub fn dump(opts: &Opts) -> ConfigFile {
             ipv4_only: Some(opts.ipv4_only),
             encryption: Some(opts.encryption),
             peer_transport: opts.peer_transport,
+            mixed_mode: opts.mixed_mode,
         }),
         limits: Some(LimitsSection {
             download_bps: opts.ratelimit_download_bps,
@@ -414,6 +423,23 @@ mod tests {
         apply(&mut opts, &matches, &file).expect("apply");
         assert_eq!(opts.peer_transport, Some(Tcp), "the command line wins");
         assert!(toml::from_str::<ConfigFile>("[network]\npeer_transport = \"quic\"\n").is_err());
+    }
+
+    #[test]
+    fn mixed_mode_follows_flag_then_file() {
+        use crate::MixedModeArg::*;
+        let (opts, _) = parse_cli(&["rtbit", "completions", "bash"]);
+        assert_eq!(opts.mixed_mode, None);
+        let file: ConfigFile =
+            toml::from_str("[network]\nmixed_mode = \"peer-proportional\"\n").expect("parse");
+        let (mut opts, matches) = parse_cli(&["rtbit", "completions", "bash"]);
+        apply(&mut opts, &matches, &file).expect("apply");
+        assert_eq!(opts.mixed_mode, Some(PeerProportional));
+        let (mut opts, matches) =
+            parse_cli(&["rtbit", "--mixed-mode", "prefer-tcp", "completions", "bash"]);
+        apply(&mut opts, &matches, &file).expect("apply");
+        assert_eq!(opts.mixed_mode, Some(PreferTcp), "the command line wins");
+        assert!(toml::from_str::<ConfigFile>("[network]\nmixed_mode = \"fast\"\n").is_err());
     }
 
     #[test]

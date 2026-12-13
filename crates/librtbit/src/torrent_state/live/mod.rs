@@ -235,6 +235,7 @@ pub struct TorrentStateLive {
     pub(crate) ratelimit_upload_tx: tokio::sync::mpsc::UnboundedSender<(
         tokio::sync::mpsc::UnboundedSender<WriterRequest>,
         ChunkInfo,
+        bool,
     )>,
     pub(crate) ratelimits: Limits,
 }
@@ -285,6 +286,7 @@ impl TorrentStateLive {
         let (ratelimit_upload_tx, ratelimit_upload_rx) = tokio::sync::mpsc::unbounded_channel::<(
             tokio::sync::mpsc::UnboundedSender<WriterRequest>,
             ChunkInfo,
+            bool,
         )>();
         // Read the runtime override (seeded from options.ratelimits) so a
         // per-torrent limit set while paused takes effect on this live state.

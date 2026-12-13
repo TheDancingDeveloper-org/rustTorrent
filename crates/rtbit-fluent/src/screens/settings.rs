@@ -33,7 +33,7 @@ use rtbit_client::{
     FASTRESUME_VALIDATION_DENOM_MIN, FoldersConfig, HookActionConfig, IpFilterConfig,
     KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX,
     MAGNET_RESOLUTION_TIMEOUT_SECS_MIN, MAX_CONCURRENT_HANDSHAKES_MAX,
-    MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkInterface, NetworkSettings,
+    MAX_CONCURRENT_HANDSHAKES_MIN, MixedMode, NetworkConfig, NetworkInterface, NetworkSettings,
     OnCompleteConfig, PEER_LIMIT_MAX, PEER_LIMIT_MIN, PeerTransport, ProxyConfig, QueueConfig,
     READ_WRITE_TIMEOUT_SECS_MAX, READ_WRITE_TIMEOUT_SECS_MIN, RECHECK_READ_MIBPS_MAX,
     RECHECK_READ_MIBPS_MIN, RateLimits, SeedLimits, SettingsSnapshot, ShareLimitAction,
@@ -128,6 +128,8 @@ pub struct SettingsDraft {
     pub encryption: EncryptionMode,
     /// TCP, uTP or both. Applies at the next start.
     pub peer_transport: PeerTransport,
+    /// How TCP and uTP peers share the rate limits. Applies at once.
+    pub mixed_mode: MixedMode,
     /// Anonymous mode. Like `encryption` it applies at once.
     pub anonymous_mode: bool,
     /// Interface peer, tracker and DHT traffic is bound to. Blank = any.
@@ -203,6 +205,7 @@ impl SettingsDraft {
             upnp: net.upnp,
             encryption: net.encryption,
             peer_transport: net.peer_transport,
+            mixed_mode: net.mixed_mode,
             anonymous_mode: net.anonymous_mode,
             bind_device: snap.network.bind_device.clone().unwrap_or_default(),
             bind_address: snap.network.bind_address.clone().unwrap_or_default(),
@@ -532,22 +535,27 @@ impl SettingsDraft {
                 lsd: self.lsd,
                 encryption: shown.encryption,
                 peer_transport: self.peer_transport,
+                mixed_mode: shown.mixed_mode,
                 anonymous_mode: shown.anonymous_mode,
             };
             let encryption =
                 (self.encryption != shown.encryption).then(|| self.encryption.as_str().to_owned());
+            let mixed_mode =
+                (self.mixed_mode != shown.mixed_mode).then(|| self.mixed_mode.as_str().to_owned());
             let anonymous_mode =
                 (self.anonymous_mode != shown.anonymous_mode).then_some(self.anonymous_mode);
             if edited != shown {
                 let mut body = network_body(&edited, &base.network)?;
                 body.encryption = encryption;
+                body.mixed_mode = mixed_mode;
                 body.anonymous_mode = anonymous_mode;
                 out.network = Some(body);
-            } else if encryption.is_some() || anonymous_mode.is_some() {
+            } else if encryption.is_some() || mixed_mode.is_some() || anonymous_mode.is_some() {
                 // Only settings that apply at once changed: send them alone,
                 // so nothing else is saved and no restart is asked for.
                 out.network = Some(NetworkSettings {
                     encryption,
+                    mixed_mode,
                     anonymous_mode,
                     ..NetworkSettings::default()
                 });
@@ -699,6 +707,8 @@ struct NetworkStart {
     encryption: EncryptionMode,
     /// Applies at the next start, like the address and port.
     peer_transport: PeerTransport,
+    /// Compared apart from the rest, like `encryption`.
+    mixed_mode: MixedMode,
     /// Compared apart, like `encryption`.
     anonymous_mode: bool,
 }
@@ -731,6 +741,12 @@ impl NetworkStart {
                 .or(net.peer_transport.as_deref())
                 .and_then(PeerTransport::parse)
                 .unwrap_or_default(),
+            mixed_mode: pending
+                .mixed_mode
+                .as_deref()
+                .or(net.mixed_mode.as_deref())
+                .and_then(MixedMode::parse)
+                .unwrap_or_default(),
             anonymous_mode: pending.anonymous_mode.unwrap_or(net.anonymous_mode),
         }
     }
@@ -753,6 +769,7 @@ fn network_body(edited: &NetworkStart, net: &NetworkConfig) -> Result<NetworkSet
         upnp_port_forward: Some(edited.upnp),
         encryption: None,
         peer_transport: Some(edited.peer_transport.as_str().to_owned()),
+        mixed_mode: None,
         anonymous_mode: None,
         bind_device: None,
         bind_address: None,
@@ -1044,6 +1061,7 @@ pub struct SettingsScreen {
     upnp: bool,
     encryption: EncryptionMode,
     peer_transport: PeerTransport,
+    mixed_mode: MixedMode,
     share_action: ShareLimitAction,
     anonymous_mode: bool,
     /// Interface picked in the Privacy card; blank = any.
@@ -1090,6 +1108,7 @@ impl SettingsScreen {
             upnp: false,
             encryption: EncryptionMode::default(),
             peer_transport: PeerTransport::default(),
+            mixed_mode: MixedMode::default(),
             share_action: ShareLimitAction::default(),
             anonymous_mode: false,
             bind_device: String::new(),
@@ -1154,6 +1173,7 @@ impl SettingsScreen {
             upnp: self.upnp,
             encryption: self.encryption,
             peer_transport: self.peer_transport,
+            mixed_mode: self.mixed_mode,
             anonymous_mode: self.anonymous_mode,
             bind_device: self.bind_device.clone(),
             bind_address: text(&self.form.bind_address),
@@ -1300,6 +1320,7 @@ impl SettingsScreen {
         self.upnp = draft.upnp;
         self.encryption = draft.encryption;
         self.peer_transport = draft.peer_transport;
+        self.mixed_mode = draft.mixed_mode;
         self.share_action = draft.share_action;
         self.anonymous_mode = draft.anonymous_mode;
         self.bind_device = draft.bind_device.clone();
@@ -1556,6 +1577,30 @@ fn transport_buttons(me: &Entity<SettingsScreen>, current: PeerTransport) -> imp
                 .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
                     me.update(cx, |screen, cx| {
                         screen.peer_transport = transport;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    row
+}
+
+/// One button per mixed-mode algorithm; the current one is accented.
+fn mixed_mode_buttons(me: &Entity<SettingsScreen>, current: MixedMode) -> impl IntoElement {
+    let mut row = div().flex().gap_2();
+    for mode in MixedMode::ALL {
+        let me = me.clone();
+        row = row.child(
+            Button::new(("mixed-mode", mode as usize))
+                .label(mode.label())
+                .appearance(if mode == current {
+                    ButtonAppearance::Accent
+                } else {
+                    ButtonAppearance::Neutral
+                })
+                .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                    me.update(cx, |screen, cx| {
+                        screen.mixed_mode = mode;
                         cx.notify();
                     });
                 }),
@@ -2096,6 +2141,20 @@ impl SettingsScreen {
                             colors,
                         ),
                     ),
+                )
+                .child(
+                    card(
+                        "Mixed mode",
+                        Some("Applies to the rate limits at once."),
+                        colors,
+                    )
+                    .child(captioned(
+                        mixed_mode_buttons(me, self.mixed_mode),
+                        "Prefer TCP applies the rate limits to every peer alike. Peer \
+                         proportional holds TCP peers to their share of each limit while \
+                         uTP peers are connected, so uTP is not starved.",
+                        colors,
+                    )),
                 )
                 .child(
                     card(
@@ -3005,6 +3064,29 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn mixed_mode_alone_posts_only_the_mode() {
+        let mut snap = snapshot();
+        snap.network.can_save = true;
+        snap.network.mixed_mode = Some("prefer_tcp".into());
+        let mut draft = SettingsDraft::from_snapshot(&snap);
+        assert_eq!(draft.mixed_mode, MixedMode::PreferTcp);
+        assert!(draft.changes(&snap).unwrap().is_empty());
+        draft.mixed_mode = MixedMode::PeerProportional;
+        let body = draft.changes(&snap).unwrap().network.unwrap();
+        assert_eq!(
+            body,
+            NetworkSettings {
+                mixed_mode: Some("peer_proportional".to_owned()),
+                ..NetworkSettings::default()
+            }
+        );
+        draft.listen_port = "7000".into();
+        let body = draft.changes(&snap).unwrap().network.unwrap();
+        assert_eq!(body.listen_port, Some(7000));
+        assert_eq!(body.mixed_mode.as_deref(), Some("peer_proportional"));
     }
 
     #[test]

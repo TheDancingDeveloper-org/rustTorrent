@@ -198,6 +198,7 @@ pub struct Session {
     // Limits and throttling
     pub(crate) concurrent_initialize_semaphore: Arc<tokio::sync::Semaphore>,
     pub ratelimits: Limits,
+    pub(crate) mixed_mode: crate::limits::MixedModeLimits,
     pub(crate) peer_limit_atomic: AtomicUsize,
     pub(crate) concurrent_init_limit_atomic: AtomicUsize,
     pub(crate) recheck_throttle: Arc<crate::file_ops::ReadThrottle>,
@@ -282,6 +283,9 @@ fn apply_network_settings(opts: &mut SessionOptions, net: &NetworkSettings) {
     }
     if let Some(transport) = net.peer_transport {
         apply_peer_transport(opts, transport);
+    }
+    if let Some(mode) = net.mixed_mode {
+        opts.mixed_mode = mode;
     }
     if let Some(anonymous) = net.anonymous_mode {
         opts.anonymous_mode = anonymous;
@@ -917,6 +921,7 @@ impl Session {
                 )),
                 udp_tracker_client: parking_lot::RwLock::new(udp_tracker_client),
                 ratelimits: Limits::new(opts.ratelimits),
+                mixed_mode: crate::limits::MixedModeLimits::new(opts.mixed_mode),
                 peer_limit_atomic: AtomicUsize::new(resolved_peer_limit),
                 concurrent_init_limit_atomic: AtomicUsize::new(resolved_concurrent_init_limit),
                 recheck_throttle,
@@ -2644,6 +2649,9 @@ impl Session {
         if update.peer_transport.is_some() {
             merged.peer_transport = update.peer_transport;
         }
+        if update.mixed_mode.is_some() {
+            merged.mixed_mode = update.mixed_mode;
+        }
         if update.anonymous_mode.is_some() {
             merged.anonymous_mode = update.anonymous_mode;
         }
@@ -3278,10 +3286,12 @@ mod tests {
                 encryption: Some(crate::EncryptionMode::Required),
                 peer_transport: None,
                 anonymous_mode: Some(true),
+                mixed_mode: Some(crate::MixedModeAlgorithm::PeerProportional),
             },
         );
         assert_eq!(opts.encryption, crate::EncryptionMode::Required);
         assert!(opts.anonymous_mode);
+        assert_eq!(opts.mixed_mode, crate::MixedModeAlgorithm::PeerProportional);
         let listen = opts.listen.as_ref().unwrap();
         assert_eq!(listen.listen_addr, "127.0.0.1:6881".parse().unwrap());
         assert!(listen.enable_upnp_port_forwarding);

@@ -248,6 +248,10 @@ pub struct NetworkSettings {
     /// Peer transport: TCP, uTP or both. Applied at the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_transport: Option<crate::PeerTransport>,
+    /// How TCP and uTP peers share the rate limits. Applies at once and is
+    /// saved so it survives a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_mode: Option<crate::MixedModeAlgorithm>,
     /// Anonymous mode. Like `encryption` it applies to the running session
     /// at once and is saved so it survives a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -15,6 +15,8 @@ export interface NetworkView {
     lsd_enabled?: boolean | null;
     upnp_port_forward?: boolean | null;
     encryption?: string | null;
+    peer_transport?: string | null;
+    mixed_mode?: string | null;
   } | null;
 }
 
@@ -32,6 +34,37 @@ export const ENCRYPTION_HELP: Record<EncryptionModeName, string> = {
   disabled: "Plaintext only. Incoming encrypted handshakes are closed.",
   prefer: "Try encryption first, fall back to plaintext.",
   required: "Encrypted connections only. Plaintext peers are refused.",
+};
+
+export const PEER_TRANSPORTS = ["tcp", "utp", "both"] as const;
+export type PeerTransportName = (typeof PEER_TRANSPORTS)[number];
+
+export function parsePeerTransport(value: unknown): PeerTransportName | null {
+  return PEER_TRANSPORTS.find((t) => t === value) ?? null;
+}
+
+export const PEER_TRANSPORT_LABELS: Record<PeerTransportName, string> = {
+  tcp: "TCP",
+  utp: "uTP",
+  both: "TCP + uTP",
+};
+
+export const MIXED_MODES = ["prefer_tcp", "peer_proportional"] as const;
+export type MixedModeName = (typeof MIXED_MODES)[number];
+
+export function parseMixedMode(value: unknown): MixedModeName | null {
+  return MIXED_MODES.find((m) => m === value) ?? null;
+}
+
+export const MIXED_MODE_LABELS: Record<MixedModeName, string> = {
+  prefer_tcp: "Prefer TCP",
+  peer_proportional: "Peer proportional",
+};
+
+export const MIXED_MODE_HELP: Record<MixedModeName, string> = {
+  prefer_tcp: "The rate limits apply to every peer alike.",
+  peer_proportional:
+    "While uTP peers are connected, TCP peers are held to their share of each rate limit, so uTP is not starved.",
 };
 
 // A blocking problem with the typed listen IP, or null. An empty value means

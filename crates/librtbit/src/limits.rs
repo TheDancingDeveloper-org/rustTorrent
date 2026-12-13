@@ -104,3 +104,206 @@ impl Limits {
         }
     }
 }
+
+/// How TCP and uTP peers share the session rate limits.
+///
+/// `prefer_tcp` applies the session limits to every peer alike (the default).
+/// `peer_proportional` additionally holds TCP peers to their share of each
+/// session limit (live TCP peers / all live TCP and uTP peers) whenever uTP
+/// peers are connected, so TCP traffic does not starve uTP's LEDBAT
+/// congestion control.
+#[derive(Default, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "swagger", derive(utoipa::ToSchema))]
+pub enum MixedModeAlgorithm {
+    #[default]
+    PreferTcp,
+    PeerProportional,
+}
+
+impl MixedModeAlgorithm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PreferTcp => "prefer_tcp",
+            Self::PeerProportional => "peer_proportional",
+        }
+    }
+
+    /// The WebUI API v2 `utp_tcp_mixed_mode` number (0 or 1).
+    pub fn as_compat_number(self) -> u8 {
+        match self {
+            Self::PreferTcp => 0,
+            Self::PeerProportional => 1,
+        }
+    }
+
+    pub fn from_compat_number(n: i64) -> Option<Self> {
+        match n {
+            0 => Some(Self::PreferTcp),
+            1 => Some(Self::PeerProportional),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for MixedModeAlgorithm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for MixedModeAlgorithm {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "prefer_tcp" | "0" => Ok(Self::PreferTcp),
+            "peer_proportional" | "1" => Ok(Self::PeerProportional),
+            _ => Err("mixed_mode must be one of: prefer_tcp, peer_proportional"),
+        }
+    }
+}
+
+/// The TCP share of a session limit in `peer_proportional` mode, or `None`
+/// when TCP peers are not throttled beyond the session limit.
+pub(crate) fn tcp_share(
+    mode: MixedModeAlgorithm,
+    limit: Option<NonZeroU32>,
+    live_tcp: u32,
+    live_utp: u32,
+) -> Option<NonZeroU32> {
+    let limit = limit?;
+    if mode != MixedModeAlgorithm::PeerProportional || live_utp == 0 || live_tcp == 0 {
+        return None;
+    }
+    let total = u64::from(live_tcp) + u64::from(live_utp);
+    let share = u64::from(limit.get()) * u64::from(live_tcp) / total;
+    // Never zero: a share that rounds down still lets TCP move.
+    NonZeroU32::new(u32::try_from(share).unwrap_or(u32::MAX)).or(NonZeroU32::new(1))
+}
+
+/// Extra limiters for TCP peers in mixed mode. Each limiter is rebuilt only
+/// when the share moves by more than an eighth, so the token bucket is not
+/// reset on every chunk.
+pub(crate) struct MixedModeLimits {
+    mode: std::sync::atomic::AtomicU8,
+    tcp: Limits,
+}
+
+impl Default for MixedModeLimits {
+    fn default() -> Self {
+        Self::new(MixedModeAlgorithm::default())
+    }
+}
+
+impl MixedModeLimits {
+    pub(crate) fn new(mode: MixedModeAlgorithm) -> Self {
+        Self {
+            mode: std::sync::atomic::AtomicU8::new(mode.as_compat_number()),
+            tcp: Limits::new(LimitsConfig::default()),
+        }
+    }
+
+    pub(crate) fn mode(&self) -> MixedModeAlgorithm {
+        match self.mode.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => MixedModeAlgorithm::PeerProportional,
+            _ => MixedModeAlgorithm::PreferTcp,
+        }
+    }
+
+    pub(crate) fn set_mode(&self, mode: MixedModeAlgorithm) {
+        self.mode.store(
+            mode.as_compat_number(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    fn retune(lim: &Limit, want: Option<NonZeroU32>) {
+        let have = lim.get();
+        let close = match (have, want) {
+            (None, None) => true,
+            (Some(h), Some(w)) => h.get().abs_diff(w.get()) <= w.get() / 8,
+            _ => false,
+        };
+        if !close {
+            lim.set(want);
+        }
+    }
+
+    /// Wait for a TCP peer's upload of `len` bytes, given the session upload
+    /// limit and the live peer counts.
+    pub(crate) async fn prepare_tcp_upload(
+        &self,
+        session_limit: Option<NonZeroU32>,
+        live_tcp: u32,
+        live_utp: u32,
+        len: NonZeroU32,
+    ) -> crate::Result<()> {
+        let want = tcp_share(self.mode(), session_limit, live_tcp, live_utp);
+        Self::retune(&self.tcp.up, want);
+        if want.is_some() {
+            self.tcp.up.acquire(len).await?;
+        }
+        Ok(())
+    }
+
+    /// The download counterpart of [`Self::prepare_tcp_upload`].
+    pub(crate) async fn prepare_tcp_download(
+        &self,
+        session_limit: Option<NonZeroU32>,
+        live_tcp: u32,
+        live_utp: u32,
+        len: NonZeroU32,
+    ) -> crate::Result<()> {
+        let want = tcp_share(self.mode(), session_limit, live_tcp, live_utp);
+        Self::retune(&self.tcp.down, want);
+        if want.is_some() {
+            self.tcp.down.acquire(len).await?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod mixed_mode_tests {
+    use super::*;
+
+    fn nz(v: u32) -> Option<NonZeroU32> {
+        NonZeroU32::new(v)
+    }
+
+    #[test]
+    fn prefer_tcp_never_throttles() {
+        assert_eq!(
+            tcp_share(MixedModeAlgorithm::PreferTcp, nz(1000), 3, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn proportional_needs_both_kinds_and_a_limit() {
+        let p = MixedModeAlgorithm::PeerProportional;
+        assert_eq!(tcp_share(p, None, 3, 1), None);
+        assert_eq!(tcp_share(p, nz(1000), 3, 0), None);
+        assert_eq!(tcp_share(p, nz(1000), 0, 3), None);
+        assert_eq!(tcp_share(p, nz(1000), 3, 1), nz(750));
+        assert_eq!(tcp_share(p, nz(1), 1, 9), nz(1));
+    }
+
+    #[test]
+    fn names_round_trip() {
+        for m in [
+            MixedModeAlgorithm::PreferTcp,
+            MixedModeAlgorithm::PeerProportional,
+        ] {
+            assert_eq!(m.as_str().parse::<MixedModeAlgorithm>(), Ok(m));
+            assert_eq!(
+                MixedModeAlgorithm::from_compat_number(m.as_compat_number().into()),
+                Some(m)
+            );
+            let json = serde_json::to_string(&m).unwrap();
+            assert_eq!(json, format!("\"{}\"", m.as_str()));
+        }
+        assert!("quic".parse::<MixedModeAlgorithm>().is_err());
+    }
+}
