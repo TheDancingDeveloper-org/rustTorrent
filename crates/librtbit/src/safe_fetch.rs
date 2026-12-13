@@ -31,8 +31,19 @@ pub fn set_allowlist(entries: impl IntoIterator<Item = String>) {
     *ALLOWLIST.write().unwrap_or_else(|e| e.into_inner()) = list;
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Per-thread allowlist for tests that must not race with `Session::new`,
+    /// which resets the process-wide list.
+    static TEST_ALLOWLIST: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn is_allowlisted(host: &str) -> bool {
     let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    #[cfg(test)]
+    if TEST_ALLOWLIST.with(|l| l.borrow().contains(&host)) {
+        return true;
+    }
     ALLOWLIST
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -441,9 +452,12 @@ mod tests {
 
     #[tokio::test]
     async fn cookie_is_sent_to_the_origin_host_only() {
-        let _g = SERIAL.lock().await;
+        // A thread-local allowlist: the global one is reset by every
+        // `Session::new` in tests running alongside this one.
         let echo = serve_cookie_echo().await;
-        set_allowlist(["127.0.0.1".to_string(), "localhost".to_string()]);
+        TEST_ALLOWLIST.with(|l| {
+            *l.borrow_mut() = vec!["127.0.0.1".to_string(), "localhost".to_string()];
+        });
         let limits = FetchLimits::default();
         let direct = fetch_bytes_with_cookie(
             &format!("http://127.0.0.1:{echo}/t.torrent"),
@@ -457,7 +471,7 @@ mod tests {
         let redirected =
             fetch_bytes_with_cookie(&format!("http://127.0.0.1:{hop}/"), &limits, Some("uid=1"))
                 .await;
-        set_allowlist([]);
+        TEST_ALLOWLIST.with(|l| l.borrow_mut().clear());
         assert_eq!(direct.unwrap(), b"uid=1; pass=x");
         assert_eq!(without.unwrap(), b"-");
         assert_eq!(redirected.unwrap(), b"-");
