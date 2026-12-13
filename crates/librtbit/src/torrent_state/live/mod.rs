@@ -843,6 +843,37 @@ impl TorrentStateLive {
         dropped
     }
 
+    /// Tell every live peer about the pieces we have and it lacks. For when
+    /// uploading is switched back on: peers that connected while it was off
+    /// got no bitfield.
+    pub(crate) fn announce_have_pieces(&self) {
+        // A super-seed offers pieces one at a time instead.
+        if self.shared.super_seeding.load(Ordering::Relaxed) && self.is_finished() {
+            return;
+        }
+        let have: Vec<u32> = {
+            let state = self.lock_read("announce_have_pieces");
+            let Ok(chunks) = state.get_chunks() else {
+                return;
+            };
+            let pieces = chunks.get_have_pieces().as_slice();
+            (0..self.lengths.total_pieces())
+                .filter(|id| pieces.get(*id as usize).is_some_and(|b| *b))
+                .collect()
+        };
+        for pe in self.peers.states.iter() {
+            if let PeerState::Live(l) = pe.value().get_state() {
+                for id in &have {
+                    if !l.bitfield.get(*id as usize).is_some_and(|b| *b) {
+                        let _ = l.tx.send(WriterRequest::Message(
+                            peer_binary_protocol::Message::Have(*id),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     fn disconnect_all_peers_that_have_full_torrent(&self) {
         for mut pe in self.peers.states.iter_mut() {
             if let PeerState::Live(l) = pe.value().get_state()

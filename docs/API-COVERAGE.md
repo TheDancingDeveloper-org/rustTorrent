@@ -24,7 +24,7 @@ separately in `QBIT-API-PARITY.md`.
 | Minimum free disk space | `/session/queue` | covered (applies at once, saved) |
 | Indexarr enabled/URL/API key | status only | gap: WI-5575 |
 | RSS settings | GET only | gap: WI-5575 |
-| Disable upload, disable trackers, tracker refresh interval, UPnP media server | none | gap: WI-5576 |
+| Disable upload, disable trackers, tracker refresh interval, UPnP media server | `/session/network` | covered, applies at once (WI-5576) |
 | Read-only user (`auth set-read-only-user`) | none | gap: WI-5577 |
 | Log files, runtime threads, umask, persistence location, DHT persistence, fetch allowlist, shutdown timeout, `--http-api-allow-create` | none | startup-only by design |
 

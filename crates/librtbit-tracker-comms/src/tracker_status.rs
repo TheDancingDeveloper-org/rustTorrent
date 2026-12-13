@@ -165,9 +165,22 @@ impl TrackerStatusRegistry {
 
     pub fn record_updating(&self, url: &str) {
         self.with_existing(url, |e| {
-            if e.state == TrackerAnnounceState::NotContacted {
+            if matches!(
+                e.state,
+                TrackerAnnounceState::NotContacted | TrackerAnnounceState::Disabled
+            ) {
                 e.state = TrackerAnnounceState::Updating;
+                e.last_error = None;
             }
+        });
+    }
+
+    /// Like [`Self::record_disabled`], for a tracker whose loop is parked. Does
+    /// not bring back an entry that was removed meanwhile.
+    pub fn record_switched_off(&self, url: &str, reason: &str) {
+        self.with_existing(url, |e| {
+            e.state = TrackerAnnounceState::Disabled;
+            e.last_error = Some(reason.to_owned());
         });
     }
 

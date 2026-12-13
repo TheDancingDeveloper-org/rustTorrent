@@ -11,6 +11,12 @@ upgrade notes in each release describe what to back up and check.
 
 ### Added
 
+- `POST /session/network` switches uploading, trackers and the UPnP media server on or
+  off, forces a tracker refresh interval and renames the media server, all without a
+  restart (`disable_upload`, `disable_trackers`, `tracker_interval_secs`,
+  `upnp_server_enabled`, `upnp_server_friendly_name`). `--disable-upload` is now in every
+  build, and `--tracker-refresh-interval` also applies to `server start` and to UDP
+  trackers.
 - Share-limit actions: a seed at its ratio or seeding-time limit can be stopped,
   removed, removed with its files, or switched to super-seeding, set globally,
   per category or per torrent (native API, `max_ratio_act`, desktop Seeding tab

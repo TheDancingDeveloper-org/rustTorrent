@@ -40,6 +40,45 @@ pub struct TrackerComms {
     reqwest_client: reqwest::Client,
     key: u32,
     status: Option<Arc<TrackerStatusRegistry>>,
+    policy: watch::Receiver<TrackerPolicy>,
+}
+
+/// Session-wide tracker settings. Announce loops watch them, so a change
+/// applies to running torrents at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrackerPolicy {
+    /// No tracker is contacted. Loops stay parked and announce when this is
+    /// switched back.
+    pub disabled: bool,
+    /// Announce this often instead of at the interval the tracker asks for.
+    pub interval: Option<Duration>,
+}
+
+/// Why a loop sleeps. A forced interval replaces only the first kind.
+#[derive(Clone, Copy, Debug)]
+enum Pause {
+    Interval(Duration),
+    Retry(Duration),
+}
+
+/// Wait for the next change. Never returns once the sender is gone.
+async fn changed<T>(rx: &mut watch::Receiver<T>) {
+    if rx.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn kicked(kick: &mut Option<watch::Receiver<u64>>) {
+    match kick {
+        Some(kick) => changed(kick).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn until_disabled(policy: &mut watch::Receiver<TrackerPolicy>) {
+    while !policy.borrow_and_update().disabled {
+        changed(policy).await;
+    }
 }
 
 #[derive(Default)]
@@ -195,6 +234,7 @@ impl TrackerComms {
             reqwest_client,
             udp_client,
             status,
+            watch::channel(TrackerPolicy::default()).1,
         )
     }
 
@@ -212,6 +252,7 @@ impl TrackerComms {
         reqwest_client: reqwest::Client,
         udp_client: Option<UdpTrackerClient>,
         status: Option<Arc<TrackerStatusRegistry>>,
+        policy: watch::Receiver<TrackerPolicy>,
     ) -> Option<BoxStream<'static, SocketAddr>> {
         let trackers = trackers
             .into_iter()
@@ -267,6 +308,7 @@ impl TrackerComms {
                 reqwest_client,
                 key: rand::random(),
                 status,
+                policy,
             });
             let mut futures = FuturesUnordered::new();
             for (tracker, generation) in trackers {
@@ -332,20 +374,58 @@ impl TrackerComms {
         }
     }
 
-    /// Sleep for `interval`, waking early on a reannounce request or removal.
-    async fn wait(&self, interval: Duration, kick: &mut Option<watch::Receiver<u64>>) {
-        match kick {
-            Some(kick) => {
-                tokio::select! {
-                    _ = tokio::time::sleep(interval) => {}
-                    changed = kick.changed() => {
-                        if changed.is_err() {
-                            tokio::time::sleep(interval).await;
-                        }
-                    }
-                }
+    /// The interval to use when the tracker asked for `interval`. A value set
+    /// on the torrent wins over the session one.
+    fn effective_interval(&self, interval: Duration, policy: TrackerPolicy) -> Duration {
+        self.force_tracker_interval
+            .or(policy.interval)
+            .unwrap_or(interval)
+    }
+
+    /// Sleep for `pause`, waking early on a reannounce request, a removal or
+    /// when trackers are switched off. A session interval changed meanwhile
+    /// applies to the current sleep, counted from its start.
+    async fn wait(
+        &self,
+        pause: Pause,
+        kick: &mut Option<watch::Receiver<u64>>,
+        policy: &mut watch::Receiver<TrackerPolicy>,
+    ) {
+        let started = tokio::time::Instant::now();
+        loop {
+            let current = *policy.borrow_and_update();
+            if current.disabled {
+                return;
             }
-            None => tokio::time::sleep(interval).await,
+            let total = match pause {
+                Pause::Interval(interval) => self.effective_interval(interval, current),
+                Pause::Retry(delay) => delay,
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(total.saturating_sub(started.elapsed())) => return,
+                _ = kicked(kick) => return,
+                _ = changed(policy) => {}
+            }
+        }
+    }
+
+    /// Hold the loop while trackers are switched off for the session. Returns
+    /// once they are on or the tracker is removed.
+    async fn wait_until_enabled(
+        &self,
+        url: &Url,
+        generation: Option<u64>,
+        kick: &mut Option<watch::Receiver<u64>>,
+        policy: &mut watch::Receiver<TrackerPolicy>,
+    ) {
+        while policy.borrow_and_update().disabled && self.is_active(url, generation) {
+            if let Some(s) = &self.status {
+                s.record_switched_off(url.as_str(), "trackers are disabled for the session");
+            }
+            tokio::select! {
+                _ = kicked(kick) => {}
+                _ = changed(policy) => {}
+            }
         }
     }
 
@@ -358,8 +438,11 @@ impl TrackerComms {
         let mut first = true;
         let mut was_completed = false;
         let mut kick = self.status.as_ref().map(|s| s.subscribe());
+        let mut policy = self.policy.clone();
 
         loop {
+            self.wait_until_enabled(&tracker_url, generation, &mut kick, &mut policy)
+                .await;
             if !self.is_active(&tracker_url, generation) {
                 debug!("tracker removed, stopping announces");
                 return Ok(());
@@ -368,7 +451,6 @@ impl TrackerComms {
             let is_completed = stats.is_completed();
 
             let event = if first {
-                first = false;
                 Some(tracker_comms_http::TrackerRequestEvent::Started)
             } else if matches!(stats.torrent_state, TrackerCommsStatsState::Paused) {
                 Some(tracker_comms_http::TrackerRequestEvent::Stopped)
@@ -378,13 +460,11 @@ impl TrackerComms {
                 None
             };
 
-            was_completed = is_completed;
-
             if let Some(s) = &self.status {
                 s.record_updating(tracker_url.as_str());
             }
 
-            let interval = (|| async {
+            let announce = (|| async {
                 if !self.is_active(&tracker_url, generation) {
                     bail!("tracker removed");
                 }
@@ -404,8 +484,12 @@ impl TrackerComms {
                     s.record_error(tracker_url.as_str(), &format!("{err:#}"));
                 }
                 debug!(?retry_in, "error calling tracker: {err:#}")
-            })
-            .await;
+            });
+            let mut policy_watch = policy.clone();
+            let interval = tokio::select! {
+                r = announce => r,
+                _ = until_disabled(&mut policy_watch) => continue,
+            };
             let interval = match interval {
                 Ok(interval) => interval,
                 Err(_) if !self.is_active(&tracker_url, generation) => {
@@ -415,9 +499,13 @@ impl TrackerComms {
                 Err(e) => return Err(e).context("this shouldn't fail"),
             };
 
-            let interval = self.force_tracker_interval.unwrap_or(interval);
-            debug!("sleeping for {:?} after calling tracker", interval);
-            self.wait(interval, &mut kick).await;
+            // Only now: an announce cut short by the switch is sent again in full.
+            first = false;
+            was_completed = is_completed;
+
+            debug!("tracker asked for an interval of {interval:?}");
+            self.wait(Pause::Interval(interval), &mut kick, &mut policy)
+                .await;
         }
     }
 
@@ -509,15 +597,13 @@ impl TrackerComms {
             url.port().context("missing port")?,
         );
 
-        let mut sleep_interval: Option<Duration> = None;
         let mut announce_failures = 0u32;
         let mut prev_addrs: Option<UdpTrackerResolveResult> = None;
         let mut kick = self.status.as_ref().map(|s| s.subscribe());
+        let mut policy = self.policy.clone();
         loop {
-            if let Some(i) = sleep_interval {
-                trace!(interval=?sleep_interval, "sleeping");
-                self.wait(i, &mut kick).await;
-            }
+            self.wait_until_enabled(&url, generation, &mut kick, &mut policy)
+                .await;
             if !self.is_active(&url, generation) {
                 debug!("tracker removed, stopping announces");
                 return Ok(());
@@ -527,61 +613,61 @@ impl TrackerComms {
                 s.record_updating(url.as_str());
             }
 
-            // This should retry forever until the addrs are resolved.
-            let addrs = (async || {
-                udp_tracker_to_socket_addrs(host.clone(), port)
-                    .instrument(trace_span!("resolve", ?host))
-                    .await
-                    .or_else(|err| prev_addrs.ok_or(err))
-            })
-            .retry(
-                ExponentialBuilder::new()
-                    .without_max_times()
-                    .with_max_delay(Duration::from_secs(60))
-                    .with_jitter(),
-            )
-            .notify(|err, retry| debug!(retry_in=?retry, "error resolving tracker: {err:#}"))
-            .await
-            .context("this shouldn't happen: failed resolving tracker addrs")?;
+            let announce = async {
+                // This should retry forever until the addrs are resolved.
+                let addrs = (async || {
+                    udp_tracker_to_socket_addrs(host.clone(), port)
+                        .instrument(trace_span!("resolve", ?host))
+                        .await
+                        .or_else(|err| prev_addrs.ok_or(err))
+                })
+                .retry(
+                    ExponentialBuilder::new()
+                        .without_max_times()
+                        .with_max_delay(Duration::from_secs(60))
+                        .with_jitter(),
+                )
+                .notify(|err, retry| debug!(retry_in=?retry, "error resolving tracker: {err:#}"))
+                .await
+                .context("this shouldn't happen: failed resolving tracker addrs")?;
+
+                let result = match addrs {
+                    UdpTrackerResolveResult::One(addr) => {
+                        self.tracker_one_request_udp(&url, addr, &client)
+                            .instrument(trace_span!("udp request", ?addr))
+                            .await
+                    }
+                    UdpTrackerResolveResult::Two(v4, v6) => {
+                        let (r4, r6) = tokio::join!(
+                            self.tracker_one_request_udp(&url, v4.into(), &client)
+                                .instrument(trace_span!("udp request", addr=?v4)),
+                            self.tracker_one_request_udp(&url, v6.into(), &client)
+                                .instrument(trace_span!("udp request", addr=?v6))
+                        );
+                        r4.or(r6)
+                    }
+                };
+                anyhow::Ok((addrs, result))
+            };
+            let mut policy_watch = policy.clone();
+            let (addrs, result) = tokio::select! {
+                r = announce => r?,
+                _ = until_disabled(&mut policy_watch) => continue,
+            };
 
             prev_addrs = Some(addrs);
-
-            match addrs {
-                UdpTrackerResolveResult::One(addr) => {
-                    match self
-                        .tracker_one_request_udp(&url, addr, &client)
-                        .instrument(trace_span!("udp request", ?addr))
-                        .await
-                    {
-                        Ok(sleep) => {
-                            announce_failures = 0;
-                            sleep_interval = Some(sleep)
-                        }
-                        Err(_) => {
-                            announce_failures = announce_failures.saturating_add(1);
-                            sleep_interval = Some(tracker_retry_delay(announce_failures));
-                        }
-                    }
+            let pause = match result {
+                Ok(interval) => {
+                    announce_failures = 0;
+                    Pause::Interval(interval)
                 }
-                UdpTrackerResolveResult::Two(v4, v6) => {
-                    let (r4, r6) = tokio::join!(
-                        self.tracker_one_request_udp(&url, v4.into(), &client)
-                            .instrument(trace_span!("udp request", addr=?v4)),
-                        self.tracker_one_request_udp(&url, v6.into(), &client)
-                            .instrument(trace_span!("udp request", addr=?v6))
-                    );
-                    sleep_interval = match r4.or(r6) {
-                        Ok(sleep) => {
-                            announce_failures = 0;
-                            Some(sleep)
-                        }
-                        Err(_) => {
-                            announce_failures = announce_failures.saturating_add(1);
-                            Some(tracker_retry_delay(announce_failures))
-                        }
-                    };
+                Err(_) => {
+                    announce_failures = announce_failures.saturating_add(1);
+                    Pause::Retry(tracker_retry_delay(announce_failures))
                 }
-            }
+            };
+            trace!(?pause, "sleeping");
+            self.wait(pause, &mut kick, &mut policy).await;
         }
     }
 
@@ -738,6 +824,7 @@ mod crypto_announce_tests {
             reqwest_client: reqwest::Client::new(),
             key: 1,
             status: None,
+            policy: watch::channel(TrackerPolicy::default()).1,
         };
         let url = Url::parse(&format!("http://{addr}/announce")).unwrap();
 
@@ -762,5 +849,120 @@ mod crypto_announce_tests {
         mode.store(0, Ordering::Relaxed);
         let l = announce_once(&comms, &url, &mut line_rx).await;
         assert!(!l.contains("crypto"), "{l}");
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    use crate::TrackerAnnounceState;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// An HTTP tracker asking for a 30 minute interval; sends each request line.
+    async fn tracker() -> (Url, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = "d8:intervali1800e5:peers0:e";
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+                let _ = tx.send(req.lines().next().unwrap_or("").to_string());
+            }
+        });
+        (Url::parse(&format!("http://{addr}/announce")).unwrap(), rx)
+    }
+
+    async fn next(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
+        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("no announce")
+            .unwrap()
+    }
+
+    async fn assert_quiet(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let r = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await;
+        assert!(r.is_err(), "unexpected announce: {r:?}");
+    }
+
+    fn start(
+        url: &Url,
+        policy: watch::Receiver<TrackerPolicy>,
+        status: Arc<TrackerStatusRegistry>,
+    ) -> tokio::task::JoinHandle<()> {
+        let id = Id20::new([9u8; 20]);
+        let mut stream = TrackerComms::start_with_shared_announce_port(
+            id,
+            id,
+            HashSet::from([url.clone()]),
+            Box::new(()),
+            None,
+            AnnouncePort::new(std::num::NonZeroU16::new(6881)),
+            reqwest::Client::new(),
+            None,
+            Some(status),
+            policy,
+        )
+        .unwrap();
+        tokio::spawn(async move { while stream.next().await.is_some() {} })
+    }
+
+    #[tokio::test]
+    async fn disabled_trackers_are_not_contacted_until_switched_on() {
+        let (url, mut lines) = tracker().await;
+        let status = Arc::new(TrackerStatusRegistry::default());
+        let (policy, rx) = watch::channel(TrackerPolicy {
+            disabled: true,
+            interval: None,
+        });
+        let task = start(&url, rx, status.clone());
+        assert_quiet(&mut lines).await;
+        assert_eq!(status.snapshot()[0].state, TrackerAnnounceState::Disabled);
+
+        // On: the parked loop announces at once, as a first announce.
+        policy.send_replace(TrackerPolicy::default());
+        assert!(next(&mut lines).await.contains("event=started"));
+
+        // Off again: even an explicit reannounce stays quiet.
+        policy.send_replace(TrackerPolicy {
+            disabled: true,
+            interval: None,
+        });
+        status.request_reannounce();
+        assert_quiet(&mut lines).await;
+        assert_eq!(status.snapshot()[0].state, TrackerAnnounceState::Disabled);
+
+        // A tracker removed while parked ends its loop.
+        status.remove(url.as_str());
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the loop did not stop")
+            .unwrap();
+        assert!(status.snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_changed_interval_applies_to_the_current_sleep() {
+        let (url, mut lines) = tracker().await;
+        let (policy, rx) = watch::channel(TrackerPolicy::default());
+        let task = start(&url, rx, Default::default());
+        next(&mut lines).await;
+        // The tracker asked for 30 minutes.
+        assert_quiet(&mut lines).await;
+        policy.send_replace(TrackerPolicy {
+            disabled: false,
+            interval: Some(Duration::from_millis(50)),
+        });
+        next(&mut lines).await;
+        next(&mut lines).await;
+        task.abort();
     }
 }

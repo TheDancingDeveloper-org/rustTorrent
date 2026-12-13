@@ -349,8 +349,13 @@ pub struct SessionOptions {
     /// On OSX will use IP(V6)_BOUND_IF, on Linux will use SO_BINDTODEVICE.
     pub bind_device_name: Option<String>,
 
-    /// Disable tracker communication
+    /// Disable tracker communication. [`Session::set_trackers_disabled`] changes it at runtime.
     pub disable_trackers: bool,
+
+    /// Announce this often instead of at the interval trackers ask for. An
+    /// interval set on a torrent wins. [`Session::set_tracker_interval`]
+    /// changes it at runtime.
+    pub force_tracker_interval: Option<Duration>,
 
     /// Enable fastresume, to restore state quickly after restart.
     pub fastresume: bool,
@@ -420,7 +425,8 @@ pub struct SessionOptions {
     /// Default peer limit per torrent.
     pub peer_limit: Option<usize>,
 
-    #[cfg(feature = "disable-upload")]
+    /// Share nothing: no piece availability is sent and peers that request a
+    /// piece are dropped. [`Session::set_upload_disabled`] changes it at runtime.
     pub disable_upload: bool,
 
     /// Disable LSD multicast

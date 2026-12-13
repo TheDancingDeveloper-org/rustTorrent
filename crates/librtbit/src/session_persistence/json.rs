@@ -590,6 +590,11 @@ mod tests {
                 anonymous_mode: Some(true),
                 mixed_mode: Some(crate::MixedModeAlgorithm::PeerProportional),
                 announce_port: Some(51413),
+                disable_upload: Some(true),
+                disable_trackers: Some(false),
+                tracker_interval_secs: Some(0),
+                upnp_server_enabled: Some(true),
+                upnp_server_friendly_name: Some("Attic".to_owned()),
             }),
             advanced: Some(super::super::AdvancedSettings {
                 connect_timeout_secs: Some(15),

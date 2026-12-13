@@ -231,9 +231,9 @@ impl AdvancedSettings {
     }
 }
 
-/// Startup-only network settings. Each absent field keeps the value the
-/// process was started with.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Saved network settings. Each absent field keeps the value the process was
+/// started with.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_ip: Option<std::net::IpAddr>,
@@ -264,9 +264,41 @@ pub struct NetworkSettings {
     /// session at once and is saved so it survives a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announce_port: Option<u16>,
+    /// The fields below apply to the running session at once too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_upload: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_trackers: Option<bool>,
+    /// Forced tracker refresh interval. 0 lets trackers decide, also when a
+    /// startup flag forces one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracker_interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upnp_server_enabled: Option<bool>,
+    /// An empty string is the default name, also when a startup flag sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upnp_server_friendly_name: Option<String>,
 }
 
+pub(crate) const MIN_TRACKER_INTERVAL_SECS: u64 = 30;
+pub(crate) const MAX_TRACKER_INTERVAL_SECS: u64 = 86_400;
+
 impl NetworkSettings {
+    /// The saved tracker interval: `None` when nothing (or nothing valid) is
+    /// saved, `Some(None)` when trackers decide.
+    pub(crate) fn tracker_interval(&self) -> Option<Option<std::time::Duration>> {
+        match self.tracker_interval_secs? {
+            0 => Some(None),
+            secs @ MIN_TRACKER_INTERVAL_SECS..=MAX_TRACKER_INTERVAL_SECS => {
+                Some(Some(std::time::Duration::from_secs(secs)))
+            }
+            secs => {
+                tracing::warn!("ignoring saved tracker_interval_secs={secs}: out of range");
+                None
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }

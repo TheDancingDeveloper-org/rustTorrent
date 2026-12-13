@@ -585,6 +585,18 @@ pub struct NetworkConfig {
     pub mixed_mode: crate::MixedModeAlgorithm,
     /// Anonymous mode (hidden client id, proxy forced). Applies at once.
     pub anonymous_mode: bool,
+    /// Nothing is shared with peers. Writable, applies at once.
+    pub disable_upload: bool,
+    /// No tracker is contacted. Writable, applies at once.
+    pub disable_trackers: bool,
+    /// Forced tracker refresh interval, or null when trackers decide.
+    /// Writable (0 clears it), applies at once.
+    pub tracker_interval_secs: Option<u64>,
+    /// Whether the UPnP media server is running. Writable, applies at once.
+    pub upnp_server_enabled: bool,
+    /// The name devices see. Null when this process has no media server.
+    /// Writable (empty is the default name), applies at once.
+    pub upnp_server_friendly_name: Option<String>,
     /// The interface peer, tracker and DHT sockets are bound to, or null for
     /// any. Writable: a change applies at once (WI-5566).
     pub bind_device: Option<String>,
@@ -633,6 +645,18 @@ pub struct NetworkConfigUpdate {
     pub mixed_mode: Option<String>,
     #[serde(default)]
     pub anonymous_mode: Option<bool>,
+    #[serde(default)]
+    pub disable_upload: Option<bool>,
+    #[serde(default)]
+    pub disable_trackers: Option<bool>,
+    /// 0 lets trackers decide; otherwise 30 to 86400.
+    #[serde(default)]
+    pub tracker_interval_secs: Option<u64>,
+    #[serde(default)]
+    pub upnp_server_enabled: Option<bool>,
+    /// An empty string is the default name.
+    #[serde(default)]
+    pub upnp_server_friendly_name: Option<String>,
     /// Interface to bind to; an empty string means any. Applies at once.
     #[serde(default)]
     pub bind_device: Option<String>,
@@ -650,6 +674,61 @@ pub struct NetworkConfigUpdate {
     /// flags. Other fields in the same body are then saved on top.
     #[serde(default)]
     pub reset: Option<bool>,
+}
+
+pub const MIN_TRACKER_INTERVAL_SECS: u64 = crate::session_persistence::MIN_TRACKER_INTERVAL_SECS;
+pub const MAX_TRACKER_INTERVAL_SECS: u64 = crate::session_persistence::MAX_TRACKER_INTERVAL_SECS;
+/// UPnP limits a friendly name to 64 characters.
+pub const MAX_UPNP_FRIENDLY_NAME_CHARS: usize = 64;
+
+/// The part of a write that applies to the running session at once. Returns
+/// what is left, which needs a restart.
+fn needs_restart(
+    settings: &crate::session_persistence::NetworkSettings,
+) -> crate::session_persistence::NetworkSettings {
+    crate::session_persistence::NetworkSettings {
+        encryption: None,
+        mixed_mode: None,
+        anonymous_mode: None,
+        announce_port: None,
+        disable_upload: None,
+        disable_trackers: None,
+        tracker_interval_secs: None,
+        upnp_server_enabled: None,
+        upnp_server_friendly_name: None,
+        ..settings.clone()
+    }
+}
+
+#[cfg(feature = "upnp-serve-adapter")]
+fn upnp_server_state(session: &crate::Session) -> (bool, Option<String>) {
+    (
+        session.upnp_server_enabled(),
+        session.upnp_server_friendly_name(),
+    )
+}
+
+#[cfg(not(feature = "upnp-serve-adapter"))]
+fn upnp_server_state(_session: &crate::Session) -> (bool, Option<String>) {
+    (false, None)
+}
+
+#[cfg(feature = "upnp-serve-adapter")]
+async fn set_upnp_server(
+    session: &crate::Session,
+    enabled: Option<bool>,
+    friendly_name: Option<String>,
+) -> anyhow::Result<()> {
+    session.set_upnp_server(enabled, friendly_name).await
+}
+
+#[cfg(not(feature = "upnp-serve-adapter"))]
+async fn set_upnp_server(
+    _session: &crate::Session,
+    _enabled: Option<bool>,
+    _friendly_name: Option<String>,
+) -> anyhow::Result<()> {
+    anyhow::bail!("this build has no UPnP media server")
 }
 
 /// Check a network-settings write. Returns the settings to save for the next
@@ -703,6 +782,26 @@ pub fn validate_network_update(
                 .map_err(|_| "listen_ip must be an IPv4 or IPv6 address")?,
         ),
     };
+    if let Some(secs) = update.tracker_interval_secs
+        && secs != 0
+        && !(MIN_TRACKER_INTERVAL_SECS..=MAX_TRACKER_INTERVAL_SECS).contains(&secs)
+    {
+        return Err(
+            "tracker_interval_secs must be 0 (the tracker decides) or between 30 and 86400",
+        );
+    }
+    let upnp_server_friendly_name = match update.upnp_server_friendly_name.as_deref().map(str::trim)
+    {
+        Some(name)
+            if name.chars().count() > MAX_UPNP_FRIENDLY_NAME_CHARS
+                || name.chars().any(char::is_control) =>
+        {
+            return Err(
+                "upnp_server_friendly_name must be at most 64 characters, without control characters",
+            );
+        }
+        name => name.map(str::to_owned),
+    };
     let settings = crate::session_persistence::NetworkSettings {
         listen_ip,
         listen_port: update.listen_port,
@@ -714,6 +813,11 @@ pub fn validate_network_update(
         mixed_mode,
         anonymous_mode: update.anonymous_mode,
         announce_port: update.announce_port,
+        disable_upload: update.disable_upload,
+        disable_trackers: update.disable_trackers,
+        tracker_interval_secs: update.tracker_interval_secs,
+        upnp_server_enabled: update.upnp_server_enabled,
+        upnp_server_friendly_name,
     };
     if settings.is_empty()
         && update.reset != Some(true)
@@ -792,6 +896,7 @@ pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoRes
         .web_ui_port
         .map(|port| format!(":{port}"))
         .unwrap_or_default();
+    let (upnp_server_enabled, upnp_server_friendly_name) = upnp_server_state(session);
     Ok(Json(NetworkConfig {
         listen_ip: listen.map(|addr| addr.ip().to_string()),
         listen_port: listen.map(|addr| addr.port()),
@@ -804,6 +909,11 @@ pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoRes
         peer_transport: session.peer_transport(),
         mixed_mode: session.mixed_mode(),
         anonymous_mode: session.anonymous_mode(),
+        disable_upload: session.upload_disabled(),
+        disable_trackers: session.trackers_disabled(),
+        tracker_interval_secs: secs_of(session.tracker_interval()),
+        upnp_server_enabled,
+        upnp_server_friendly_name,
         bind_device: session.bind_device_name(),
         bind_address: session.bind_status().address.map(|a| a.to_string()),
         bind_status: session.bind_status(),
@@ -854,7 +964,19 @@ pub async fn h_set_network(
             .into_response();
         }
     }
-    // These apply at once. Everything else here is saved for the next start.
+    // First of the rest, because it can fail: a refusal then leaves the other
+    // settings as they were.
+    if (settings.upnp_server_enabled.is_some() || settings.upnp_server_friendly_name.is_some())
+        && let Err(e) = set_upnp_server(
+            session,
+            settings.upnp_server_enabled,
+            settings.upnp_server_friendly_name.clone(),
+        )
+        .await
+    {
+        return ApiError::from((StatusCode::BAD_REQUEST, e)).into_response();
+    }
+    // These apply at once. Everything else is saved for the next start.
     if let Some(mode) = settings.encryption {
         session.set_encryption_mode(mode);
     }
@@ -867,19 +989,18 @@ pub async fn h_set_network(
     if let Some(port) = settings.announce_port.and_then(NonZeroU16::new) {
         session.set_announce_port(port);
     }
-    let applies_now = settings.encryption.is_some()
-        || settings.anonymous_mode.is_some()
-        || settings.mixed_mode.is_some()
-        || settings.announce_port.is_some();
-    let restart_required = update.reset == Some(true)
-        || !crate::session_persistence::NetworkSettings {
-            encryption: None,
-            mixed_mode: None,
-            anonymous_mode: None,
-            announce_port: None,
-            ..settings
-        }
-        .is_empty();
+    if let Some(disabled) = settings.disable_upload {
+        session.set_upload_disabled(disabled);
+    }
+    if let Some(disabled) = settings.disable_trackers {
+        session.set_trackers_disabled(disabled);
+    }
+    if let Some(interval) = settings.tracker_interval() {
+        session.set_tracker_interval(interval);
+    }
+    let restart_settings = needs_restart(&settings);
+    let applies_now = restart_settings != settings;
+    let restart_required = update.reset == Some(true) || !restart_settings.is_empty();
     if !session.has_persistence() && applies_now && !restart_required {
         return Json(serde_json::json!({
             "restart_required": false,
@@ -912,10 +1033,10 @@ pub async fn h_set_network(
     let message = if session.pending_network().is_none() {
         "Saved network settings cleared. The next start uses the startup flags."
     } else if restart_required {
-        "Network settings saved. Restart to apply them. An encryption mode change \
-         already applies to new connections."
+        "Network settings saved. Restart to apply them. Settings that can change \
+         at runtime, such as the encryption mode, already apply."
     } else {
-        "Saved. It applies to new connections and announces now, and after a restart."
+        "Saved. It applies now and after a restart."
     };
     Json(serde_json::json!({
         "restart_required": restart_required,
@@ -1412,6 +1533,109 @@ mod tests {
 
         let (_state, session, _output) = network_state(Some(persist.path())).await;
         assert_eq!(session.min_free_disk_space(), Some(7000));
+        session.stop().await;
+    }
+
+    #[test]
+    fn network_update_checks_the_runtime_toggles() {
+        for secs in [1, 29, 86_401] {
+            let update = network_update(|u| u.tracker_interval_secs = Some(secs));
+            assert!(validate_network_update(&update).is_err(), "{secs}");
+        }
+        for secs in [0, 30, 86_400] {
+            let update = network_update(|u| u.tracker_interval_secs = Some(secs));
+            let settings = validate_network_update(&update).unwrap();
+            assert_eq!(settings.tracker_interval_secs, Some(secs));
+            assert!(needs_restart(&settings).is_empty());
+        }
+        for name in ["x".repeat(65), "a\nb".to_owned()] {
+            let update = network_update(|u| u.upnp_server_friendly_name = Some(name));
+            assert!(validate_network_update(&update).is_err());
+        }
+        let update = network_update(|u| u.upnp_server_friendly_name = Some(" Attic ".to_owned()));
+        assert_eq!(
+            validate_network_update(&update)
+                .unwrap()
+                .upnp_server_friendly_name
+                .as_deref(),
+            Some("Attic")
+        );
+    }
+
+    async fn network_json(state: &ApiState) -> serde_json::Value {
+        body_json(
+            h_get_network(State(state.clone()))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn runtime_toggles_apply_at_once_and_survive_a_restart() {
+        let persist = tempfile::TempDir::new().unwrap();
+        let (state, session, _output) = network_state(Some(persist.path())).await;
+        let net = network_json(&state).await;
+        assert_eq!(net["disable_upload"], false);
+        assert_eq!(net["disable_trackers"], false);
+        assert_eq!(net["tracker_interval_secs"], serde_json::Value::Null);
+        assert_eq!(net["upnp_server_enabled"], false);
+
+        let on = network_update(|u| {
+            u.disable_upload = Some(true);
+            u.disable_trackers = Some(true);
+            u.tracker_interval_secs = Some(120);
+        });
+        let resp = h_set_network(State(state.clone()), Json(on)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(body_json(resp).await["restart_required"], false);
+        assert!(session.upload_disabled());
+        assert!(session.trackers_disabled());
+        assert_eq!(session.tracker_interval(), Some(Duration::from_secs(120)));
+
+        // A partial write leaves the others alone.
+        let off = network_update(|u| u.disable_upload = Some(false));
+        h_set_network(State(state.clone()), Json(off)).await;
+        let net = network_json(&state).await;
+        assert_eq!(net["disable_upload"], false);
+        assert_eq!(net["disable_trackers"], true);
+        assert_eq!(net["tracker_interval_secs"], 120);
+        session.stop().await;
+
+        let (state, session, _output) = network_state(Some(persist.path())).await;
+        assert!(!session.upload_disabled());
+        assert!(session.trackers_disabled());
+        assert_eq!(session.tracker_interval(), Some(Duration::from_secs(120)));
+        let clear = network_update(|u| u.tracker_interval_secs = Some(0));
+        h_set_network(State(state), Json(clear)).await;
+        assert_eq!(session.tracker_interval(), None);
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn runtime_toggles_apply_without_persistence() {
+        let (state, session, _output) = network_state(None).await;
+        let update = network_update(|u| u.disable_trackers = Some(true));
+        let resp = h_set_network(State(state), Json(update)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(session.trackers_disabled());
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_upnp_server_change_applies_and_saves_nothing() {
+        // No HTTP server was set up, so there is nothing to serve media on.
+        let persist = tempfile::TempDir::new().unwrap();
+        let (state, session, _output) = network_state(Some(persist.path())).await;
+        let update = network_update(|u| {
+            u.upnp_server_enabled = Some(true);
+            u.disable_upload = Some(true);
+        });
+        let resp = h_set_network(State(state), Json(update)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert!(!session.upload_disabled());
+        assert_eq!(session.pending_network(), None);
         session.stop().await;
     }
 

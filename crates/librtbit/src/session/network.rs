@@ -1,6 +1,6 @@
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Weak},
+    sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
 };
 
@@ -96,6 +96,50 @@ impl Session {
     /// Change the mixed-mode algorithm. Applies at once.
     pub fn set_mixed_mode(&self, mode: crate::MixedModeAlgorithm) {
         self.mixed_mode.set_mode(mode);
+    }
+
+    /// Whether uploading is switched off.
+    pub fn upload_disabled(&self) -> bool {
+        self.upload_disabled.load(Ordering::Relaxed)
+    }
+
+    /// Switch uploading off or back on. Applies at once to every torrent:
+    /// while off, no piece availability is sent and a peer that requests a
+    /// piece is dropped. Switching it back on tells connected peers what we have.
+    pub fn set_upload_disabled(&self, disabled: bool) {
+        let was_disabled = self.upload_disabled.swap(disabled, Ordering::Relaxed);
+        if was_disabled && !disabled {
+            let lives =
+                self.with_torrents(|it| it.filter_map(|(_, h)| h.live()).collect::<Vec<_>>());
+            for live in lives {
+                live.announce_have_pieces();
+            }
+        }
+    }
+
+    /// Whether trackers are switched off.
+    pub fn trackers_disabled(&self) -> bool {
+        self.tracker_policy.borrow().disabled
+    }
+
+    /// Switch trackers off or back on. Applies at once: running torrents stop
+    /// announcing, or announce again.
+    pub fn set_trackers_disabled(&self, disabled: bool) {
+        self.tracker_policy
+            .send_if_modified(|p| std::mem::replace(&mut p.disabled, disabled) != disabled);
+    }
+
+    /// The forced tracker refresh interval, or `None` when trackers decide.
+    pub fn tracker_interval(&self) -> Option<Duration> {
+        self.tracker_policy.borrow().interval
+    }
+
+    /// Force a tracker refresh interval, or let trackers decide with `None`.
+    /// Applies at once, also to the wait for the next announce. An interval
+    /// set on a torrent wins.
+    pub fn set_tracker_interval(&self, interval: Option<Duration>) {
+        self.tracker_policy
+            .send_if_modified(|p| std::mem::replace(&mut p.interval, interval) != interval);
     }
 
     /// Change the protocol encryption mode. Applies to new connections only.

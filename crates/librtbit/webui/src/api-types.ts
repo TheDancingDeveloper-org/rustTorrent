@@ -545,6 +545,13 @@ export interface NetworkConfig {
   peer_transport?: PeerTransport | null;
   // The running mixed-mode algorithm. Absent from an older daemon.
   mixed_mode?: MixedMode | null;
+  // Runtime switches. Absent from an older daemon.
+  disable_upload?: boolean;
+  disable_trackers?: boolean;
+  // Forced tracker refresh interval; null when trackers decide.
+  tracker_interval_secs?: number | null;
+  upnp_server_enabled?: boolean;
+  upnp_server_friendly_name?: string | null;
   http_api_listen: string;
   // Values saved for the next start. Null when nothing is saved.
   pending?: NetworkSettings | null;
@@ -567,6 +574,14 @@ export interface NetworkSettings {
   peer_transport?: PeerTransport | null;
   // Applies at once, and is saved for the next start.
   mixed_mode?: MixedMode | null;
+  // These five apply at once, and are saved for the next start.
+  disable_upload?: boolean | null;
+  disable_trackers?: boolean | null;
+  // 30 to 86400; 0 lets trackers decide.
+  tracker_interval_secs?: number | null;
+  upnp_server_enabled?: boolean | null;
+  // An empty string is the default name.
+  upnp_server_friendly_name?: string | null;
   // Forget every saved value first, so the next start uses the startup flags.
   reset?: boolean;
 }

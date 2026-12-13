@@ -13,6 +13,13 @@ pub struct UpnpServerSessionAdapter {
     session: Arc<Session>,
 }
 
+impl UpnpServerSessionAdapter {
+    #[cfg(feature = "http-api")]
+    pub(crate) fn new(session: Arc<Session>) -> Self {
+        Self { session }
+    }
+}
+
 use anyhow::Context;
 use buffers::ByteBufOwned;
 use itertools::Itertools;
