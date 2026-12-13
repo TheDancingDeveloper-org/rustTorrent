@@ -1146,6 +1146,37 @@ impl Render for Shell {
     }
 }
 
+/// Targets from the command line or a later launch (WI-5542).
+impl Shell {
+    /// Open the Add dialog prefilled with `targets`: the `.torrent` files when there are any,
+    /// else the first magnet. Nothing opens for an empty list.
+    pub fn open_launch_targets(
+        &mut self,
+        targets: &[crate::instance::LaunchTarget],
+        cx: &mut Context<Self>,
+    ) {
+        use crate::instance::LaunchTarget;
+        let files: Vec<std::path::PathBuf> = targets
+            .iter()
+            .filter_map(|t| match t {
+                LaunchTarget::File(path) => Some(path.clone()),
+                LaunchTarget::Magnet(_) => None,
+            })
+            .collect();
+        let magnet = targets.iter().find_map(|t| match t {
+            LaunchTarget::Magnet(m) => Some(m.clone()),
+            LaunchTarget::File(_) => None,
+        });
+        self.main.update(cx, |main, cx| {
+            if !files.is_empty() {
+                main.open_add_with_paths(&files, cx);
+            } else if let Some(magnet) = magnet {
+                main.open_add_with_magnet(&magnet, cx);
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

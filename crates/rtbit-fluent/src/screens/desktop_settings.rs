@@ -12,8 +12,8 @@ use gpui::{App, AsyncApp, ClickEvent, Context, Div, Entity, WeakEntity, Window, 
 
 use super::settings::{SettingsEvent, SettingsScreen};
 use crate::app_settings::{AppSettings, SettingsStore};
-use crate::autostart;
 use crate::local::{LocalDaemon, RestartPlan, WebUiDraft, WebUiPlan, plan_web_ui, web_ui_url};
+use crate::{associations, autostart};
 
 /// The app-side tabs' state.
 pub struct DesktopForm {
@@ -206,6 +206,21 @@ impl SettingsScreen {
         cx.notify();
     }
 
+    /// Associate with `.torrent` files and magnet links: write or remove the OS entries,
+    /// then save.
+    pub fn set_associate_torrents(&mut self, on: bool, cx: &mut Context<Self>) {
+        match associations::set_enabled(on) {
+            Ok(()) => {
+                update_prefs(cx, |prefs| prefs.associate_torrents = on);
+                self.desktop.error = None;
+            }
+            Err(err) => {
+                self.desktop.error = Some(format!("Could not change the associations: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn web_ui_body(&self, me: &Entity<Self>, cx: &mut Context<Self>) -> Div {
         let mut body = div().flex().flex_col().gap_3();
         if self.desktop.local.is_none() || prefs(cx).remote_mode {
@@ -307,6 +322,7 @@ impl SettingsScreen {
         let prefs = prefs(cx);
         let tray_me = me.clone();
         let login_me = me.clone();
+        let assoc_me = me.clone();
         let mut body = div()
             .flex()
             .flex_col()
@@ -340,6 +356,20 @@ impl SettingsScreen {
                             }),
                     )
                     .child(Label::new("Start rustTorrent when I sign in")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Switch::new("desktop-associate")
+                            .on(prefs.associate_torrents)
+                            .on_click(move |next, _, _, cx| {
+                                assoc_me.update(cx, |s, cx| s.set_associate_torrents(next, cx));
+                            }),
+                    )
+                    .child(Label::new("Associate with .torrent files and magnet links")),
             );
         if let Some(message) = &self.desktop.error {
             body = body.child(MessageBar::new(message.clone()).intent(MessageIntent::Error));

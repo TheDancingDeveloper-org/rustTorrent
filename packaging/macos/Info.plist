@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- rustTorrent.app bundle Info.plist (WI-5542): magnet: links and .torrent
+     documents open in rtbit-fluent. VERSION is replaced at bundle time. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>rustTorrent</string>
+  <key>CFBundleIdentifier</key><string>dev.rusttorrent.app</string>
+  <key>CFBundleExecutable</key><string>rtbit-fluent</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>VERSION</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Magnet link</string>
+      <key>CFBundleURLSchemes</key><array><string>magnet</string></array>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>BitTorrent file</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>CFBundleTypeExtensions</key><array><string>torrent</string></array>
+      <key>CFBundleTypeMIMETypes</key><array><string>application/x-bittorrent</string></array>
+      <key>LSItemContentTypes</key><array><string>org.bittorrent.torrent</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>

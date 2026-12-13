@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=rustTorrent
+Comment=BitTorrent client
+Exec=/usr/bin/rtbit-fluent %U
+Icon=rustTorrent
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;

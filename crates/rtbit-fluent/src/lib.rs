@@ -11,9 +11,11 @@ use app_settings::{AppSettings, SettingsStore};
 use window_state::{Rect, WindowState, clamp_to_displays};
 
 pub mod app_settings;
+pub mod associations;
 pub mod autostart;
 pub mod bridge;
 pub mod daemon;
+pub mod instance;
 pub mod lifecycle;
 pub mod local;
 pub mod screens;
@@ -47,6 +49,13 @@ pub fn run() {
     }
 
     let minimized = std::env::args().any(|arg| arg == autostart::MINIMIZED_ARG);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let targets = instance::parse_targets(std::env::args().skip(1), &cwd);
+    let instance = match instance::default_dir().map(|dir| instance::acquire(&dir, &targets)) {
+        Some(instance::Acquired::HandedOver) => return,
+        Some(instance::Acquired::Primary(instance)) => Some(instance),
+        Some(instance::Acquired::Unavailable) | None => None,
+    };
     let state_path = WindowState::default_path();
     let saved = state_path
         .as_deref()
@@ -115,9 +124,38 @@ pub fn run() {
                     }
                 });
             }
+            if !targets.is_empty() {
+                let shell = shell.clone();
+                cx.defer(move |cx| {
+                    shell.update(cx, |shell, cx| shell.open_launch_targets(&targets, cx));
+                });
+            }
+            if let Some(instance) = instance {
+                watch_handovers(instance, shell.clone(), cx);
+            }
             lifecycle::Lifecycle::install(shell, root.clone(), tray, save_window, cx);
             root
         });
+}
+
+/// How often a later launch's handover is looked for.
+const HANDOVER_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Raise the window and open the Add dialog for each later launch (WI-5542).
+fn watch_handovers(instance: instance::Instance, shell: gpui::Entity<shell::Shell>, cx: &mut App) {
+    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+        loop {
+            cx.background_executor().timer(HANDOVER_POLL).await;
+            while let Some(targets) = instance.poll() {
+                cx.update(|cx| {
+                    lifecycle::show_window(cx);
+                    cx.activate(true);
+                    shell.update(cx, |shell, cx| shell.open_launch_targets(&targets, cx));
+                });
+            }
+        }
+    })
+    .detach();
 }
 
 /// The managed local daemon, bound per the saved Web UI setting. `None` when `rtbit` is not
