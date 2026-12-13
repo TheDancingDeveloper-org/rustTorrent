@@ -193,6 +193,10 @@ pub(super) async fn h_app_preferences(
         pex: true,
         lsd: net.lsd_enabled.unwrap_or_else(|| session.lsd.is_some()),
         encryption: session.encryption_mode().to_qbit(),
+        bittorrent_protocol: net
+            .peer_transport
+            .unwrap_or_else(|| session.peer_transport())
+            .to_qbit(),
         queueing_enabled: session.queueing_enabled(),
         max_active_downloads: limit_to_qbit(session.max_active_downloads()),
         max_active_uploads: limit_to_qbit(session.max_active_seeds()),
@@ -265,7 +269,9 @@ fn share_limits_update(preferences: &SetPreferences, current: ShareLimits) -> Sh
 }
 
 /// `app/setPreferences`. `encryption` (0 = prefer, 1 = require, 2 = disable,
-/// anything else is a 400; applied to new connections and saved), `announce_port`, the global share limits
+/// anything else is a 400; applied to new connections and saved),
+/// `bittorrent_protocol` (0 = TCP and uTP, 1 = TCP, 2 = uTP, anything else is
+/// a 400; saved for the next start), `announce_port`, the global share limits
 /// (`max_ratio*`, `max_seeding_time*`, `max_inactive_seeding_time*`), `dht` and
 /// `lsd` (saved for the next start; `pex` is always on), the queue settings
 /// (`queueing_enabled`, `max_active_downloads`, `max_active_uploads`) and the
@@ -299,6 +305,18 @@ pub(super) async fn h_app_set_preferences(
                 return qbit_error(
                     StatusCode::BAD_REQUEST,
                     "encryption must be 0 (prefer), 1 (require) or 2 (disable)",
+                );
+            }
+        },
+    };
+    let peer_transport = match preferences.bittorrent_protocol.as_ref() {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => match value.as_i64().and_then(crate::PeerTransport::from_qbit) {
+            Some(transport) => Some(transport),
+            None => {
+                return qbit_error(
+                    StatusCode::BAD_REQUEST,
+                    "bittorrent_protocol must be 0 (TCP and uTP), 1 (TCP) or 2 (uTP)",
                 );
             }
         },
@@ -337,6 +355,18 @@ pub(super) async fn h_app_set_preferences(
             if let Err(error) = session.persist_session_settings().await {
                 warn!(%error, "qbit compat: error saving network settings");
             }
+        }
+    }
+    if let Some(transport) = peer_transport
+        && session.has_persistence()
+    {
+        // The transport is chosen at startup, so this is saved for the next start.
+        session.set_pending_network(crate::session_persistence::NetworkSettings {
+            peer_transport: Some(transport),
+            ..Default::default()
+        });
+        if let Err(error) = session.persist_session_settings().await {
+            warn!(%error, "qbit compat: error saving peer transport");
         }
     }
     if let Some(mode) = encryption {

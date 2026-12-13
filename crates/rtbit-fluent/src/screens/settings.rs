@@ -33,10 +33,10 @@ use rtbit_client::{
     IpFilterConfig, KEEP_ALIVE_SECS_MAX, KEEP_ALIVE_SECS_MIN, MAGNET_RESOLUTION_TIMEOUT_SECS_MAX,
     MAGNET_RESOLUTION_TIMEOUT_SECS_MIN, MAX_CONCURRENT_HANDSHAKES_MAX,
     MAX_CONCURRENT_HANDSHAKES_MIN, NetworkConfig, NetworkSettings, OnCompleteConfig,
-    PEER_LIMIT_MAX, PEER_LIMIT_MIN, ProxyConfig, QueueConfig, READ_WRITE_TIMEOUT_SECS_MAX,
-    READ_WRITE_TIMEOUT_SECS_MIN, RECHECK_READ_MIBPS_MAX, RECHECK_READ_MIBPS_MIN, RateLimits,
-    SeedLimits, SettingsSnapshot, ShareLimitAction, UPLOAD_SLOTS_MAX, UPLOAD_SLOTS_MIN,
-    WatchFileAction, WatchFolder,
+    PEER_LIMIT_MAX, PEER_LIMIT_MIN, PeerTransport, ProxyConfig, QueueConfig,
+    READ_WRITE_TIMEOUT_SECS_MAX, READ_WRITE_TIMEOUT_SECS_MIN, RECHECK_READ_MIBPS_MAX,
+    RECHECK_READ_MIBPS_MIN, RateLimits, SeedLimits, SettingsSnapshot, ShareLimitAction,
+    UPLOAD_SLOTS_MAX, UPLOAD_SLOTS_MIN, WatchFileAction, WatchFolder,
 };
 use rtbit_ui_core::{SettingsChanges, format, map_error};
 
@@ -125,6 +125,8 @@ pub struct SettingsDraft {
     pub upnp: bool,
     /// Peer protocol encryption. A change applies to new connections only.
     pub encryption: EncryptionMode,
+    /// TCP, uTP or both. Applies at the next start.
+    pub peer_transport: PeerTransport,
     /// Read-only: peer exchange is always on in the daemon.
     pub pex: bool,
     /// The saved proxy URL, shown read-only. The daemon has already masked the password.
@@ -187,6 +189,7 @@ impl SettingsDraft {
             lsd: net.lsd,
             upnp: net.upnp,
             encryption: net.encryption,
+            peer_transport: net.peer_transport,
             pex: snap.network.pex_enabled,
             proxy_shown: snap.proxy.proxy_url.clone().unwrap_or_default(),
             proxy_edit: String::new(),
@@ -483,6 +486,7 @@ impl SettingsDraft {
                 dht: self.dht,
                 lsd: self.lsd,
                 encryption: shown.encryption,
+                peer_transport: self.peer_transport,
             };
             let encryption_changed = self.encryption != shown.encryption;
             if edited != shown {
@@ -618,6 +622,8 @@ struct NetworkStart {
     lsd: bool,
     /// Compared apart from the rest: it applies at once, the others at the next start.
     encryption: EncryptionMode,
+    /// Applies at the next start, like the address and port.
+    peer_transport: PeerTransport,
 }
 
 impl NetworkStart {
@@ -642,6 +648,12 @@ impl NetworkStart {
                 .or(net.encryption.as_deref())
                 .and_then(EncryptionMode::parse)
                 .unwrap_or_default(),
+            peer_transport: pending
+                .peer_transport
+                .as_deref()
+                .or(net.peer_transport.as_deref())
+                .and_then(PeerTransport::parse)
+                .unwrap_or_default(),
         }
     }
 }
@@ -662,6 +674,7 @@ fn network_body(edited: &NetworkStart, net: &NetworkConfig) -> Result<NetworkSet
         lsd_enabled: Some(edited.lsd),
         upnp_port_forward: Some(edited.upnp),
         encryption: None,
+        peer_transport: Some(edited.peer_transport.as_str().to_owned()),
         reset: (ip.is_empty() && saved_ip.is_some()).then_some(true),
     })
 }
@@ -925,6 +938,7 @@ pub struct SettingsScreen {
     lsd: bool,
     upnp: bool,
     encryption: EncryptionMode,
+    peer_transport: PeerTransport,
     share_action: ShareLimitAction,
     alt_enabled: bool,
     schedule_enabled: bool,
@@ -963,6 +977,7 @@ impl SettingsScreen {
             lsd: false,
             upnp: false,
             encryption: EncryptionMode::default(),
+            peer_transport: PeerTransport::default(),
             share_action: ShareLimitAction::default(),
             proxy_shown: String::new(),
             clear_proxy: false,
@@ -1022,6 +1037,7 @@ impl SettingsScreen {
             lsd: self.lsd,
             upnp: self.upnp,
             encryption: self.encryption,
+            peer_transport: self.peer_transport,
             pex: self.pex,
             proxy_shown: self.proxy_shown.clone(),
             proxy_edit: text(&self.form.proxy_edit),
@@ -1150,6 +1166,7 @@ impl SettingsScreen {
         self.lsd = draft.lsd;
         self.upnp = draft.upnp;
         self.encryption = draft.encryption;
+        self.peer_transport = draft.peer_transport;
         self.share_action = draft.share_action;
         self.pex = draft.pex;
         self.proxy_shown = draft.proxy_shown.clone();
@@ -1385,6 +1402,30 @@ fn reset_button(me: &Entity<SettingsScreen>, busy: bool) -> impl IntoElement {
         .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
             me.update(cx, |screen, cx| screen.reset_startup_flags(cx));
         })
+}
+
+/// One button per peer transport; the current one is accented.
+fn transport_buttons(me: &Entity<SettingsScreen>, current: PeerTransport) -> impl IntoElement {
+    let mut row = div().flex().gap_2();
+    for transport in PeerTransport::ALL {
+        let me = me.clone();
+        row = row.child(
+            Button::new(("peer-transport", transport as usize))
+                .label(transport.label())
+                .appearance(if transport == current {
+                    ButtonAppearance::Accent
+                } else {
+                    ButtonAppearance::Neutral
+                })
+                .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                    me.update(cx, |screen, cx| {
+                        screen.peer_transport = transport;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    row
 }
 
 /// One button per encryption mode; the current one is accented.
@@ -1805,6 +1846,16 @@ impl SettingsScreen {
                             .size(LabelSize::Caption)
                             .color(muted(colors)),
                         ),
+                )
+                .child(
+                    card("Peer transport", Some("Applies on the next start."), colors).child(
+                        captioned(
+                            transport_buttons(me, self.peer_transport),
+                            "uTP runs over UDP on the listen port and yields to other traffic \
+                         on your link. With a proxy set, only TCP is used.",
+                            colors,
+                        ),
+                    ),
                 )
                 .child(
                     card(

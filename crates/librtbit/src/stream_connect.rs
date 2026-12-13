@@ -414,6 +414,21 @@ impl StreamConnector {
         *self.proxy_config.write() = proxy;
     }
 
+    pub(crate) fn has_proxy(&self) -> bool {
+        self.proxy_config.read().is_some()
+    }
+
+    /// The transport this connector uses for outgoing peer connections, or
+    /// `None` when it can only go through the proxy.
+    pub(crate) fn peer_transport(&self) -> Option<crate::PeerTransport> {
+        match (self.enable_tcp, self.utp_socket.is_some()) {
+            (true, false) => Some(crate::PeerTransport::Tcp),
+            (false, true) => Some(crate::PeerTransport::Utp),
+            (true, true) => Some(crate::PeerTransport::Both),
+            (false, false) => None,
+        }
+    }
+
     pub async fn connect(
         &self,
         addr: SocketAddr,

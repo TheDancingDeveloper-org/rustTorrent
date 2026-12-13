@@ -45,6 +45,103 @@ impl ListenerMode {
     }
 }
 
+/// Which transports peer connections use, in and out: TCP, uTP (BEP 29) or
+/// both. When both are on, outgoing connections try TCP first and start uTP
+/// after a second or as soon as TCP fails; whichever connects first wins.
+///
+/// uTP shares the peer listen port number (on UDP). It does not share the
+/// DHT's socket: the DHT binds its own port, so either can be turned off
+/// without touching the other.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerTransport {
+    /// TCP only (default).
+    #[default]
+    Tcp,
+    /// uTP only. No TCP listener, no outgoing TCP.
+    Utp,
+    /// TCP and uTP.
+    Both,
+}
+
+impl PeerTransport {
+    pub const ALL: [PeerTransport; 3] = [Self::Tcp, Self::Utp, Self::Both];
+
+    /// The wire name used by the config file, the native API and the CLI.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PeerTransport::Tcp => "tcp",
+            PeerTransport::Utp => "utp",
+            PeerTransport::Both => "both",
+        }
+    }
+
+    pub fn tcp_enabled(self) -> bool {
+        matches!(self, PeerTransport::Tcp | PeerTransport::Both)
+    }
+
+    pub fn utp_enabled(self) -> bool {
+        matches!(self, PeerTransport::Utp | PeerTransport::Both)
+    }
+
+    pub fn listener_mode(self) -> ListenerMode {
+        match self {
+            PeerTransport::Tcp => ListenerMode::TcpOnly,
+            PeerTransport::Utp => ListenerMode::UtpOnly,
+            PeerTransport::Both => ListenerMode::TcpAndUtp,
+        }
+    }
+
+    pub fn from_listener_mode(mode: ListenerMode) -> Self {
+        match mode {
+            ListenerMode::TcpOnly => PeerTransport::Tcp,
+            ListenerMode::UtpOnly => PeerTransport::Utp,
+            ListenerMode::TcpAndUtp => PeerTransport::Both,
+        }
+    }
+
+    /// The value the WebUI API v2 compat layer uses for `bittorrent_protocol`:
+    /// 0 = TCP and uTP, 1 = TCP, 2 = uTP.
+    pub fn to_qbit(self) -> u32 {
+        match self {
+            PeerTransport::Both => 0,
+            PeerTransport::Tcp => 1,
+            PeerTransport::Utp => 2,
+        }
+    }
+
+    /// Inverse of [`Self::to_qbit`]. Any other value is `None`.
+    pub fn from_qbit(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(PeerTransport::Both),
+            1 => Some(PeerTransport::Tcp),
+            2 => Some(PeerTransport::Utp),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for PeerTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for PeerTransport {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "tcp" => Ok(PeerTransport::Tcp),
+            "utp" | "µtp" | "μtp" => Ok(PeerTransport::Utp),
+            "both" | "tcp+utp" | "tcp,utp" => Ok(PeerTransport::Both),
+            _ => Err("peer_transport must be one of: tcp, utp, both"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ListenerOptions {
     pub mode: ListenerMode,

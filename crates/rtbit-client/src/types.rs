@@ -735,6 +735,47 @@ impl EncryptionMode {
     }
 }
 
+/// Peer transport, as the daemon spells it in `GET`/`POST /session/network`.
+/// A change applies at the next start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerTransport {
+    /// TCP only.
+    #[default]
+    Tcp,
+    /// uTP (BEP 29) only.
+    Utp,
+    /// TCP and uTP.
+    Both,
+}
+
+impl PeerTransport {
+    pub const ALL: [PeerTransport; 3] = [Self::Tcp, Self::Utp, Self::Both];
+
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "tcp",
+            Self::Utp => "utp",
+            Self::Both => "both",
+        }
+    }
+
+    /// A short label for settings screens.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tcp => "TCP",
+            Self::Utp => "uTP",
+            Self::Both => "TCP + uTP",
+        }
+    }
+
+    /// Parse the wire name. `None` for anything the daemon does not send.
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.as_str() == raw.trim())
+    }
+}
+
 /// `GET /session/network`. A POST saves values for the next start, except
 /// `encryption`, which also applies to new connections at once.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -748,6 +789,10 @@ pub struct NetworkConfig {
     /// `disabled`, `prefer` or `required`; see [`EncryptionMode`]. Null from a
     /// daemon that has no encryption switch.
     pub encryption: Option<String>,
+    /// `tcp`, `utp` or `both`; see [`PeerTransport`]. What this process runs
+    /// with. Absent from a daemon without the switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_transport: Option<String>,
     #[serde(default)]
     pub http_api_listen: String,
     /// Values saved for the next start. `None` when nothing is saved.
@@ -776,6 +821,7 @@ impl Default for NetworkConfig {
             lsd_enabled: false,
             upnp_port_forward: false,
             encryption: None,
+            peer_transport: None,
             http_api_listen: String::new(),
             pending: None,
             pending_status: None,
@@ -802,6 +848,9 @@ pub struct NetworkSettings {
     /// new connections now and is saved for the next start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<String>,
+    /// Peer transport: `tcp`, `utp` or `both`. Saved for the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_transport: Option<String>,
     /// Forget every saved value first. Other fields in the same body are saved on top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset: Option<bool>,

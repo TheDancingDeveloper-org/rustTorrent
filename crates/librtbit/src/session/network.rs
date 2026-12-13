@@ -57,6 +57,18 @@ impl Session {
         self.connector.mse().mode()
     }
 
+    /// The peer transport this session runs with: which of TCP and uTP it
+    /// uses for outgoing connections. A proxy carries TCP only, so uTP is off
+    /// while one is set. Changing it takes a restart.
+    pub fn peer_transport(&self) -> crate::PeerTransport {
+        if self.connector.has_proxy() {
+            return crate::PeerTransport::Tcp;
+        }
+        self.connector
+            .peer_transport()
+            .unwrap_or(crate::PeerTransport::Tcp)
+    }
+
     /// Change the protocol encryption mode. Applies to new connections only.
     pub fn set_encryption_mode(&self, mode: EncryptionMode) {
         self.connector.mse().set_mode(mode);
@@ -179,6 +191,12 @@ impl Session {
         let connector = this.connector.clone();
         let peer_id = this.peer_id;
         drop(this);
+
+        // A proxy set at runtime only carries TCP. Taking uTP peers directly
+        // would show them the address the proxy is meant to hide.
+        if matches!(kind, ConnectionKind::Utp) && connector.has_proxy() {
+            bail!("refusing incoming uTP from {addr}: a proxy is set and uTP cannot go through it");
+        }
 
         let (mut reader, writer) =
             Self::detect_incoming_encryption(&session, &connector, addr, reader, writer, rwtimeout)

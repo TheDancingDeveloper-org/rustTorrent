@@ -532,6 +532,9 @@ pub struct NetworkConfig {
     pub lsd_enabled: bool,
     pub upnp_port_forward: bool,
     pub encryption: crate::EncryptionMode,
+    /// The peer transport this process runs with: `tcp`, `utp` or `both`.
+    /// A change is saved in `pending` and applies at the next start.
+    pub peer_transport: crate::PeerTransport,
     pub http_api_listen: String,
     pub pending: Option<crate::session_persistence::NetworkSettings>,
     /// What this start did with the saved values: `applied`, `ignored`
@@ -560,6 +563,9 @@ pub struct NetworkConfigUpdate {
     pub upnp_port_forward: Option<bool>,
     #[serde(default)]
     pub encryption: Option<String>,
+    /// `tcp`, `utp` or `both`. Saved for the next start.
+    #[serde(default)]
+    pub peer_transport: Option<String>,
     #[serde(default)]
     pub http_api_listen: Option<String>,
     #[serde(default)]
@@ -591,6 +597,10 @@ pub fn validate_network_update(
         None => None,
         Some(raw) => Some(raw.parse::<crate::EncryptionMode>()?),
     };
+    let peer_transport = match update.peer_transport.as_deref() {
+        None => None,
+        Some(raw) => Some(raw.parse::<crate::PeerTransport>()?),
+    };
     if update.pex_enabled.is_some() {
         return Err("peer exchange is always on and cannot be turned off");
     }
@@ -619,6 +629,7 @@ pub fn validate_network_update(
         lsd_enabled: update.lsd_enabled,
         upnp_port_forward: update.upnp_port_forward,
         encryption,
+        peer_transport,
     };
     if settings.is_empty() && update.reset != Some(true) {
         return Err("no network setting was given");
@@ -644,6 +655,7 @@ pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoRes
         lsd_enabled: session.lsd.is_some(),
         upnp_port_forward: session.upnp_port_forward(),
         encryption: session.encryption_mode(),
+        peer_transport: session.peer_transport(),
         http_api_listen,
         pending: session.pending_network(),
         pending_status: session.saved_network_status(),

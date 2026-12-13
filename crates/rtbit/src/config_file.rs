@@ -62,6 +62,9 @@ pub struct NetworkSection {
     /// Same as `--encryption`: disabled, prefer or required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<crate::EncryptionArg>,
+    /// Same as `--peer-transport`: tcp, utp or both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_transport: Option<crate::PeerTransportArg>,
 }
 
 #[derive(Default, Debug, PartialEq, Serialize, Deserialize)]
@@ -182,6 +185,11 @@ pub fn apply(opts: &mut Opts, matches: &clap::ArgMatches, file: &ConfigFile) -> 
         {
             opts.encryption = v;
         }
+        if from_file("peer_transport")
+            && let Some(v) = section.peer_transport
+        {
+            opts.peer_transport = Some(v);
+        }
     }
 
     if let Some(section) = &file.limits {
@@ -250,6 +258,7 @@ pub fn dump(opts: &Opts) -> ConfigFile {
             disable_tcp_connect: Some(opts.disable_tcp_connect),
             ipv4_only: Some(opts.ipv4_only),
             encryption: Some(opts.encryption),
+            peer_transport: opts.peer_transport,
         }),
         limits: Some(LimitsSection {
             download_bps: opts.ratelimit_download_bps,
@@ -370,6 +379,30 @@ mod tests {
             parse_cli(&["rtbit", "--encryption", "disabled", "completions", "bash"]);
         apply(&mut opts, &matches, &file).expect("apply");
         assert_eq!(opts.encryption, Disabled, "the command line wins");
+    }
+
+    #[test]
+    fn peer_transport_follows_flag_then_file() {
+        use crate::PeerTransportArg::{Both, Tcp, Utp};
+        let (opts, _) = parse_cli(&["rtbit", "completions", "bash"]);
+        assert_eq!(opts.peer_transport, None);
+        for (name, t) in [("tcp", Tcp), ("utp", Utp), ("both", Both)] {
+            let file: ConfigFile =
+                toml::from_str(&format!("[network]\npeer_transport = \"{name}\"\n"))
+                    .expect("parse");
+            let (mut opts, matches) = parse_cli(&["rtbit", "completions", "bash"]);
+            apply(&mut opts, &matches, &file).expect("apply");
+            assert_eq!(opts.peer_transport, Some(t), "from the file: {name}");
+            let (opts, _) = parse_cli(&["rtbit", "--peer-transport", name, "completions", "bash"]);
+            assert_eq!(opts.peer_transport, Some(t), "from the flag: {name}");
+        }
+        let file: ConfigFile =
+            toml::from_str("[network]\npeer_transport = \"utp\"\n").expect("parse");
+        let (mut opts, matches) =
+            parse_cli(&["rtbit", "--peer-transport", "tcp", "completions", "bash"]);
+        apply(&mut opts, &matches, &file).expect("apply");
+        assert_eq!(opts.peer_transport, Some(Tcp), "the command line wins");
+        assert!(toml::from_str::<ConfigFile>("[network]\npeer_transport = \"quic\"\n").is_err());
     }
 
     #[test]
