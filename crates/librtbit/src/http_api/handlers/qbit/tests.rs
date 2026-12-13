@@ -2903,3 +2903,34 @@ mod completed_move {
         session.stop().await;
     }
 }
+
+#[test]
+fn add_extras_parse_every_field() {
+    let mut extras = super::torrent_actions::AddExtras::default();
+    for (k, v) in [
+        ("skip_checking", "true"),
+        ("autoTMM", "false"),
+        ("sequentialDownload", "true"),
+        ("firstLastPiecePrio", "1"),
+        ("rename", " New "),
+        ("ratioLimit", "-1"),
+        ("seedingTimeLimit", "-2"),
+        ("inactiveSeedingTimeLimit", "45"),
+        ("downloadPath", "/dl"),
+        ("useDownloadPath", "true"),
+        ("cookie", "uid=1"),
+    ] {
+        extras.set(k, v);
+    }
+    assert!(extras.skip_checking);
+    assert_eq!(extras.auto_tmm, Some(false));
+    assert_eq!(extras.sequential_download, Some(true));
+    assert_eq!(extras.first_last_piece_prio, Some(true));
+    assert_eq!(extras.rename.as_deref(), Some("New"));
+    assert_eq!(extras.ratio_limit, Some(-1.0));
+    assert_eq!(extras.seeding_time_limit, Some(-2));
+    assert_eq!(extras.inactive_seeding_time_limit, Some(45));
+    assert_eq!(extras.download_path.as_deref(), Some("/dl"));
+    assert_eq!(extras.use_download_path, Some(true));
+    assert_eq!(extras.cookie.as_deref(), Some("uid=1"));
+}

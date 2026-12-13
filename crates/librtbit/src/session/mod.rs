@@ -1565,6 +1565,11 @@ impl Session {
                     .block_in_place(|| minfo.storage_factory.create_and_init(&minfo, &metadata))?,
                 false,
             ));
+            if opts.skip_hash_check {
+                initializing
+                    .skip_check
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             let handle = Arc::new(ManagedTorrent {
                 locked: RwLock::new(ManagedTorrentLocked {
                     paused: opts.paused,

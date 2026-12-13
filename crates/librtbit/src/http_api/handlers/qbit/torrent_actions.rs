@@ -128,6 +128,7 @@ pub(super) async fn h_torrents_add(
     let mut ratelimits = LimitsConfig::default();
     let mut paused = false;
     let mut content_layout = ContentLayout::Original;
+    let mut extras = AddExtras::default();
 
     while let Ok(Some(field)) = multipart.next_field().await {
         let field_name = field.name().unwrap_or("").to_string();
@@ -208,6 +209,21 @@ pub(super) async fn h_torrents_add(
                     paused = true;
                 }
             }
+            "skip_checking"
+            | "autoTMM"
+            | "sequentialDownload"
+            | "firstLastPiecePrio"
+            | "rename"
+            | "ratioLimit"
+            | "seedingTimeLimit"
+            | "inactiveSeedingTimeLimit"
+            | "downloadPath"
+            | "useDownloadPath"
+            | "cookie" => {
+                if let Ok(text) = field.text().await {
+                    extras.set(&field_name, &text);
+                }
+            }
             _ => {
                 let _ = field.bytes().await;
             }
@@ -225,6 +241,7 @@ pub(super) async fn h_torrents_add(
         category: category.clone(),
         tags: tags.clone(),
         ratelimits,
+        skip_hash_check: extras.skip_checking,
         ..Default::default()
     };
     let save_root = savepath.unwrap_or_else(|| api.api_output_folder());
@@ -237,12 +254,33 @@ pub(super) async fn h_torrents_add(
             had_error = true;
             continue;
         }
-        if let Err(e) = api
-            .api_add_torrent(AddTorrent::Url(url.into()), Some(opts))
-            .await
-        {
-            warn!("qbit compat: error adding torrent URL: {e:#}");
-            had_error = true;
+        // A cookie means the server must fetch the .torrent itself, sending
+        // it; magnets and plain URLs go through the session as usual.
+        let source = match extras.cookie.as_deref() {
+            Some(cookie) if url.starts_with("http://") || url.starts_with("https://") => {
+                match crate::safe_fetch::fetch_bytes_with_cookie(
+                    &url,
+                    &crate::safe_fetch::FetchLimits::default(),
+                    Some(cookie),
+                )
+                .await
+                {
+                    Ok(bytes) => AddTorrent::TorrentFileBytes(bytes.into()),
+                    Err(e) => {
+                        warn!("qbit compat: error fetching torrent URL: {e:#}");
+                        had_error = true;
+                        continue;
+                    }
+                }
+            }
+            _ => AddTorrent::Url(url.into()),
+        };
+        match api.api_add_torrent(source, Some(opts)).await {
+            Ok(added) => extras.apply(api, added.id).await,
+            Err(e) => {
+                warn!("qbit compat: error adding torrent URL: {e:#}");
+                had_error = true;
+            }
         }
     }
 
@@ -250,12 +288,15 @@ pub(super) async fn h_torrents_add(
         let mut opts = base_opts();
         let single_file_name = single_file_torrent_name(&data);
         content_layout.apply(&mut opts, &save_root, single_file_name.as_deref());
-        if let Err(e) = api
+        match api
             .api_add_torrent(AddTorrent::TorrentFileBytes(data), Some(opts))
             .await
         {
-            warn!("qbit compat: error adding torrent file: {e:#}");
-            had_error = true;
+            Ok(added) => extras.apply(api, added.id).await,
+            Err(e) => {
+                warn!("qbit compat: error adding torrent file: {e:#}");
+                had_error = true;
+            }
         }
     }
 
@@ -263,6 +304,110 @@ pub(super) async fn h_torrents_add(
         (StatusCode::INTERNAL_SERVER_ERROR, "Error adding torrent(s)")
     } else {
         (StatusCode::OK, "Ok.")
+    }
+}
+
+/// The `torrents/add` fields applied to each torrent once it is added.
+#[derive(Debug, Default)]
+pub(super) struct AddExtras {
+    /// Trust the payload on disk instead of hash-checking it.
+    pub(super) skip_checking: bool,
+    pub(super) auto_tmm: Option<bool>,
+    pub(super) sequential_download: Option<bool>,
+    pub(super) first_last_piece_prio: Option<bool>,
+    /// New display name.
+    pub(super) rename: Option<String>,
+    /// Raw wire values: `-2` follows the global limit, `-1` is unlimited.
+    pub(super) ratio_limit: Option<f64>,
+    pub(super) seeding_time_limit: Option<i64>,
+    pub(super) inactive_seeding_time_limit: Option<i64>,
+    /// Accepted; takes effect once the incomplete-directory support lands.
+    pub(super) download_path: Option<String>,
+    pub(super) use_download_path: Option<bool>,
+    /// Sent as the `Cookie` header when the server fetches a torrent URL.
+    pub(super) cookie: Option<String>,
+}
+
+fn parse_bool(text: &str) -> Option<bool> {
+    match text.trim() {
+        t if t.eq_ignore_ascii_case("true") || t == "1" => Some(true),
+        t if t.eq_ignore_ascii_case("false") || t == "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+impl AddExtras {
+    pub(super) fn set(&mut self, field: &str, text: &str) {
+        match field {
+            "skip_checking" => self.skip_checking = parse_bool(text).unwrap_or(false),
+            "autoTMM" => self.auto_tmm = parse_bool(text),
+            "sequentialDownload" => self.sequential_download = parse_bool(text),
+            "firstLastPiecePrio" => self.first_last_piece_prio = parse_bool(text),
+            "rename" => self.rename = non_empty(text),
+            "ratioLimit" => self.ratio_limit = text.trim().parse().ok(),
+            "seedingTimeLimit" => self.seeding_time_limit = text.trim().parse().ok(),
+            "inactiveSeedingTimeLimit" => {
+                self.inactive_seeding_time_limit = text.trim().parse().ok();
+            }
+            "downloadPath" => self.download_path = non_empty(text),
+            "useDownloadPath" => self.use_download_path = parse_bool(text),
+            "cookie" => self.cookie = non_empty(text),
+            _ => {}
+        }
+    }
+
+    fn has_share_limits(&self) -> bool {
+        self.ratio_limit.is_some()
+            || self.seeding_time_limit.is_some()
+            || self.inactive_seeding_time_limit.is_some()
+    }
+
+    /// Apply the per-torrent settings to a torrent that was just added (or was
+    /// already managed). Share limits: a value of `-2` (or an omitted field)
+    /// leaves that limit to the category or global setting, `-1` or any other
+    /// negative value means no limit.
+    pub(super) async fn apply(&self, api: &Api, id: Option<usize>) {
+        let Some(id) = id else { return };
+        let Ok(handle) = api.mgr_handle(TorrentIdOrHash::Id(id)) else {
+            return;
+        };
+        if let Some(enabled) = self.sequential_download {
+            handle.set_sequential_download(enabled);
+        }
+        if let Some(enabled) = self.first_last_piece_prio {
+            handle.set_first_last_piece_priority(enabled);
+        }
+        if let Some(enabled) = self.auto_tmm {
+            handle
+                .shared()
+                .auto_management
+                .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(name) = &self.rename {
+            handle.set_display_name(Some(name.clone()));
+        }
+        let session = api.session();
+        if self.has_share_limits() {
+            let current = session.share_limits(&handle);
+            let limits = ShareLimits {
+                max_ratio: self.ratio_limit.map_or(current.max_ratio, ratio_from_qbit),
+                max_seeding_time: self
+                    .seeding_time_limit
+                    .map_or(current.max_seeding_time, minutes_from_qbit),
+                max_inactive_seeding_time: self
+                    .inactive_seeding_time_limit
+                    .map_or(current.max_inactive_seeding_time, minutes_from_qbit),
+            };
+            // Persists the torrent as well.
+            session.set_share_limits(&handle, limits).await;
+        } else {
+            session.try_update_persistence_metadata(&handle).await;
+        }
     }
 }
 

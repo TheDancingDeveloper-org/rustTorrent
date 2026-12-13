@@ -611,7 +611,7 @@
       "endpoint": "torrents/add",
       "method": "POST",
       "status": "partial",
-      "notes": "Supports urls/torrents/savepath/category/tags/dlLimit/upLimit, stopped (2.11+; legacy paused also accepted) and contentLayout (Original/Subfolder/NoSubfolder; legacy root_folder accepted). Subfolder for a single-file torrent added by URL or magnet falls back to Original, as its name is not known before metadata arrives. Other form fields (autoTMM, skip_checking, sequentialDownload, firstLastPiecePrio, rename, cookie, ratioLimit, seedingTimeLimit) are ignored.",
+      "notes": "Supports urls/torrents/savepath/category/tags/dlLimit/upLimit, stopped (2.11+; legacy paused also accepted) and contentLayout (Original/Subfolder/NoSubfolder; legacy root_folder accepted). Subfolder for a single-file torrent added by URL or magnet falls back to Original, as its name is not known before metadata arrives. skip_checking marks every piece present without hashing; sequentialDownload, firstLastPiecePrio, autoTMM and rename set the per-torrent flags and display name; ratioLimit, seedingTimeLimit and inactiveSeedingTimeLimit set per-torrent share limits (-2 or omitted follows the category/global limit, -1 is unlimited); cookie is sent as the Cookie header when the server fetches an http(s) torrent URL (origin host only). Out of scope for now: downloadPath/useDownloadPath are accepted but take effect only once incomplete-directory support lands, and autoTMM does not yet move the torrent to the category save path.",
       "response": {
         "content": "text"
       }

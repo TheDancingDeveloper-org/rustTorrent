@@ -113,6 +113,16 @@ newer *arr releases) use the post-2.11 vocabulary. This is now served:
 - `matches_filter` accepts `stopped` / `running` (and still the old
   `paused` / `resumed`), so `filter=stopped` no longer returns every torrent.
 - `torrents/add` reads the 2.11 `stopped` form field as well as `paused`.
+- `torrents/add` honours every field autobrr sends (WI-5539): `skip_checking`
+  (trusts the data on disk and marks every piece present, for cross-seeds),
+  `sequentialDownload`, `firstLastPiecePrio`, `autoTMM`, `rename`,
+  `ratioLimit` / `seedingTimeLimit` / `inactiveSeedingTimeLimit` (`-2` or
+  omitted follows the category or global limit, `-1` is unlimited) and
+  `cookie` (sent as the `Cookie` header when the server fetches an http(s)
+  torrent URL, to the origin host only). `downloadPath` / `useDownloadPath`
+  are accepted and take effect once incomplete-directory support lands;
+  `autoTMM` sets the flag but does not yet move the torrent to the category
+  save path. The `autobrr` replay fixture covers the flow end to end.
 
 ### Conflict audit (2026-08-30)
 

@@ -49,6 +49,7 @@ class Target:
     username: str
     password: str
     save_path: str
+    tracker_url: str = "http://127.0.0.1:1/announce"
     opener: urllib.request.OpenerDirector = field(init=False)
 
     def __post_init__(self) -> None:
@@ -63,6 +64,7 @@ class Target:
             s.replace("{{save_path}}", self.save_path)
             .replace("{{username}}", self.username)
             .replace("{{password}}", self.password)
+            .replace("{{tracker_url}}", self.tracker_url)
         )
 
 
@@ -302,6 +304,11 @@ def main() -> int:
     ap.add_argument("--candidate-save-path", default="/home/rtbit/downloads")
     ap.add_argument("--username", default="admin")
     ap.add_argument("--password", default="adminadmin")
+    ap.add_argument(
+        "--tracker-url",
+        default="http://127.0.0.1:1/announce",
+        help="announce URL of a tracker that answers 'unregistered torrent' (autobrr fixture)",
+    )
     ap.add_argument("--fixture", action="append", help="fixture name (default: all)")
     ap.add_argument("--report", type=Path, help="write a Markdown report here")
     ap.add_argument("--report-only", action="store_true", help="exit 0 even when differences are found")
@@ -311,6 +318,8 @@ def main() -> int:
 
     ref = Target("reference", args.reference, args.username, args.password, args.reference_save_path)
     cand = Target("candidate", args.candidate, args.username, args.password, args.candidate_save_path)
+    for t in (ref, cand):
+        t.tracker_url = args.tracker_url
     for t in (ref, cand):
         wait_ready(t, args.wait)
 
