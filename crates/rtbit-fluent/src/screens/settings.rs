@@ -478,6 +478,7 @@ impl SettingsDraft {
         let queue = QueueConfig {
             max_active_downloads: parse_opt(&self.max_active_downloads, "Active downloads")?,
             max_active_seeds: parse_opt(&self.max_active_seeds, "Active seeds")?,
+            ..base.queue
         };
         if queue != base.queue {
             out.queue = Some(queue);
@@ -773,6 +774,7 @@ fn network_body(edited: &NetworkStart, net: &NetworkConfig) -> Result<NetworkSet
         anonymous_mode: None,
         bind_device: None,
         bind_address: None,
+        announce_port: None,
         reset: (ip.is_empty() && saved_ip.is_some()).then_some(true),
     })
 }

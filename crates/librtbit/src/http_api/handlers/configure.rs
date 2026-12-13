@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{num::NonZeroU16, path::PathBuf, time::Duration};
 
 use axum::{Json, extract::Query, extract::State, response::IntoResponse};
 use http::StatusCode;
@@ -195,13 +195,32 @@ fn bad_request(e: anyhow::Error) -> axum::response::Response {
 
 // --- Queueing ---
 
-/// Queue limits. `None` (or absent) means unlimited.
+/// Queue limits and the low-disk guard. For the limits, `None` (or absent)
+/// means unlimited.
 #[derive(Serialize, Deserialize, Default)]
 pub struct QueueConfig {
     #[serde(default)]
     pub max_active_downloads: Option<usize>,
     #[serde(default)]
     pub max_active_seeds: Option<usize>,
+    /// Free-space threshold in bytes below which downloads are held. The GET
+    /// always sends it; null means the guard is off. In a POST, null or 0 turns
+    /// the guard off and an absent field leaves it as it is, so a client that
+    /// only knows the queue limits cannot turn it off by accident.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_or_null"
+    )]
+    pub min_free_disk_space: Option<Option<u64>>,
+}
+
+/// Tell a field sent as null (`Some(None)`) from an absent one (`None`).
+fn present_or_null<'de, D>(deserializer: D) -> std::result::Result<Option<Option<u64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<u64>::deserialize(deserializer).map(Some)
 }
 
 /// Largest queue limit accepted.
@@ -212,6 +231,7 @@ pub async fn h_get_queue(State(state): State<ApiState>) -> Result<impl IntoRespo
     Ok(Json(QueueConfig {
         max_active_downloads: session.max_active_downloads(),
         max_active_seeds: session.max_active_seeds(),
+        min_free_disk_space: Some(session.min_free_disk_space()),
     }))
 }
 
@@ -231,9 +251,12 @@ pub async fn h_set_queue(
             ));
         }
     }
-    match state
-        .api
-        .session()
+    let session = state.api.session();
+    // Set before the limits: saving those writes every session setting.
+    if let Some(bytes) = config.min_free_disk_space {
+        session.set_min_free_disk_space(bytes);
+    }
+    match session
         .set_queue_limits(config.max_active_downloads, config.max_active_seeds)
         .await
     {
@@ -545,6 +568,10 @@ pub async fn h_set_advanced(
 pub struct NetworkConfig {
     pub listen_ip: Option<String>,
     pub listen_port: Option<u16>,
+    /// The port advertised to trackers, DHT and LSD. Null when the session has
+    /// no listener and none was set. A change applies from the next announce
+    /// and does not move the listener.
+    pub announce_port: Option<u16>,
     pub dht_enabled: bool,
     pub pex_enabled: bool,
     pub lsd_enabled: bool,
@@ -585,6 +612,9 @@ pub struct NetworkConfigUpdate {
     pub listen_ip: Option<String>,
     #[serde(default)]
     pub listen_port: Option<u16>,
+    /// Port to advertise to trackers, DHT and LSD. Applies at once and is saved.
+    #[serde(default)]
+    pub announce_port: Option<u16>,
     #[serde(default)]
     pub dht_enabled: Option<bool>,
     #[serde(default)]
@@ -655,6 +685,9 @@ pub fn validate_network_update(
     if update.listen_port == Some(0) {
         return Err("listen_port must be between 1 and 65535");
     }
+    if update.announce_port == Some(0) {
+        return Err("announce_port must be between 1 and 65535");
+    }
     let listen_ip = match update.listen_ip.as_deref().map(str::trim) {
         None | Some("") => None,
         Some(raw) if raw.contains('%') => {
@@ -680,6 +713,7 @@ pub fn validate_network_update(
         peer_transport,
         mixed_mode,
         anonymous_mode: update.anonymous_mode,
+        announce_port: update.announce_port,
     };
     if settings.is_empty()
         && update.reset != Some(true)
@@ -761,6 +795,7 @@ pub async fn h_get_network(State(state): State<ApiState>) -> Result<impl IntoRes
     Ok(Json(NetworkConfig {
         listen_ip: listen.map(|addr| addr.ip().to_string()),
         listen_port: listen.map(|addr| addr.port()),
+        announce_port: session.announce_port(),
         dht_enabled: session.dht_enabled(),
         pex_enabled: true,
         lsd_enabled: session.lsd_enabled(),
@@ -819,8 +854,7 @@ pub async fn h_set_network(
             .into_response();
         }
     }
-    // The encryption mode is the one setting that applies at once, to new
-    // connections. Everything else here is saved for the next start.
+    // These apply at once. Everything else here is saved for the next start.
     if let Some(mode) = settings.encryption {
         session.set_encryption_mode(mode);
     }
@@ -830,14 +864,19 @@ pub async fn h_set_network(
     if let Some(anonymous) = settings.anonymous_mode {
         session.set_anonymous_mode(anonymous);
     }
+    if let Some(port) = settings.announce_port.and_then(NonZeroU16::new) {
+        session.set_announce_port(port);
+    }
     let applies_now = settings.encryption.is_some()
         || settings.anonymous_mode.is_some()
-        || settings.mixed_mode.is_some();
+        || settings.mixed_mode.is_some()
+        || settings.announce_port.is_some();
     let restart_required = update.reset == Some(true)
         || !crate::session_persistence::NetworkSettings {
             encryption: None,
             mixed_mode: None,
             anonymous_mode: None,
+            announce_port: None,
             ..settings
         }
         .is_empty();
@@ -876,7 +915,7 @@ pub async fn h_set_network(
         "Network settings saved. Restart to apply them. An encryption mode change \
          already applies to new connections."
     } else {
-        "Saved. It applies to new connections now and after a restart."
+        "Saved. It applies to new connections and announces now, and after a restart."
     };
     Json(serde_json::json!({
         "restart_required": restart_required,
@@ -1274,6 +1313,105 @@ mod tests {
         let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         assert!(String::from_utf8_lossy(&body).contains("persistence is off"));
         assert_eq!(session.pending_network(), None);
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn announce_port_applies_at_once_and_survives_a_reload() {
+        let persist = tempfile::TempDir::new().unwrap();
+        let (state, session, _output) = network_state(Some(persist.path())).await;
+        let listen_port = session.listen_addr().unwrap().port();
+        let update = network_update(|update| update.announce_port = Some(51_413));
+        let resp = h_set_network(State(state.clone()), Json(update)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(body_json(resp).await["restart_required"], false);
+        assert_eq!(session.announce_port(), Some(51_413));
+
+        let resp = h_get_network(State(state.clone())).await.unwrap();
+        let got = body_json(resp.into_response()).await;
+        assert_eq!(got["announce_port"], 51_413);
+        assert_eq!(got["listen_port"], listen_port, "the listener stays put");
+
+        let zero = network_update(|update| update.announce_port = Some(0));
+        let resp = h_set_network(State(state), Json(zero)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(session.announce_port(), Some(51_413));
+        session.stop().await;
+        drop(session);
+
+        let (_state, session, _output) = network_state(Some(persist.path())).await;
+        assert_eq!(session.announce_port(), Some(51_413));
+        session.stop().await;
+    }
+
+    #[tokio::test]
+    async fn announce_port_without_persistence_still_applies() {
+        let (state, session, _output) = network_state(None).await;
+        let update = network_update(|update| update.announce_port = Some(51_413));
+        let resp = h_set_network(State(state), Json(update)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(session.announce_port(), Some(51_413));
+        session.stop().await;
+    }
+
+    async fn post_queue(state: &ApiState, body: &str) -> StatusCode {
+        let config: QueueConfig = serde_json::from_str(body).unwrap();
+        h_set_queue(State(state.clone()), Json(config))
+            .await
+            .status()
+    }
+
+    #[tokio::test]
+    async fn queue_min_free_disk_space_reads_writes_and_survives_a_reload() {
+        let persist = tempfile::TempDir::new().unwrap();
+        let (state, session, _output) = network_state(Some(persist.path())).await;
+        let default = session.min_free_disk_space();
+        assert!(default.is_some());
+
+        // A body from a client that does not know the field leaves the guard on.
+        let old = r#"{"max_active_downloads":2,"max_active_seeds":null}"#;
+        assert_eq!(post_queue(&state, old).await, StatusCode::OK);
+        assert_eq!(session.min_free_disk_space(), default);
+
+        let set = r#"{"max_active_downloads":2,"min_free_disk_space":5000}"#;
+        assert_eq!(post_queue(&state, set).await, StatusCode::OK);
+        assert_eq!(session.min_free_disk_space(), Some(5000));
+        let resp = h_get_queue(State(state.clone())).await.unwrap();
+        let got = body_json(resp.into_response()).await;
+        assert_eq!(got["min_free_disk_space"], 5000);
+        assert_eq!(got["max_active_downloads"], 2);
+
+        // A refused body changes nothing.
+        let bad = r#"{"max_active_downloads":0,"min_free_disk_space":1}"#;
+        assert_eq!(post_queue(&state, bad).await, StatusCode::BAD_REQUEST);
+        assert_eq!(session.min_free_disk_space(), Some(5000));
+
+        for off in [
+            r#"{"min_free_disk_space":0}"#,
+            r#"{"min_free_disk_space":null}"#,
+        ] {
+            session.set_min_free_disk_space(Some(5000));
+            assert_eq!(post_queue(&state, off).await, StatusCode::OK);
+            assert_eq!(session.min_free_disk_space(), None, "{off}");
+        }
+        let resp = h_get_queue(State(state)).await.unwrap();
+        let got = body_json(resp.into_response()).await;
+        assert_eq!(
+            got.get("min_free_disk_space"),
+            Some(&serde_json::Value::Null)
+        );
+        session.stop().await;
+        drop(session);
+
+        let (state, session, _output) = network_state(Some(persist.path())).await;
+        assert_eq!(session.min_free_disk_space(), None, "off survives");
+        let set = r#"{"min_free_disk_space":7000}"#;
+        assert_eq!(post_queue(&state, set).await, StatusCode::OK);
+        session.stop().await;
+        drop((state, session));
+
+        let (_state, session, _output) = network_state(Some(persist.path())).await;
+        assert_eq!(session.min_free_disk_space(), Some(7000));
         session.stop().await;
     }
 

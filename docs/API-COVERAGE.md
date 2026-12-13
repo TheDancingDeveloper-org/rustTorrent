@@ -20,8 +20,8 @@ separately in `QBIT-API-PARITY.md`.
 | Queue settings | `/session/queue` | covered |
 | Alt speed and schedule | `/speed/alt`, `/speed/schedule` | covered |
 | Log filter | `POST /rust_log` | write only; GET is WI-5575 |
-| Announce port | WebUI v2 compat only | gap: WI-5574 |
-| Minimum free disk space | none | gap: WI-5574 |
+| Announce port | `/session/network` | covered (applies at once, saved) |
+| Minimum free disk space | `/session/queue` | covered (applies at once, saved) |
 | Indexarr enabled/URL/API key | status only | gap: WI-5575 |
 | RSS settings | GET only | gap: WI-5575 |
 | Disable upload, disable trackers, tracker refresh interval, UPnP media server | none | gap: WI-5576 |

@@ -514,7 +514,22 @@ impl Client {
         })
     }
 
-    /// `POST /session/queue`. `None` means unlimited.
+    /// `GET /session/queue`.
+    pub async fn queue(&mut self) -> Result<crate::types::QueueConfig, Error> {
+        self.authed_get("session/queue").await
+    }
+
+    /// Set the free-space threshold of the low-disk guard, in bytes; `None`
+    /// turns the guard off. `POST /session/queue` always sets the queue limits
+    /// too, so this reads them first and sends them back unchanged.
+    pub async fn set_min_free_disk_space(&mut self, bytes: Option<u64>) -> Result<(), Error> {
+        let mut body = self.queue().await?;
+        body.min_free_disk_space = Some(bytes.unwrap_or(0));
+        self.set_queue(&body).await
+    }
+
+    /// `POST /session/queue`. A limit of `None` means unlimited; a
+    /// `min_free_disk_space` of `None` keeps the daemon's value.
     pub async fn set_queue(&mut self, body: &crate::types::QueueConfig) -> Result<(), Error> {
         self.authed_post_json("session/queue", body).await
     }
@@ -609,8 +624,24 @@ impl Client {
         self.authed_post_json_as("session/advanced", body).await
     }
 
-    /// `POST /session/network`. Saved for the next start; only `encryption` also
-    /// applies live (to new connections).
+    /// `GET /session/network`.
+    pub async fn network(&mut self) -> Result<crate::types::NetworkConfig, Error> {
+        self.authed_get("session/network").await
+    }
+
+    /// Set the port advertised to trackers, DHT and LSD, through
+    /// `POST /session/network`. Applies at once; the listener does not move.
+    pub async fn set_announce_port(&mut self, port: std::num::NonZeroU16) -> Result<(), Error> {
+        self.set_network(&crate::types::NetworkSettings {
+            announce_port: Some(port.get()),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// `POST /session/network`. Saved for the next start; see
+    /// [`NetworkSettings`](crate::types::NetworkSettings) for the fields that
+    /// also apply at once.
     /// The daemon answers 409 when session persistence is off.
     pub async fn set_network(&mut self, body: &crate::types::NetworkSettings) -> Result<(), Error> {
         self.authed_post_json("session/network", body).await

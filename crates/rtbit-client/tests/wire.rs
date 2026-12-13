@@ -477,6 +477,7 @@ fn network_reads_saved_values_status_and_can_save() {
     let old: rtbit_client::NetworkConfig = serde_json::from_str(&fixture("network.json")).unwrap();
     assert!(old.can_save, "an older daemon without can_save is savable");
     assert_eq!(old.pending, None);
+    assert_eq!(old.announce_port, None);
     assert_eq!(old.pending_status, None);
 
     let net: rtbit_client::NetworkConfig =
@@ -545,6 +546,85 @@ async fn network_set_posts_only_given_fields_and_reset_posts_reset() {
         .await
         .unwrap();
     client.reset_network().await.unwrap();
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn min_free_disk_space_keeps_the_queue_limits_and_announce_port_posts_alone() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("login.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    for (route, body) in [
+        (
+            "/session/queue",
+            r#"{"max_active_downloads":3,"max_active_seeds":null,"min_free_disk_space":1073741824}"#,
+        ),
+        (
+            "/session/network",
+            r#"{"listen_ip":null,"listen_port":6881,"announce_port":51413,"dht_enabled":true,"pex_enabled":true,"lsd_enabled":false,"upnp_port_forward":false,"encryption":null}"#,
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .and(header("authorization", "Bearer access-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+            .mount(&server)
+            .await;
+    }
+    for (route, body) in [
+        (
+            "/session/queue",
+            serde_json::json!({"max_active_downloads": 3, "max_active_seeds": null, "min_free_disk_space": 5000}),
+        ),
+        (
+            "/session/queue",
+            serde_json::json!({"max_active_downloads": 3, "max_active_seeds": null, "min_free_disk_space": 0}),
+        ),
+        // Without the field the daemon keeps its threshold.
+        (
+            "/session/queue",
+            serde_json::json!({"max_active_downloads": 1, "max_active_seeds": null}),
+        ),
+        (
+            "/session/network",
+            serde_json::json!({"announce_port": 51414}),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .and(body_json(body))
+            .and(header("authorization", "Bearer access-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let mut client = Client::new(server.uri()).unwrap();
+    client.login("ada", "secret").await.unwrap();
+    assert_eq!(
+        client.queue().await.unwrap().min_free_disk_space,
+        Some(1 << 30)
+    );
+    client.set_min_free_disk_space(Some(5000)).await.unwrap();
+    client.set_min_free_disk_space(None).await.unwrap();
+    client
+        .set_queue(&rtbit_client::QueueConfig {
+            max_active_downloads: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(client.network().await.unwrap().announce_port, Some(51413));
+    client
+        .set_announce_port(std::num::NonZeroU16::new(51414).unwrap())
+        .await
+        .unwrap();
     server.verify().await;
 }
 
