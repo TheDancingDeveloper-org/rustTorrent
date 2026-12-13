@@ -114,6 +114,12 @@ pub struct AddTorrentOptions {
     /// A restart re-adds the torrent paused and checks it as usual.
     #[serde(default)]
     pub defer_initial_check: bool,
+    /// Skip the initial hash check and trust the payload on disk: every piece
+    /// is marked present (qBittorrent's `skip_checking`, used for
+    /// cross-seeding onto data that is already complete). A later recheck
+    /// hashes as usual.
+    #[serde(default)]
+    pub skip_hash_check: bool,
     /// Store incomplete files under `.part` names. `None` follows the session
     /// setting (see `Session::set_use_part_files`). Restored torrents set this
     /// to the choice they were added with.

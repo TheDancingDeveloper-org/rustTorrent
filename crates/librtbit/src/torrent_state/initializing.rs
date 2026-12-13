@@ -37,6 +37,9 @@ pub struct TorrentStateInitializing {
     /// True while the check is deferred until the torrent is started or
     /// rechecked (a stopped add, or a stop during the check).
     pub(crate) deferred: AtomicBool,
+    /// Trust the payload on disk: the first check marks every piece present
+    /// without hashing it (`torrents/add` `skip_checking`, for cross-seeds).
+    pub(crate) skip_check: AtomicBool,
     previously_errored: bool,
 }
 
@@ -58,6 +61,7 @@ impl TorrentStateInitializing {
             checked_bytes: AtomicU64::new(0),
             queued_for_init: AtomicBool::new(false),
             deferred: AtomicBool::new(false),
+            skip_check: AtomicBool::new(false),
             previously_errored,
         }
     }
@@ -218,6 +222,39 @@ impl TorrentStateInitializing {
             .context("session is dead")?
             .bitv_factory
             .clone();
+        let skipped = if self.skip_check.swap(false, Ordering::Relaxed) {
+            let lengths = self.metadata.lengths();
+            let mut all =
+                BF::from_boxed_slice(vec![0u8; lengths.piece_bitfield_bytes()].into_boxed_slice());
+            all[..lengths.total_pieces() as usize].fill(true);
+            info!(torrent=?self.shared.id, "skipping hash check, trusting existing data");
+            self.checked_bytes
+                .store(lengths.total_length(), Ordering::Relaxed);
+            Some(
+                bitv_factory
+                    .store_initial_check(id, all)
+                    .await
+                    .context("error storing skipped-check bitfield")?,
+            )
+        } else {
+            None
+        };
+
+        let have_pieces = if let Some(skipped) = skipped {
+            skipped
+        } else {
+            self.full_or_fastresume_check(&*bitv_factory, id, &cancellation_token)
+                .await?
+        };
+        self.finish_check(have_pieces).await
+    }
+
+    async fn full_or_fastresume_check(
+        &self,
+        bitv_factory: &dyn BitVFactory,
+        id: TorrentIdOrHash,
+        cancellation_token: &CancellationToken,
+    ) -> anyhow::Result<Box<dyn BitV>> {
         let have_pieces = if self.previously_errored {
             if let Err(e) = bitv_factory.clear(id).await {
                 warn!(id=?self.shared.id, info_hash = ?self.shared.info_hash, error=?e, "error clearing bitfield");
@@ -231,7 +268,7 @@ impl TorrentStateInitializing {
         };
 
         let have_pieces = self
-            .validate_fastresume(&*bitv_factory, have_pieces, &cancellation_token)
+            .validate_fastresume(bitv_factory, have_pieces, cancellation_token)
             .await?;
 
         let have_pieces = match have_pieces {
@@ -264,7 +301,11 @@ impl TorrentStateInitializing {
                     .context("error storing initial check bitfield")?
             }
         };
+        Ok(have_pieces)
+    }
 
+    /// Build the chunk tracker from the verified pieces and settle the files.
+    async fn finish_check(&self, have_pieces: Box<dyn BitV>) -> anyhow::Result<ChunkTracker> {
         let selected_pieces = compute_selected_pieces(
             self.metadata.lengths(),
             |idx| {

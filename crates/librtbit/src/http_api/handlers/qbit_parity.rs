@@ -2106,3 +2106,152 @@ async fn arr_test_connection_and_grab_flow() {
     );
     assert!(output.path().join("payload").join("a.bin").exists());
 }
+
+/// Add `make_payload_torrent` stopped with extra `torrents/add` fields and
+/// return the router, its `torrents/info` entry and `torrents/properties`.
+async fn add_with_fields(
+    fields: &[(&str, &str)],
+) -> (axum::Router, Value, Value, tempfile::TempDir) {
+    let (router, _session, output) = make_router().await;
+    let torrent = make_payload_torrent(output.path()).await;
+    let save_path = output.path().to_string_lossy().into_owned();
+    let mut all = vec![("savepath", save_path.as_str()), ("stopped", "true")];
+    all.extend_from_slice(fields);
+    let boundary = "qbitAddFieldsBoundary";
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/torrents/add")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(axum::body::Body::from(multipart_add_body(
+            boundary, &torrent, &all,
+        )))
+        .unwrap();
+    let added = send(&router, request).await;
+    assert_eq!((added.status, added.text()), (StatusCode::OK, "Ok."));
+    let info = get(&router, "/torrents/info").await.json()[0].clone();
+    let hash = info["hash"].as_str().unwrap().to_owned();
+    let props = get(&router, &format!("/torrents/properties?hash={hash}"))
+        .await
+        .json();
+    (router, info, props, output)
+}
+
+#[tokio::test]
+async fn add_without_extra_fields_keeps_defaults() {
+    let (_r, info, _p, _o) = add_with_fields(&[]).await;
+    assert_eq!(info["seq_dl"], false, "{info}");
+    assert_eq!(info["f_l_piece_prio"], false, "{info}");
+    assert_eq!(info["name"], "payload", "{info}");
+    assert_eq!(info["ratio_limit"], -1.0, "{info}");
+    assert_eq!(info["seeding_time_limit"], -1, "{info}");
+}
+
+#[tokio::test]
+async fn add_sequential_download_sets_seq_dl() {
+    let (_r, info, _p, _o) = add_with_fields(&[("sequentialDownload", "true")]).await;
+    assert_eq!(info["seq_dl"], true, "{info}");
+}
+
+#[tokio::test]
+async fn add_first_last_piece_prio_sets_flag() {
+    let (_r, info, _p, _o) = add_with_fields(&[("firstLastPiecePrio", "true")]).await;
+    assert_eq!(info["f_l_piece_prio"], true, "{info}");
+}
+
+#[tokio::test]
+async fn add_rename_sets_display_name() {
+    let (_r, info, _props, _o) = add_with_fields(&[("rename", "Cross.Seed.Name")]).await;
+    assert_eq!(info["name"], "Cross.Seed.Name", "{info}");
+}
+
+#[tokio::test]
+async fn add_auto_tmm_sets_auto_management() {
+    let (_r, info, _p, _o) = add_with_fields(&[("autoTMM", "true")]).await;
+    assert_eq!(info["auto_tmm"], true, "{info}");
+    let (_r, info, _p, _o) = add_with_fields(&[("autoTMM", "false")]).await;
+    assert_eq!(info["auto_tmm"], false, "{info}");
+}
+
+#[tokio::test]
+async fn add_ratio_limit_sets_share_limit() {
+    let (_r, info, _p, _o) = add_with_fields(&[("ratioLimit", "1.5")]).await;
+    assert_eq!(info["ratio_limit"], 1.5, "{info}");
+    assert_eq!(info["max_ratio"], 1.5, "{info}");
+    // -2 (use the global limit) leaves the torrent without its own limit.
+    let (_r, info, _p, _o) = add_with_fields(&[("ratioLimit", "-2")]).await;
+    assert_eq!(info["ratio_limit"], -1.0, "{info}");
+}
+
+#[tokio::test]
+async fn add_seeding_time_limit_sets_share_limit() {
+    let (_r, info, _p, _o) = add_with_fields(&[("seedingTimeLimit", "90")]).await;
+    assert_eq!(info["seeding_time_limit"], 90, "{info}");
+}
+
+#[tokio::test]
+async fn add_inactive_seeding_time_limit_sets_share_limit() {
+    let (_r, info, _p, _o) = add_with_fields(&[("inactiveSeedingTimeLimit", "30")]).await;
+    assert_eq!(info["inactive_seeding_time_limit"], 30, "{info}");
+}
+
+#[tokio::test]
+async fn add_accepts_download_path_and_cookie_fields() {
+    // Accepted without error; downloadPath takes effect with the
+    // incomplete-directory support, and the cookie only matters for URL adds.
+    let (_r, info, _p, _o) = add_with_fields(&[
+        ("downloadPath", "/tmp/incomplete"),
+        ("useDownloadPath", "true"),
+        ("cookie", "uid=1; pass=x"),
+    ])
+    .await;
+    assert_eq!(info["name"], "payload", "{info}");
+}
+
+/// `skip_checking=true` trusts the data on disk: the torrent goes straight to
+/// seeding without hashing. The payload here is deliberately corrupted, so a
+/// hash pass would find no valid piece; reaching 100% proves none ran.
+#[tokio::test]
+async fn add_skip_checking_seeds_without_a_hash_pass() {
+    let (router, _session, output) = make_router().await;
+    let torrent = make_payload_torrent(output.path()).await;
+    // Same sizes, wrong bytes.
+    let payload = output.path().join("payload");
+    std::fs::write(payload.join("a.bin"), vec![0u8; 40_000]).unwrap();
+    std::fs::write(payload.join("sub").join("b.bin"), vec![0u8; 20_000]).unwrap();
+    let save_path = output.path().to_string_lossy().into_owned();
+    let boundary = "qbitSkipCheckBoundary";
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/torrents/add")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(axum::body::Body::from(multipart_add_body(
+            boundary,
+            &torrent,
+            &[("savepath", &save_path), ("skip_checking", "true")],
+        )))
+        .unwrap();
+    let added = send(&router, request).await;
+    assert_eq!((added.status, added.text()), (StatusCode::OK, "Ok."));
+    let mut last = Value::Null;
+    for _ in 0..400 {
+        last = get(&router, "/torrents/info").await.json()[0].clone();
+        if last["progress"] == 1.0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(last["progress"], 1.0, "{last}");
+    assert!(
+        matches!(
+            state_of(&last),
+            "uploading" | "stalledUP" | "queuedUP" | "forcedUP"
+        ),
+        "{last}"
+    );
+}
