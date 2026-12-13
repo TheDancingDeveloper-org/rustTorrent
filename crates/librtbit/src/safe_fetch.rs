@@ -166,7 +166,18 @@ async fn vet_host(url: &Url) -> anyhow::Result<(String, u16, Vec<IpAddr>)> {
 
 /// Send a GET following at most `limits.max_redirects` checked redirects.
 pub async fn get(url: &str, limits: &FetchLimits) -> anyhow::Result<Response> {
+    get_with_cookie(url, limits, None).await
+}
+
+/// [`get`] with an optional `Cookie` header. The cookie goes only to the
+/// original host, never to a redirect target on another host.
+pub async fn get_with_cookie(
+    url: &str,
+    limits: &FetchLimits,
+    cookie: Option<&str>,
+) -> anyhow::Result<Response> {
     let mut current = Url::parse(url).context("invalid URL")?;
+    let origin_host = current.host_str().map(str::to_owned);
     for _ in 0..=limits.max_redirects {
         let (host, port, addrs) = vet_host(&current).await?;
         let mut builder = Client::builder()
@@ -178,7 +189,13 @@ pub async fn get(url: &str, limits: &FetchLimits) -> anyhow::Result<Response> {
         for ip in addrs {
             builder = builder.resolve(&host, SocketAddr::new(ip, port));
         }
-        let response = builder.build()?.get(current.clone()).send().await?;
+        let mut request = builder.build()?.get(current.clone());
+        if let Some(cookie) = cookie
+            && current.host_str().map(str::to_owned) == origin_host
+        {
+            request = request.header(header::COOKIE, cookie);
+        }
+        let response = request.send().await?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
@@ -215,6 +232,19 @@ pub async fn read_capped(mut response: Response, max_bytes: usize) -> anyhow::Re
 /// GET `url` and return its body, enforcing every limit. Non-2xx is an error.
 pub async fn fetch_bytes(url: &str, limits: &FetchLimits) -> anyhow::Result<Vec<u8>> {
     let response = get(url, limits).await?;
+    if !response.status().is_success() {
+        bail!("GET {url} returned {}", response.status());
+    }
+    read_capped(response, limits.max_bytes).await
+}
+
+/// [`fetch_bytes`] sending `cookie` as the `Cookie` header to the URL's host.
+pub async fn fetch_bytes_with_cookie(
+    url: &str,
+    limits: &FetchLimits,
+    cookie: Option<&str>,
+) -> anyhow::Result<Vec<u8>> {
+    let response = get_with_cookie(url, limits, cookie).await?;
     if !response.status().is_success() {
         bail!("GET {url} returned {}", response.status());
     }
@@ -379,6 +409,58 @@ mod tests {
         .unwrap_err();
         set_allowlist([]);
         assert!(format!("{err:#}").contains("private"), "{err:#}");
+    }
+
+    /// Answers every request with the `Cookie` header it received, or `-`.
+    async fn serve_cookie_echo() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let cookie = request
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .starts_with("cookie:")
+                                .then(|| l[7..].trim().to_owned())
+                        })
+                        .unwrap_or_else(|| "-".to_owned());
+                    let _ = s.write_all(ok(&cookie).as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn cookie_is_sent_to_the_origin_host_only() {
+        let _g = SERIAL.lock().await;
+        let echo = serve_cookie_echo().await;
+        set_allowlist(["127.0.0.1".to_string(), "localhost".to_string()]);
+        let limits = FetchLimits::default();
+        let direct = fetch_bytes_with_cookie(
+            &format!("http://127.0.0.1:{echo}/t.torrent"),
+            &limits,
+            Some("uid=1; pass=x"),
+        )
+        .await;
+        let without = fetch_bytes(&format!("http://127.0.0.1:{echo}/"), &limits).await;
+        // A redirect to another host must not carry the cookie along.
+        let hop = serve(redirect(&format!("http://localhost:{echo}/"))).await;
+        let redirected =
+            fetch_bytes_with_cookie(&format!("http://127.0.0.1:{hop}/"), &limits, Some("uid=1"))
+                .await;
+        set_allowlist([]);
+        assert_eq!(direct.unwrap(), b"uid=1; pass=x");
+        assert_eq!(without.unwrap(), b"-");
+        assert_eq!(redirected.unwrap(), b"-");
     }
 
     #[tokio::test]

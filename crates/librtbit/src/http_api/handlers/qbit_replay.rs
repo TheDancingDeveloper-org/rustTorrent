@@ -23,8 +23,9 @@
 //!   the replay asserts `known_gap.status` instead of `expect.status`;
 //! - `diff`: only read by the differential harness.
 //!
-//! `{{save_path}}`, `{{username}}` and `{{password}}` are substituted before a
-//! step is sent.
+//! `{{save_path}}`, `{{username}}`, `{{password}}` and `{{tracker_url}}` are
+//! substituted before a step is sent. `{{tracker_url}}` is a local HTTP tracker
+//! that answers every announce with the failure "unregistered torrent".
 
 use std::time::Duration;
 
@@ -44,6 +45,7 @@ const FIXTURES: &[(&str, &str)] = &[
         "qbittorrent_api",
         include_str!("qbit_replay/qbittorrent_api.json"),
     ),
+    ("autobrr", include_str!("qbit_replay/autobrr.json")),
 ];
 
 #[derive(Deserialize)]
@@ -134,11 +136,13 @@ struct JsonCheck {
 
 struct Vars {
     save_path: String,
+    tracker_url: String,
 }
 
 impl Vars {
     fn apply(&self, s: &str) -> String {
         s.replace("{{save_path}}", &self.save_path)
+            .replace("{{tracker_url}}", &self.tracker_url)
             .replace("{{username}}", "admin")
             .replace("{{password}}", "adminadmin")
     }
@@ -306,10 +310,36 @@ fn build_request(step: &Step, vars: &Vars) -> http::Request<axum::body::Body> {
     builder.body(axum::body::Body::empty()).unwrap()
 }
 
+/// Start an HTTP tracker that rejects every announce as an unregistered
+/// torrent, the way private trackers answer a cross-seed they don't know, and
+/// return its announce URL.
+async fn unregistered_tracker() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = b"d14:failure reason20:unregistered torrente";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}/announce")
+}
+
 async fn replay(fixture: &Fixture) {
     let (router, _session, output) = make_router().await;
     let vars = Vars {
         save_path: output.path().to_string_lossy().into_owned(),
+        tracker_url: unregistered_tracker().await,
     };
     for (i, step) in fixture.steps.iter().enumerate() {
         if step.live_only {
@@ -408,6 +438,12 @@ async fn replay_lidarr() {
 #[tokio::test]
 async fn replay_qbittorrent_api() {
     let (name, raw) = FIXTURES[3];
+    replay(&parse(name, raw)).await;
+}
+
+#[tokio::test]
+async fn replay_autobrr() {
+    let (name, raw) = FIXTURES[4];
     replay(&parse(name, raw)).await;
 }
 
