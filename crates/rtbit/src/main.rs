@@ -1811,6 +1811,24 @@ async fn start_http_api(
         }
     }
 
+    // Native autobrr: IRC announce listener, filters and auto-add. It shares
+    // the RSS data directory.
+    {
+        let path = rss_dir(opts).join("autobrr.db");
+        match librtbit::autobrr::db::AutobrrDatabase::open(&path) {
+            Ok(db) => {
+                let svc = librtbit::autobrr::service::AutobrrService::new(
+                    Arc::new(parking_lot::Mutex::new(db)),
+                    Arc::new(librtbit::autobrr::service::SessionSink::new(api.clone())),
+                );
+                svc.start();
+                info!("autobrr started ({})", path.display());
+                http_api_opts.autobrr = Some(svc);
+            }
+            Err(e) => warn!("Failed to open autobrr database: {:#}", e),
+        }
+    }
+
     #[cfg(target_os = "linux")]
     let systemd_listener = api_socket_from_systemd().unwrap_or_else(|e| {
         error!("systemd socket-activation failed: {e}");

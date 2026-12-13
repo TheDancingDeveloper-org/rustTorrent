@@ -44,6 +44,8 @@ mod stat_gen;
 pub mod alt_speed;
 pub mod api;
 mod api_error;
+#[cfg(feature = "rss")]
+pub mod autobrr;
 mod bitv;
 mod bitv_factory;
 pub mod category;

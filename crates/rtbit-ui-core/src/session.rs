@@ -21,6 +21,8 @@ pub enum Screen {
     Settings,
     /// Feeds and items, read-only, plus download one item.
     Rss,
+    /// IRC announces, release filters and the live release feed.
+    Autobrr,
 }
 
 /// What the status bar says about the daemon.

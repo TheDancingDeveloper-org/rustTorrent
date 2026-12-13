@@ -13,7 +13,8 @@ pub use error::Error;
 pub use http::StatusCode;
 pub use types::{
     AddParams, AddedTorrent, AdvancedConfig, AdvancedSaved, AltSpeedConfig, AltSpeedSchedule,
-    AltSpeedStatus, AuthStatus, BulkEditFailure, BulkEditResponse, Category, CategoryBody,
+    AltSpeedStatus, AuthStatus, AutobrrEvent, AutobrrFilterTest, AutobrrNetworkStatus,
+    AutobrrRelease, AutobrrVerdict, BulkEditFailure, BulkEditResponse, Category, CategoryBody,
     CategoryLimits, ConnectionFamily, ConnectionKindStats, Connections, DownloadsConfig,
     EncryptionMode, FoldersConfig, IpFilterConfig, LiveSnapshot, LiveSpeeds, NetworkConfig,
     NetworkSettings, OnCompleteConfig, PeerCounts, PeerList, PeerView, PieceProgress, ProxyConfig,
