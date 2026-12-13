@@ -1601,3 +1601,90 @@ async fn tag_peer_log_and_credential_routes_post_their_bodies() {
     assert_eq!(banned, vec!["1.2.3.4".parse::<std::net::IpAddr>().unwrap()]);
     server.verify().await;
 }
+
+async fn mount_login(server: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/auth/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("login.json"), "application/json"),
+        )
+        .mount(server)
+        .await;
+}
+
+/// WI-5578: the daemon answers these only once the swarm has sent the metadata,
+/// which takes longer than the 5 s read timeout.
+#[tokio::test]
+async fn magnet_calls_outlive_the_read_timeout() {
+    let server = MockServer::start().await;
+    mount_login(&server).await;
+    let slow = std::time::Duration::from_secs(6);
+    for (route, body) in [
+        ("/torrents", "{}"),
+        ("/torrents/resolve_magnet", "d4:infoe"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(body)
+                    .set_delay(slow),
+            )
+            .mount(&server)
+            .await;
+    }
+
+    let mut client = Client::new(server.uri()).unwrap();
+    client.login("ada", "secret").await.unwrap();
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+    let (mut by_options, mut resolver) = (client.clone(), client.clone());
+    let params = rtbit_client::AddParams::default();
+    let (added, added_with, resolved) = tokio::join!(
+        client.add_magnet(magnet, None, None, false),
+        by_options.add_with(magnet.as_bytes(), true, &params),
+        resolver.resolve_magnet(magnet),
+    );
+    added.unwrap();
+    added_with.unwrap();
+    assert_eq!(resolved.unwrap(), b"d4:infoe");
+}
+
+/// The refresh token works once, so a clone must adopt the pair another copy got.
+#[tokio::test]
+async fn clones_share_one_token_refresh() {
+    let server = MockServer::start().await;
+    mount_login(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/stats"))
+        .and(header("authorization", "Bearer access-1"))
+        .respond_with(ResponseTemplate::new(401))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/stats"))
+        .and(header("authorization", "Bearer access-9"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(fixture("stats.json"), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let mut pair: serde_json::Value = serde_json::from_str(&fixture("login.json")).unwrap();
+    pair["access_token"] = "access-9".into();
+    pair["refresh_token"] = "refresh-9".into();
+    Mock::given(method("POST"))
+        .and(path("/auth/refresh"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(pair))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut client = Client::new(server.uri()).unwrap();
+    client.login("ada", "secret").await.unwrap();
+    let mut clone = client.clone();
+    let (a, b) = tokio::join!(clone.stats(), client.stats());
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(client.refresh_token(), Some("refresh-9"));
+    assert_eq!(clone.refresh_token(), Some("refresh-9"));
+    server.verify().await;
+}

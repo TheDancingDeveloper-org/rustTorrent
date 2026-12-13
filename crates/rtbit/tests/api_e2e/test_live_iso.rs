@@ -130,57 +130,6 @@ macro_rules! wait_for {
     }};
 }
 
-/// `POST /torrents` with a magnet, waiting up to `timeout_secs` for the
-/// daemon to resolve its metadata. The bearer token goes in a 0600 header
-/// file, never in argv.
-async fn add_magnet_waiting(daemon: &Daemon, magnet: &str, timeout_secs: u64) {
-    use std::os::unix::fs::PermissionsExt;
-    let token = daemon.access_token().await;
-    let header = daemon.home.join("auth-header");
-    std::fs::write(&header, format!("Authorization: Bearer {token}\n")).unwrap();
-    std::fs::set_permissions(&header, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let url = format!("{}/torrents?overwrite=true&is_url=true", daemon.base_url());
-    let header_arg = format!("@{}", header.display());
-    let max_time = timeout_secs.to_string();
-    let magnet = magnet.to_string();
-    let out = tokio::task::spawn_blocking(move || {
-        Command::new("curl")
-            .args([
-                "-sS",
-                "-w",
-                "\n%{http_code}",
-                "--max-time",
-                &max_time,
-                "-H",
-                &header_arg,
-                "--data-binary",
-                "@-",
-                &url,
-            ])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write;
-                child.stdin.take().unwrap().write_all(magnet.as_bytes())?;
-                child.wait_with_output()
-            })
-            .expect("run curl")
-    })
-    .await
-    .unwrap();
-    let _ = std::fs::remove_file(&header);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let status = stdout.lines().last().unwrap_or_default();
-    assert!(
-        out.status.success() && status.starts_with('2'),
-        "magnet add failed: HTTP {status}: {stdout}{}\nlog tail:\n{}",
-        String::from_utf8_lossy(&out.stderr),
-        daemon.log_tail(40)
-    );
-}
-
 fn start_live_daemon(home: &Path) -> Daemon {
     std::fs::create_dir_all(home).unwrap();
     provision_auth(home);
@@ -425,10 +374,14 @@ async fn live_iso_magnet_via_dht() {
 
     // ── Add (magnet, DHT only) ──
     let magnet = format!("magnet:?xt=urn:btih:{info_hash}");
-    // The daemon answers a magnet add only once it has the metadata from the
-    // swarm, which takes longer than the client's 5 s magnet timeout, so post
-    // it with curl and the add timeout the daemon itself allows.
-    add_magnet_waiting(&daemon, &magnet, timeout).await;
+    // The daemon answers a magnet add only once it has the metadata from the swarm.
+    tokio::time::timeout(
+        Duration::from_secs(timeout),
+        client.add_magnet(&magnet, None, None, false),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("magnet add timed out\nlog tail:\n{}", daemon.log_tail(40)))
+    .unwrap_or_else(|e| panic!("magnet add failed: {e}\nlog tail:\n{}", daemon.log_tail(40)));
     let id = only_torrent(&mut client).await.id.unwrap();
 
     wait_for!("metadata from the swarm", daemon, timeout, {

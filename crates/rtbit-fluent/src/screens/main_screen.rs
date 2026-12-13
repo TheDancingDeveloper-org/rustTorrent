@@ -508,7 +508,9 @@ impl MainScreen {
             return;
         }
         let rx = cx.global::<Bridge>().call(move |client| async move {
-            let mut client = client.lock().await;
+            // A magnet add waits for metadata from the swarm. Work on a clone, so the
+            // poll and every other action keep the shared client meanwhile.
+            let mut client = client.lock().await.clone();
             for request in requests {
                 request.send(&mut client).await?;
             }
@@ -552,7 +554,8 @@ impl MainScreen {
             return;
         };
         let rx = bridge.call(move |client| async move {
-            let mut client = client.lock().await;
+            // A clone, for the same reason as in `send_add`.
+            let mut client = client.lock().await.clone();
             let bytes = match source {
                 AddSource::Magnet(magnet) => client.resolve_magnet(&magnet).await?,
                 AddSource::File { bytes, .. } => bytes,
@@ -3909,6 +3912,34 @@ mod tests {
             "a .torrent file must be posted once"
         );
         runtime.block_on(server.verify());
+    }
+
+    /// WI-5578: a magnet add waits for the swarm; other calls must not queue behind it.
+    #[gpui::test]
+    fn a_slow_magnet_add_leaves_the_client_free(cx: &mut TestAppContext) {
+        let (runtime, server) = daemon(cx);
+        runtime.block_on(
+            Mock::given(method("POST"))
+                .and(path("/torrents"))
+                .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+                .mount(&server),
+        );
+        let status = cx.new(|_| StatusBar::new());
+        let screen = cx.new(|cx| MainScreen::new(status.clone(), cx));
+        screen.update(cx, |screen, cx| screen.open_add(cx));
+        let dialog = screen.read_with(cx, |s, _| s.add.clone()).unwrap();
+        let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
+        dialog.update(cx, |dialog, cx| {
+            dialog.fill_for_test(cx, magnet, "/data");
+            dialog.submit(cx);
+        });
+        drive(cx, |_| add_posts(&runtime, &server) == 1);
+        // `drive` gives up after about 5 s, long before the add is answered.
+        screen.update(cx, |screen, cx| {
+            screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
+        });
+        drive(cx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
+        assert!(screen.read_with(cx, |s, _| s.add.is_some()));
     }
 
     #[gpui::test]

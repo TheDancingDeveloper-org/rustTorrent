@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use http::StatusCode;
 use reqwest::Client as Http;
 use serde::de::DeserializeOwned;
+use tokio::sync::Mutex;
 use url::Url;
 
 use crate::error::Error;
@@ -15,13 +17,31 @@ use serde::Serialize;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Reserved for a later add-by-file call. Item 1 does not send torrent bytes.
 const ADD_FILE_TIMEOUT: Duration = Duration::from_secs(30);
+/// For calls where the daemon fetches a magnet's metadata (or a URL) before it
+/// answers. A little over its 600 s handler timeout, so its own error arrives first.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(610);
+
+#[derive(Clone, Default)]
+struct Tokens {
+    access: Option<String>,
+    refresh: Option<String>,
+}
 
 /// A client for the daemon's own HTTP API. It never calls the WebUI API v2 paths.
+///
+/// A clone shares the sign-in: when one copy refreshes the token pair, the others
+/// pick the new pair up instead of refreshing again. Use a clone for a call that can
+/// take minutes ([`Client::add_magnet`], [`Client::resolve_magnet`]) when the client
+/// itself sits behind a lock.
+#[derive(Clone)]
 pub struct Client {
     http: Http,
     base: Url,
     access: Option<String>,
     refresh: Option<String>,
+    /// The newest pair any clone holds. Locked across a refresh, so clones never
+    /// spend the same refresh token twice. A new sign-in or a logout replaces it.
+    shared: Arc<Mutex<Tokens>>,
 }
 
 impl Client {
@@ -40,6 +60,7 @@ impl Client {
             base,
             access: None,
             refresh: None,
+            shared: Arc::default(),
         })
     }
 
@@ -59,8 +80,10 @@ impl Client {
             .await
             .map_err(|err| Error::Unreachable(err.to_string()))?;
         let tokens: TokenPair = decode(response).await?;
-        self.access = Some(tokens.access_token.clone());
-        self.refresh = Some(tokens.refresh_token.clone());
+        self.start_session(
+            Some(tokens.access_token.clone()),
+            Some(tokens.refresh_token.clone()),
+        );
         Ok(tokens)
     }
 
@@ -98,15 +121,17 @@ impl Client {
             .await
             .map_err(|err| Error::Unreachable(err.to_string()))?;
         let tokens: TokenPair = decode(response).await?;
-        self.access = Some(tokens.access_token.clone());
-        self.refresh = Some(tokens.refresh_token.clone());
+        self.start_session(
+            Some(tokens.access_token.clone()),
+            Some(tokens.refresh_token.clone()),
+        );
         Ok(tokens)
     }
 
     /// Resume from a refresh token the caller kept outside this process.
     /// One `POST /auth/refresh` replaces it with the pair the daemon returns.
     pub async fn resume(&mut self, refresh_token: &str) -> Result<(), Error> {
-        self.refresh = Some(refresh_token.to_owned());
+        self.start_session(None, Some(refresh_token.to_owned()));
         self.refresh_once().await
     }
 
@@ -118,8 +143,14 @@ impl Client {
 
     /// Forget both tokens. The caller also drops whatever it stored.
     pub fn logout(&mut self) {
-        self.access = None;
-        self.refresh = None;
+        self.start_session(None, None);
+    }
+
+    /// Hold these tokens and stop sharing with clones of the previous sign-in.
+    fn start_session(&mut self, access: Option<String>, refresh: Option<String>) {
+        self.access.clone_from(&access);
+        self.refresh.clone_from(&refresh);
+        self.shared = Arc::new(Mutex::new(Tokens { access, refresh }));
     }
 
     /// `GET /torrents`.
@@ -380,6 +411,9 @@ impl Client {
     /// `save_path` and `category` are optional. An empty string is omitted.
     /// `start_paused` maps to `paused=true`. The body is marked `is_url=true`
     /// so the daemon does not try to read it as a torrent file.
+    ///
+    /// The daemon answers once it has the metadata from the swarm, so this can
+    /// take minutes.
     pub async fn add_magnet(
         &mut self,
         magnet: &str,
@@ -924,10 +958,16 @@ impl Client {
     pub async fn add_peers(&mut self, id: u64, peers: &[String]) -> Result<(), Error> {
         let path = format!("torrents/{id}/add_peers");
         let body = peers.join("\n");
-        let response = self.post_body_once(&path, body.as_bytes(), true).await?;
+        let response = self
+            .post_body_once(&path, body.as_bytes(), READ_TIMEOUT)
+            .await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             self.refresh_once().await?;
-            decode_empty(self.post_body_once(&path, body.as_bytes(), true).await?).await
+            decode_empty(
+                self.post_body_once(&path, body.as_bytes(), READ_TIMEOUT)
+                    .await?,
+            )
+            .await
         } else {
             decode_empty(response).await
         }
@@ -992,12 +1032,12 @@ impl Client {
     /// `POST /rust_log`. Sets the daemon's log filter (`RUST_LOG` syntax) at runtime.
     pub async fn set_log_filter(&mut self, filter: &str) -> Result<(), Error> {
         let response = self
-            .post_body_once("rust_log", filter.as_bytes(), true)
+            .post_body_once("rust_log", filter.as_bytes(), READ_TIMEOUT)
             .await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             self.refresh_once().await?;
             decode_empty(
-                self.post_body_once("rust_log", filter.as_bytes(), true)
+                self.post_body_once("rust_log", filter.as_bytes(), READ_TIMEOUT)
                     .await?,
             )
             .await
@@ -1045,10 +1085,16 @@ impl Client {
         params: &AddParams,
     ) -> Result<AddedTorrent, Error> {
         let path = add_with_path(is_url, params);
-        let response = self.post_body_once(&path, body, is_url).await?;
+        let response = self
+            .post_body_once(&path, body, add_timeout(is_url))
+            .await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             self.refresh_once().await?;
-            decode_or_default(self.post_body_once(&path, body, is_url).await?).await
+            decode_or_default(
+                self.post_body_once(&path, body, add_timeout(is_url))
+                    .await?,
+            )
+            .await
         } else {
             decode_or_default(response).await
         }
@@ -1058,10 +1104,14 @@ impl Client {
     /// return the `.torrent` bytes, without adding the torrent.
     pub async fn resolve_magnet(&mut self, magnet: &str) -> Result<Vec<u8>, Error> {
         let path = "torrents/resolve_magnet";
-        let mut response = self.post_body_once(path, magnet.as_bytes(), true).await?;
+        let mut response = self
+            .post_body_once(path, magnet.as_bytes(), RESOLVE_TIMEOUT)
+            .await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             self.refresh_once().await?;
-            response = self.post_body_once(path, magnet.as_bytes(), true).await?;
+            response = self
+                .post_body_once(path, magnet.as_bytes(), RESOLVE_TIMEOUT)
+                .await?;
         }
         let status = response.status();
         if !status.is_success() {
@@ -1118,10 +1168,16 @@ impl Client {
         start_paused: bool,
     ) -> Result<(), Error> {
         let path = add_path(is_url, save_path, category, start_paused);
-        let response = self.post_body_once(&path, body, is_url).await?;
+        let response = self
+            .post_body_once(&path, body, add_timeout(is_url))
+            .await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             self.refresh_once().await?;
-            decode_empty(self.post_body_once(&path, body, is_url).await?).await
+            decode_empty(
+                self.post_body_once(&path, body, add_timeout(is_url))
+                    .await?,
+            )
+            .await
         } else {
             decode_empty(response).await
         }
@@ -1241,21 +1297,19 @@ impl Client {
             .map_err(|err| Error::Unreachable(err.to_string()))
     }
 
-    /// Adds can take longer than a read. A file body gets the add timeout;
-    /// a magnet stays on the read timeout.
+    /// `timeout` replaces the client's read timeout for this request.
     async fn post_body_once(
         &self,
         path: &str,
         body: &[u8],
-        is_url: bool,
+        timeout: Duration,
     ) -> Result<reqwest::Response, Error> {
         let token = self.access.as_deref().ok_or(Error::Unauthorised)?;
         let url = self.url(path)?;
-        let mut request = self.http.post(url).bearer_auth(token);
-        if !is_url {
-            request = request.timeout(ADD_FILE_TIMEOUT);
-        }
-        request
+        self.http
+            .post(url)
+            .bearer_auth(token)
+            .timeout(timeout)
             .body(body.to_vec())
             .send()
             .await
@@ -1263,6 +1317,14 @@ impl Client {
     }
 
     async fn refresh_once(&mut self) -> Result<(), Error> {
+        let shared = self.shared.clone();
+        let mut newest = shared.lock().await;
+        if newest.access != self.access {
+            // Another clone refreshed first; its pair is the live one.
+            self.access.clone_from(&newest.access);
+            self.refresh.clone_from(&newest.refresh);
+            return Ok(());
+        }
         let refresh = self.refresh.clone().ok_or(Error::Unauthorised)?;
         let url = self.url("auth/refresh")?;
         let response = self
@@ -1277,6 +1339,8 @@ impl Client {
         let tokens: TokenPair = decode(response).await?;
         self.access = Some(tokens.access_token);
         self.refresh = Some(tokens.refresh_token);
+        newest.access.clone_from(&self.access);
+        newest.refresh.clone_from(&self.refresh);
         Ok(())
     }
 
@@ -1284,6 +1348,15 @@ impl Client {
         self.base
             .join(path)
             .map_err(|err| Error::Unreachable(err.to_string()))
+    }
+}
+
+/// How long to wait for `POST /torrents`: a magnet or URL is fetched first.
+const fn add_timeout(is_url: bool) -> Duration {
+    if is_url {
+        RESOLVE_TIMEOUT
+    } else {
+        ADD_FILE_TIMEOUT
     }
 }
 
