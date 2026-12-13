@@ -6,6 +6,7 @@ pub mod category_dialog;
 pub mod connect;
 pub mod desktop_settings;
 pub mod detail;
+pub mod limits_dialog;
 pub mod main_screen;
 pub mod rss;
 pub mod settings;

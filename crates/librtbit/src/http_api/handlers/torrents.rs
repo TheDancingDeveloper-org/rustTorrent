@@ -504,6 +504,86 @@ pub async fn h_torrent_action_reannounce(
     state.api.api_torrent_action_reannounce(idx).map(axum::Json)
 }
 
+/// Body of the per-torrent toggle endpoints (`sequential`, `first_last_piece`,
+/// `force_start`, `super_seeding`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "swagger", derive(utoipa::ToSchema))]
+pub struct ToggleRequest {
+    pub enabled: bool,
+}
+
+/// Which per-torrent toggle a [`h_torrent_set_toggle`] call changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TorrentToggle {
+    Sequential,
+    FirstLastPiece,
+    ForceStart,
+    SuperSeeding,
+}
+
+async fn h_torrent_set_toggle(
+    state: ApiState,
+    idx: TorrentIdOrHash,
+    toggle: TorrentToggle,
+    enabled: bool,
+) -> Result<axum::Json<serde_json::Value>> {
+    let handle = state.api.mgr_handle(idx)?;
+    let session = state.api.session();
+    match toggle {
+        TorrentToggle::Sequential => handle.set_sequential_download(enabled),
+        TorrentToggle::FirstLastPiece => handle.set_first_last_piece_priority(enabled),
+        TorrentToggle::SuperSeeding => handle
+            .shared()
+            .super_seeding
+            .store(enabled, std::sync::atomic::Ordering::Relaxed),
+        TorrentToggle::ForceStart => {
+            session
+                .set_force_start(&handle, enabled)
+                .await
+                .map_err(|err| ApiError::from(err.context("error setting force start")))?;
+            return Ok(axum::Json(serde_json::json!({})));
+        }
+    }
+    session.try_update_persistence_metadata(&handle).await;
+    Ok(axum::Json(serde_json::json!({})))
+}
+
+/// `POST /torrents/{id}/sequential` — download pieces in order.
+pub async fn h_torrent_set_sequential(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<ToggleRequest>,
+) -> Result<impl IntoResponse> {
+    h_torrent_set_toggle(state, idx, TorrentToggle::Sequential, req.enabled).await
+}
+
+/// `POST /torrents/{id}/first_last_piece` — fetch the first and last pieces first.
+pub async fn h_torrent_set_first_last_piece(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<ToggleRequest>,
+) -> Result<impl IntoResponse> {
+    h_torrent_set_toggle(state, idx, TorrentToggle::FirstLastPiece, req.enabled).await
+}
+
+/// `POST /torrents/{id}/force_start` — run outside the queue limits.
+pub async fn h_torrent_set_force_start(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<ToggleRequest>,
+) -> Result<impl IntoResponse> {
+    h_torrent_set_toggle(state, idx, TorrentToggle::ForceStart, req.enabled).await
+}
+
+/// `POST /torrents/{id}/super_seeding` — initial-seeding mode.
+pub async fn h_torrent_set_super_seeding(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<ToggleRequest>,
+) -> Result<impl IntoResponse> {
+    h_torrent_set_toggle(state, idx, TorrentToggle::SuperSeeding, req.enabled).await
+}
+
 #[cfg_attr(feature = "swagger", utoipa::path(
     post,
     path = "/torrents/{id}/forget",
@@ -1133,6 +1213,10 @@ pub async fn h_get_torrent_rate_limits(
 pub struct SeedLimitsBody {
     pub ratio_limit: Option<f64>,
     pub time_limit_secs: Option<u64>,
+    /// Seconds without transfer before the limit acts. Omitted on a per-torrent
+    /// write keeps the torrent's current value; `0` disables it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_time_limit_secs: Option<u64>,
 }
 
 impl From<crate::session::ShareLimits> for SeedLimitsBody {
@@ -1140,6 +1224,7 @@ impl From<crate::session::ShareLimits> for SeedLimitsBody {
         Self {
             ratio_limit: limits.max_ratio,
             time_limit_secs: limits.max_seeding_time.map(|d| d.as_secs()),
+            inactive_time_limit_secs: limits.max_inactive_seeding_time.map(|d| d.as_secs()),
         }
     }
 }
@@ -1153,7 +1238,10 @@ impl From<SeedLimitsBody> for crate::session::ShareLimits {
                 .time_limit_secs
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs),
-            max_inactive_seeding_time: None,
+            max_inactive_seeding_time: body
+                .inactive_time_limit_secs
+                .filter(|secs| *secs > 0)
+                .map(Duration::from_secs),
         }
     }
 }
@@ -1189,12 +1277,15 @@ pub async fn h_set_torrent_seed_limits(
 ) -> Result<impl IntoResponse> {
     let handle = state.api.mgr_handle(idx)?;
     // A per-torrent change keeps the inactive-seeding limit the torrent already has.
+    // Without an inactive-time field the torrent keeps the limit it already has.
     let mut limits = crate::session::ShareLimits::from(body);
-    limits.max_inactive_seeding_time = state
-        .api
-        .session()
-        .share_limits(&handle)
-        .max_inactive_seeding_time;
+    if body.inactive_time_limit_secs.is_none() {
+        limits.max_inactive_seeding_time = state
+            .api
+            .session()
+            .share_limits(&handle)
+            .max_inactive_seeding_time;
+    }
     state.api.session().set_share_limits(&handle, limits).await;
     Ok(axum::Json(serde_json::json!({})))
 }
@@ -1238,6 +1329,7 @@ mod tests {
         let limits = crate::session::ShareLimits::from(super::SeedLimitsBody {
             ratio_limit: Some(2.5),
             time_limit_secs: Some(7200),
+            inactive_time_limit_secs: None,
         });
         assert_eq!(limits.max_ratio, Some(2.5));
         assert_eq!(
@@ -1249,6 +1341,7 @@ mod tests {
         let disabled = crate::session::ShareLimits::from(super::SeedLimitsBody {
             ratio_limit: Some(0.0),
             time_limit_secs: Some(0),
+            inactive_time_limit_secs: Some(0),
         });
         assert!(disabled.is_unset());
     }
@@ -1317,6 +1410,97 @@ mod tests {
         .await
         .map_err(|error| anyhow::anyhow!("{error:?}"))?;
         assert_eq!(handle.shared().trackers.read().len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn toggle_handlers_set_and_clear_flags() -> anyhow::Result<()> {
+        let (state, handle, _payload) = torrent_api().await?;
+        let id = || Path(handle.id().into());
+        let on = || axum::Json(super::ToggleRequest { enabled: true });
+        let off = || axum::Json(super::ToggleRequest { enabled: false });
+        let err = |error| anyhow::anyhow!("{error:?}");
+
+        super::h_torrent_set_sequential(State(state.clone()), id(), on())
+            .await
+            .map_err(err)?;
+        super::h_torrent_set_first_last_piece(State(state.clone()), id(), on())
+            .await
+            .map_err(err)?;
+        super::h_torrent_set_super_seeding(State(state.clone()), id(), on())
+            .await
+            .map_err(err)?;
+        super::h_torrent_set_force_start(State(state.clone()), id(), on())
+            .await
+            .map_err(err)?;
+        assert!(handle.is_sequential_download());
+        assert!(handle.is_first_last_piece_priority());
+        assert!(handle.is_force_started());
+        let flags = state.api.api_torrent_list_ext(Default::default()).torrents[0]
+            .flags
+            .context("list carries flags")?;
+        assert!(
+            flags.sequential && flags.first_last_piece && flags.force_start && flags.super_seeding
+        );
+
+        super::h_torrent_set_sequential(State(state.clone()), id(), off())
+            .await
+            .map_err(err)?;
+        super::h_torrent_set_first_last_piece(State(state.clone()), id(), off())
+            .await
+            .map_err(err)?;
+        super::h_torrent_set_super_seeding(State(state.clone()), id(), off())
+            .await
+            .map_err(err)?;
+        super::h_torrent_set_force_start(State(state.clone()), id(), off())
+            .await
+            .map_err(err)?;
+        let flags = state.api.api_torrent_list_ext(Default::default()).torrents[0]
+            .flags
+            .context("list carries flags")?;
+        assert!(
+            !flags.sequential
+                && !flags.first_last_piece
+                && !flags.force_start
+                && !flags.super_seeding
+        );
+
+        // Unknown torrents are an error, not a silent no-op.
+        let missing =
+            super::h_torrent_set_sequential(State(state), Path(999usize.into()), on()).await;
+        assert!(missing.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn torrent_seed_limits_write_inactive_time_only_when_sent() -> anyhow::Result<()> {
+        let (state, handle, _payload) = torrent_api().await?;
+        let set = |inactive| {
+            super::h_set_torrent_seed_limits(
+                State(state.clone()),
+                Path(handle.id().into()),
+                axum::Json(super::SeedLimitsBody {
+                    ratio_limit: Some(2.0),
+                    time_limit_secs: None,
+                    inactive_time_limit_secs: inactive,
+                }),
+            )
+        };
+        set(Some(600)).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let inactive = || {
+            state
+                .api
+                .session()
+                .share_limits(&handle)
+                .max_inactive_seeding_time
+        };
+        assert_eq!(inactive(), Some(std::time::Duration::from_secs(600)));
+        // Omitted keeps it.
+        set(None).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(inactive(), Some(std::time::Duration::from_secs(600)));
+        // Zero clears it.
+        set(Some(0)).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        assert_eq!(inactive(), None);
         Ok(())
     }
 

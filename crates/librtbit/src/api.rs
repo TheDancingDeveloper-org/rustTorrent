@@ -292,6 +292,16 @@ impl Api {
                                 .map(|t| t.to_string())
                                 .collect(),
                         ),
+                        flags: Some(TorrentFlags {
+                            sequential: mgr.is_sequential_download(),
+                            first_last_piece: mgr.is_first_last_piece_priority(),
+                            force_start: mgr.is_force_started(),
+                            super_seeding: mgr
+                                .shared()
+                                .super_seeding
+                                .load(std::sync::atomic::Ordering::Relaxed),
+                            queue_position: mgr.queue_position(),
+                        }),
                     };
                     if opts.with_stats {
                         r.stats = Some(mgr.stats());
@@ -1193,6 +1203,21 @@ pub struct TorrentDetailsResponse {
     /// Announce URLs configured for this torrent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trackers: Option<Vec<String>>,
+    /// Per-torrent toggles. Set on the list, omitted by the detail endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<TorrentFlags>,
+}
+
+/// Per-torrent toggles the desktop context menu shows as checkmarks.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "swagger", derive(utoipa::ToSchema))]
+pub struct TorrentFlags {
+    pub sequential: bool,
+    pub first_last_piece: bool,
+    pub force_start: bool,
+    pub super_seeding: bool,
+    /// Position in the download queue (lower starts first).
+    pub queue_position: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1249,6 +1274,7 @@ fn make_torrent_details(
         tags: None,
         added_on: None,
         trackers: None,
+        flags: None,
     })
 }
 

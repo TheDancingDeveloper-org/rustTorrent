@@ -8,6 +8,7 @@ use gpui::{
     div, prelude::*, px,
 };
 
+use crate::screens::main_screen::shortcut;
 use crate::widgets::sidebar::muted;
 
 /// One available action shown in the palette.
@@ -276,6 +277,90 @@ pub fn default_items() -> Vec<PaletteItem> {
             label: "Refresh",
             shortcut: Some("F5"),
             category: "Edit",
+        },
+        PaletteItem {
+            id: "force-start",
+            label: "Force start selected",
+            shortcut: Some(shortcut::FORCE_START),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "reannounce",
+            label: "Force reannounce selected",
+            shortcut: Some(shortcut::REANNOUNCE),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "queue-top",
+            label: "Move to top of queue",
+            shortcut: Some(shortcut::QUEUE_TOP),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "queue-up",
+            label: "Move up in queue",
+            shortcut: Some(shortcut::QUEUE_UP),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "queue-down",
+            label: "Move down in queue",
+            shortcut: Some(shortcut::QUEUE_DOWN),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "queue-bottom",
+            label: "Move to bottom of queue",
+            shortcut: Some(shortcut::QUEUE_BOTTOM),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "limits",
+            label: "Torrent limits…",
+            shortcut: Some(shortcut::LIMITS),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "sequential",
+            label: "Toggle sequential download",
+            shortcut: Some(shortcut::SEQUENTIAL),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "first-last",
+            label: "Toggle first and last pieces first",
+            shortcut: Some(shortcut::FIRST_LAST),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "super-seeding",
+            label: "Toggle super seeding",
+            shortcut: None,
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "set-location",
+            label: "Set location…",
+            shortcut: None,
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "open-folder",
+            label: "Open containing folder",
+            shortcut: Some(shortcut::OPEN_FOLDER),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "export-torrent",
+            label: "Export .torrent…",
+            shortcut: Some(shortcut::EXPORT),
+            category: "Torrent",
+        },
+        PaletteItem {
+            id: "copy-hash",
+            label: "Copy info hash",
+            shortcut: Some(shortcut::COPY_HASH),
+            category: "Torrent",
         },
         PaletteItem {
             id: "toggle-alt-speed",

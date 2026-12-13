@@ -27,7 +27,7 @@ use gpui::{
     IntoElement, KeyBinding, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
     Subscription, Task, WeakEntity, Window, actions, canvas, div, prelude::*, px,
 };
-use rtbit_client::{Torrent, TorrentState};
+use rtbit_client::{QueueMove, Torrent, TorrentState, TorrentToggle};
 use rtbit_ui_core::{AddRequest, AddSource, RowAction, Snapshot, StatusFilter, format, map_error};
 
 use crate::bridge::{Bridge, LOST_AFTER_FAILURES, PollHealth, Poller, fetch_snapshot};
@@ -35,6 +35,7 @@ use crate::screens::add_dialog::{AddDialog, AddDialogEvent};
 use crate::screens::bulk_edit_dialog::{BulkEditDialog, BulkEditDialogEvent, BulkEditRequest};
 use crate::screens::category_dialog::{CategoryDialog, CategoryDialogEvent};
 use crate::screens::detail::DetailPane;
+use crate::screens::limits_dialog::{LimitsDialog, LimitsDialogEvent, TorrentLimits};
 use crate::screens::torrent_edit_dialog::{
     TorrentEditDialog, TorrentEditDialogEvent, TorrentEditKind,
 };
@@ -53,9 +54,38 @@ actions!(
         SelectAll,
         FocusFilter,
         Refresh,
-        OpenContextMenu
+        OpenContextMenu,
+        ForceStart,
+        Reannounce,
+        QueueTop,
+        QueueUp,
+        QueueDown,
+        QueueBottom,
+        EditLimits,
+        ToggleSequential,
+        ToggleFirstLast,
+        OpenFolder,
+        CopyInfoHash,
+        ExportTorrent
     ]
 );
+
+/// Shortcut labels shown in the context menu and command palette, next to the
+/// bindings in [`bind_keys`].
+pub mod shortcut {
+    pub const FORCE_START: &str = "Ctrl+Shift+F";
+    pub const REANNOUNCE: &str = "Ctrl+R";
+    pub const QUEUE_TOP: &str = "Alt+Home";
+    pub const QUEUE_UP: &str = "Alt+Up";
+    pub const QUEUE_DOWN: &str = "Alt+Down";
+    pub const QUEUE_BOTTOM: &str = "Alt+End";
+    pub const LIMITS: &str = "Ctrl+L";
+    pub const SEQUENTIAL: &str = "Ctrl+Shift+S";
+    pub const FIRST_LAST: &str = "Ctrl+Shift+L";
+    pub const OPEN_FOLDER: &str = "Ctrl+E";
+    pub const COPY_HASH: &str = "Ctrl+Shift+C";
+    pub const EXPORT: &str = "Ctrl+Shift+E";
+}
 
 /// Daemon reachability changes the shell reacts to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +139,18 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f5", Refresh, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-f10", OpenContextMenu, Some(OUTSIDE_TEXT_INPUT)),
         KeyBinding::new("menu", OpenContextMenu, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("ctrl-shift-f", ForceStart, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("ctrl-r", Reannounce, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("alt-home", QueueTop, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("alt-up", QueueUp, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("alt-down", QueueDown, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("alt-end", QueueBottom, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("ctrl-l", EditLimits, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("ctrl-shift-s", ToggleSequential, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("ctrl-shift-l", ToggleFirstLast, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("ctrl-e", OpenFolder, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("ctrl-shift-c", CopyInfoHash, Some(OUTSIDE_TEXT_INPUT)),
+        KeyBinding::new("ctrl-shift-e", ExportTorrent, Some(OUTSIDE_TEXT_INPUT)),
     ]);
 }
 
@@ -159,6 +201,11 @@ pub struct MainScreen {
     _category_events: Option<Subscription>,
     torrent_edit: Option<Entity<TorrentEditDialog>>,
     _torrent_edit_events: Option<Subscription>,
+    limits_dialog: Option<Entity<LimitsDialog>>,
+    _limits_events: Option<Subscription>,
+    /// True while the shell talks to the managed local engine: the payload is on
+    /// this computer, so "Open containing folder" can work.
+    local_mode: bool,
     /// Categories fetched from the daemon, for the sidebar and add dialog.
     defined_categories: Vec<rtbit_client::Category>,
     _category_load: Option<Task<()>>,
@@ -247,6 +294,9 @@ impl MainScreen {
             _bulk_edit_events: None,
             torrent_edit: None,
             _torrent_edit_events: None,
+            limits_dialog: None,
+            _limits_events: None,
+            local_mode: false,
             defined_categories: Vec::new(),
             _category_load: None,
             toasts: cx.new(ToastHost::new),
@@ -924,6 +974,31 @@ impl MainScreen {
             && self.bulk_edit.is_none()
             && self.category_dialog.is_none()
             && self.torrent_edit.is_none()
+            && self.limits_dialog.is_none()
+    }
+
+    /// A keyboard shortcut or palette entry for a context-menu command. Ignored while a
+    /// dialog is open.
+    pub(crate) fn shortcut_command(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
+        if self.add.is_some()
+            || self.limits_dialog.is_some()
+            || self.torrent_edit.is_some()
+            || self.bulk_edit.is_some()
+            || self.category_dialog.is_some()
+        {
+            return;
+        }
+        self.run_menu_command(command, cx);
+    }
+
+    /// Tell the screen whether the daemon runs on this computer.
+    pub fn set_local_mode(&mut self, local: bool) {
+        self.local_mode = local;
+    }
+
+    #[must_use]
+    pub fn local_mode(&self) -> bool {
+        self.local_mode
     }
 
     fn close_detail(&mut self, cx: &mut Context<Self>) {
@@ -1056,13 +1131,87 @@ impl MainScreen {
                 MenuCommand::SetCategory(Some(name)),
             )
         }));
+        let toggle = |label: &str, toggle: TorrentToggle, shortcut: Option<&str>| {
+            let screen = screen.clone();
+            let mut entry = ContextMenuItem::checkbox(
+                label.to_owned(),
+                toggle_checked(&targets, toggle),
+                move |_, _, _, app| {
+                    run_menu_command(&screen, app, MenuCommand::Toggle(toggle));
+                },
+            )
+            .disabled(!available.any);
+            if let Some(shortcut) = shortcut {
+                entry = entry.shortcut(shortcut.to_owned());
+            }
+            entry
+        };
+        let keyed = |label: &str, enabled: bool, command: MenuCommand, shortcut: &str| {
+            item(label, enabled, command).shortcut(shortcut.to_owned())
+        };
+        let queue_items = vec![
+            keyed(
+                "Move to top",
+                available.any,
+                MenuCommand::Queue(QueueMove::Top),
+                shortcut::QUEUE_TOP,
+            ),
+            keyed(
+                "Move up",
+                available.any,
+                MenuCommand::Queue(QueueMove::Up),
+                shortcut::QUEUE_UP,
+            ),
+            keyed(
+                "Move down",
+                available.any,
+                MenuCommand::Queue(QueueMove::Down),
+                shortcut::QUEUE_DOWN,
+            ),
+            keyed(
+                "Move to bottom",
+                available.any,
+                MenuCommand::Queue(QueueMove::Bottom),
+                shortcut::QUEUE_BOTTOM,
+            ),
+        ];
         let menu = ContextMenu::build(position)
             .item(item("Start", available.start, MenuCommand::Start))
             .item(item("Stop", available.stop, MenuCommand::Stop))
+            .item(toggle(
+                "Force start",
+                TorrentToggle::ForceStart,
+                Some(shortcut::FORCE_START),
+            ))
             .item(item(
                 "Force recheck",
                 available.recheck,
                 MenuCommand::Recheck,
+            ))
+            .item(keyed(
+                "Force reannounce",
+                available.any,
+                MenuCommand::Reannounce,
+                shortcut::REANNOUNCE,
+            ))
+            .item(ContextMenuItem::submenu("Queue", queue_items).disabled(!available.any))
+            .separator()
+            .item(toggle(
+                "Sequential download",
+                TorrentToggle::Sequential,
+                Some(shortcut::SEQUENTIAL),
+            ))
+            .item(toggle(
+                "First and last pieces first",
+                TorrentToggle::FirstLastPiece,
+                Some(shortcut::FIRST_LAST),
+            ))
+            .item(toggle("Super seeding", TorrentToggle::SuperSeeding, None))
+            .item(keyed(
+                "Limits…",
+                available.any,
+                MenuCommand::Limits,
+                shortcut::LIMITS,
             ))
             .separator()
             .item(
@@ -1081,7 +1230,7 @@ impl MainScreen {
             ))
             .item(item(
                 "Set location…",
-                available.edit,
+                available.any,
                 MenuCommand::SetLocation,
             ))
             .item(item("Rename…", available.edit, MenuCommand::Rename))
@@ -1092,6 +1241,24 @@ impl MainScreen {
                 MenuCommand::CopyMagnet,
             ))
             .item(item("Copy name", available.copy, MenuCommand::CopyName))
+            .item(keyed(
+                "Copy info hash",
+                available.copy,
+                MenuCommand::CopyInfoHash,
+                shortcut::COPY_HASH,
+            ))
+            .item(keyed(
+                "Export .torrent…",
+                available.any,
+                MenuCommand::ExportTorrent,
+                shortcut::EXPORT,
+            ))
+            .item(keyed(
+                "Open containing folder",
+                available.copy && self.local_mode,
+                MenuCommand::OpenFolder,
+                shortcut::OPEN_FOLDER,
+            ))
             .separator()
             .item(item("Delete…", available.delete, MenuCommand::Delete));
         self.menu = Some(cx.new(|_| menu));
@@ -1099,15 +1266,18 @@ impl MainScreen {
     }
 
     /// Run a context-menu command on the whole selection.
-    fn run_menu_command(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
+    pub(crate) fn run_menu_command(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
         self.menu = None;
         match command {
+            MenuCommand::Limits => self.open_limits_dialog(cx),
+            MenuCommand::OpenFolder => self.open_folders(cx),
+            MenuCommand::ExportTorrent => self.export_torrents(cx),
             MenuCommand::BulkEdit => self.open_bulk_edit(cx),
             MenuCommand::CategoryLimits => self.open_category_dialog(cx),
             MenuCommand::SetLocation => self.open_torrent_edit(TorrentEditKind::Location, cx),
             MenuCommand::Rename => self.open_torrent_edit(TorrentEditKind::Name, cx),
             MenuCommand::Delete => self.request(RowAction::Delete, cx),
-            MenuCommand::CopyMagnet | MenuCommand::CopyName => {
+            MenuCommand::CopyMagnet | MenuCommand::CopyName | MenuCommand::CopyInfoHash => {
                 let text = copy_text(&self.targets(), &command);
                 match text {
                     Some(text) => {
@@ -1166,12 +1336,22 @@ impl MainScreen {
         value: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.targets().first().and_then(|torrent| torrent.id) else {
+        // Set location moves every target; rename changes only the first.
+        let ids: Vec<u64> = match kind {
+            TorrentEditKind::Location => self.targets().iter().filter_map(|t| t.id).collect(),
+            TorrentEditKind::Name => self
+                .targets()
+                .first()
+                .and_then(|t| t.id)
+                .into_iter()
+                .collect(),
+        };
+        if ids.is_empty() {
             dialog.update(cx, |dialog, cx| {
                 dialog.set_error("This torrent has no daemon id.".to_owned(), cx)
             });
             return;
-        };
+        }
         let Some(bridge) = cx.try_global::<Bridge>() else {
             dialog.update(cx, |dialog, cx| {
                 dialog.set_error("Not connected to a daemon.".to_owned(), cx)
@@ -1180,10 +1360,13 @@ impl MainScreen {
         };
         let rx = bridge.call(move |client| async move {
             let mut client = client.lock().await;
-            match kind {
-                TorrentEditKind::Location => client.set_torrent_location(id, &value).await,
-                TorrentEditKind::Name => client.rename_torrent(id, &value).await,
+            for id in ids {
+                match kind {
+                    TorrentEditKind::Location => client.set_torrent_location(id, &value).await?,
+                    TorrentEditKind::Name => client.rename_torrent(id, &value).await?,
+                }
             }
+            Ok(())
         });
         self._action = Some(cx.spawn(async move |view, cx| {
             let reply = match rx.await {
@@ -1200,6 +1383,156 @@ impl MainScreen {
                 Err(error) => dialog.update(cx, |dialog, cx| dialog.set_error(error, cx)),
             });
         }));
+    }
+
+    /// Load the first target's speed and share limits, then open the Limits dialog for
+    /// every target.
+    fn open_limits_dialog(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.targets().iter().filter_map(|t| t.id).collect();
+        let Some(&first) = ids.first() else {
+            self.action_error = Some("Select a torrent first.".to_owned());
+            cx.notify();
+            return;
+        };
+        if self.refuse_if_lost(cx) {
+            return;
+        }
+        let Some(bridge) = cx.try_global::<Bridge>() else {
+            self.action_error = Some("Not connected to a daemon.".to_owned());
+            cx.notify();
+            return;
+        };
+        let rx = bridge.call(move |client| async move {
+            let mut client = client.lock().await;
+            let rate = client.torrent_rate_limits(first).await?;
+            let share = client.torrent_share_limits(first).await?;
+            Ok(TorrentLimits { rate, share })
+        });
+        self._action = Some(cx.spawn(async move |view, cx| {
+            // A daemon without the read endpoints still gets an empty dialog.
+            let current = rx.await.ok().and_then(Result::ok);
+            let _ = view.update(cx, |screen, cx| {
+                let count = ids.len();
+                let dialog = cx.new(|cx| LimitsDialog::new(count, current, cx));
+                let events = cx.subscribe(&dialog, move |screen, _, event, cx| match event {
+                    LimitsDialogEvent::Cancel => {
+                        screen.limits_dialog = None;
+                        screen._limits_events = None;
+                        cx.notify();
+                    }
+                    LimitsDialogEvent::Submit(limits) => {
+                        screen.limits_dialog = None;
+                        screen._limits_events = None;
+                        let jobs = ids.iter().map(|&id| (id, Job::Limits(*limits))).collect();
+                        screen.run_jobs(jobs, cx);
+                    }
+                });
+                screen.limits_dialog = Some(dialog);
+                screen._limits_events = Some(events);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Open each target's download folder in the file manager. Local engine only: a
+    /// remote daemon's paths do not exist on this computer.
+    fn open_folders(&mut self, cx: &mut Context<Self>) {
+        if !self.local_mode {
+            self.action_error =
+                Some("Open containing folder works only with the local engine.".to_owned());
+            cx.notify();
+            return;
+        }
+        let folders = distinct_folders(&self.targets());
+        if folders.is_empty() {
+            self.action_error = Some("Select a torrent first.".to_owned());
+            cx.notify();
+            return;
+        }
+        for folder in folders {
+            cx.open_with_system(std::path::Path::new(&folder));
+        }
+    }
+
+    /// Ask for a folder, then save each target's `.torrent` file into it.
+    fn export_torrents(&mut self, cx: &mut Context<Self>) {
+        let targets: Vec<(u64, String)> = self
+            .targets()
+            .iter()
+            .filter_map(|t| t.id.map(|id| (id, export_file_name(t))))
+            .collect();
+        if targets.is_empty() {
+            self.action_error = Some("Select a torrent first.".to_owned());
+            cx.notify();
+            return;
+        }
+        if self.refuse_if_lost(cx) {
+            return;
+        }
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Export here".into()),
+        });
+        self._action = Some(
+            cx.spawn(async move |view: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let Ok(Ok(Some(paths))) = picked.await else {
+                    return;
+                };
+                let Some(dir) = paths.into_iter().next() else {
+                    return;
+                };
+                let _ = view.update(cx, |screen, cx| screen.export_into(dir, targets, cx));
+            }),
+        );
+    }
+
+    /// Fetch each `.torrent` file from the daemon and write it into `dir`.
+    fn export_into(&mut self, dir: PathBuf, targets: Vec<(u64, String)>, cx: &mut Context<Self>) {
+        let Some(bridge) = cx.try_global::<Bridge>() else {
+            self.action_error = Some("Not connected to a daemon.".to_owned());
+            cx.notify();
+            return;
+        };
+        let count = targets.len();
+        let rx = bridge.call(move |client| async move {
+            let mut client = client.lock().await;
+            for (id, name) in targets {
+                let bytes = client.torrent_file(id).await?;
+                std::fs::write(dir.join(name), bytes).map_err(|error| {
+                    rtbit_client::Error::Unreachable(format!("could not save: {error}"))
+                })?;
+            }
+            Ok(())
+        });
+        self._action = Some(
+            cx.spawn(async move |view: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let reply = match rx.await {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(error)) => Err(map_error(&error)),
+                    Err(_) => Err("request cancelled".to_owned()),
+                };
+                let _ = view.update(cx, |screen, cx| {
+                    match reply {
+                        Ok(()) => {
+                            screen.action_error = None;
+                            let text = if count == 1 {
+                                "Exported 1 torrent file.".to_owned()
+                            } else {
+                                format!("Exported {count} torrent files.")
+                            };
+                            ToastStack::push(
+                                Toast::new("exported", text).intent(MessageIntent::Success),
+                                cx,
+                            );
+                        }
+                        Err(message) => screen.action_error = Some(message),
+                    }
+                    cx.notify();
+                });
+            }),
+        );
     }
 
     /// Load the first target's category from the daemon, then open its share-limit editor.
@@ -1445,6 +1778,24 @@ impl MainScreen {
                     Job::Recheck => client.recheck_torrent(id).await,
                     Job::Category(category) => {
                         client.set_torrent_category(id, category.as_deref()).await
+                    }
+                    Job::Toggle(toggle, enabled) => {
+                        client.set_torrent_toggle(id, toggle, enabled).await
+                    }
+                    Job::Reannounce => client.reannounce_torrent(id).await,
+                    Job::Queue(movement) => client.move_in_queue(id, movement).await,
+                    Job::Limits(limits) => {
+                        match client
+                            .set_torrent_rate_limits(
+                                id,
+                                limits.rate.download_bps,
+                                limits.rate.upload_bps,
+                            )
+                            .await
+                        {
+                            Ok(()) => client.set_torrent_share_limits(id, &limits.share).await,
+                            Err(error) => Err(error),
+                        }
                     }
                 };
                 sent?;
@@ -2170,6 +2521,42 @@ impl Render for MainScreen {
                     screen.open_menu_for_selection(cx);
                 }
             }))
+            .on_action(cx.listener(|screen, _: &ForceStart, _, cx| {
+                screen.shortcut_command(MenuCommand::Toggle(TorrentToggle::ForceStart), cx);
+            }))
+            .on_action(cx.listener(|screen, _: &Reannounce, _, cx| {
+                screen.shortcut_command(MenuCommand::Reannounce, cx);
+            }))
+            .on_action(cx.listener(|screen, _: &QueueTop, _, cx| {
+                screen.shortcut_command(MenuCommand::Queue(QueueMove::Top), cx);
+            }))
+            .on_action(cx.listener(|screen, _: &QueueUp, _, cx| {
+                screen.shortcut_command(MenuCommand::Queue(QueueMove::Up), cx);
+            }))
+            .on_action(cx.listener(|screen, _: &QueueDown, _, cx| {
+                screen.shortcut_command(MenuCommand::Queue(QueueMove::Down), cx);
+            }))
+            .on_action(cx.listener(|screen, _: &QueueBottom, _, cx| {
+                screen.shortcut_command(MenuCommand::Queue(QueueMove::Bottom), cx);
+            }))
+            .on_action(cx.listener(|screen, _: &EditLimits, _, cx| {
+                screen.shortcut_command(MenuCommand::Limits, cx);
+            }))
+            .on_action(cx.listener(|screen, _: &ToggleSequential, _, cx| {
+                screen.shortcut_command(MenuCommand::Toggle(TorrentToggle::Sequential), cx);
+            }))
+            .on_action(cx.listener(|screen, _: &ToggleFirstLast, _, cx| {
+                screen.shortcut_command(MenuCommand::Toggle(TorrentToggle::FirstLastPiece), cx);
+            }))
+            .on_action(cx.listener(|screen, _: &OpenFolder, _, cx| {
+                screen.shortcut_command(MenuCommand::OpenFolder, cx);
+            }))
+            .on_action(cx.listener(|screen, _: &CopyInfoHash, _, cx| {
+                screen.shortcut_command(MenuCommand::CopyInfoHash, cx);
+            }))
+            .on_action(cx.listener(|screen, _: &ExportTorrent, _, cx| {
+                screen.shortcut_command(MenuCommand::ExportTorrent, cx);
+            }))
             .flex()
             .flex_col()
             .flex_1()
@@ -2244,6 +2631,9 @@ impl Render for MainScreen {
         if let Some(dialog) = &self.torrent_edit {
             root = root.child(dialog.clone());
         }
+        if let Some(dialog) = &self.limits_dialog {
+            root = root.child(dialog.clone());
+        }
         if self.delete_prompt {
             root = root.child(self.delete_modal(window, cx));
         }
@@ -2293,10 +2683,17 @@ impl TableGeometry {
 
 /// A command from the row context menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum MenuCommand {
+pub(crate) enum MenuCommand {
     Start,
     Stop,
     Recheck,
+    Toggle(TorrentToggle),
+    Reannounce,
+    Queue(QueueMove),
+    Limits,
+    OpenFolder,
+    ExportTorrent,
+    CopyInfoHash,
     SetCategory(Option<String>),
     BulkEdit,
     CategoryLimits,
@@ -2308,17 +2705,23 @@ enum MenuCommand {
 }
 
 /// One daemon call for one torrent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Job {
     Row(RowAction),
     Forget,
     Recheck,
     Category(Option<String>),
+    Toggle(TorrentToggle, bool),
+    Reannounce,
+    Queue(QueueMove),
+    Limits(TorrentLimits),
 }
 
 /// Which context-menu items apply to the current targets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MenuAvailability {
+    /// At least one target has a daemon id.
+    any: bool,
     start: bool,
     stop: bool,
     recheck: bool,
@@ -2334,6 +2737,7 @@ impl MenuAvailability {
         let has_id = |torrent: &&Torrent| torrent.id.is_some();
         let any = |test: &dyn Fn(&&Torrent) -> bool| targets.iter().any(test);
         Self {
+            any: any(&has_id),
             start: any(&|t| has_id(t) && !is_running(state(t))),
             stop: any(&|t| has_id(t) && is_stoppable(state(t))),
             recheck: any(&|t| has_id(t) && state(t) != Some(TorrentState::Initializing)),
@@ -2360,7 +2764,11 @@ fn is_stoppable(state: Option<TorrentState>) -> bool {
 
 /// The daemon calls a menu command makes, one per target it applies to.
 fn menu_jobs(targets: &[&Torrent], command: &MenuCommand) -> Vec<(u64, Job)> {
-    targets
+    let enable = match command {
+        MenuCommand::Toggle(toggle) => !toggle_checked(targets, *toggle),
+        _ => false,
+    };
+    let mut jobs: Vec<(u64, Job)> = targets
         .iter()
         .filter_map(|torrent| {
             let id = torrent.id?;
@@ -2370,11 +2778,94 @@ fn menu_jobs(targets: &[&Torrent], command: &MenuCommand) -> Vec<(u64, Job)> {
                 MenuCommand::Stop if is_stoppable(state) => Job::Row(RowAction::Pause),
                 MenuCommand::Recheck if state != Some(TorrentState::Initializing) => Job::Recheck,
                 MenuCommand::SetCategory(category) => Job::Category(category.clone()),
+                MenuCommand::Toggle(toggle) => Job::Toggle(*toggle, enable),
+                MenuCommand::Reannounce => Job::Reannounce,
+                MenuCommand::Queue(movement) => Job::Queue(*movement),
                 _ => return None,
             };
             Some((id, job))
         })
-        .collect()
+        .collect();
+    if let MenuCommand::Queue(movement) = command {
+        order_queue_moves(targets, *movement, &mut jobs);
+    }
+    jobs
+}
+
+/// Order queue moves so a multi-selection keeps its relative order. Up and Bottom run
+/// front to back; Down and Top run back to front, so the first target ends up first.
+fn order_queue_moves(targets: &[&Torrent], movement: QueueMove, jobs: &mut [(u64, Job)]) {
+    let position = |id: u64| {
+        targets
+            .iter()
+            .find(|t| t.id == Some(id))
+            .and_then(|t| t.flags)
+            .map_or(i64::MAX, |flags| flags.queue_position)
+    };
+    jobs.sort_by_key(|(id, _)| position(*id));
+    if matches!(movement, QueueMove::Top | QueueMove::Down) {
+        jobs.reverse();
+    }
+}
+
+/// A toggle shows as checked when every target that reports flags has it on.
+fn toggle_checked(targets: &[&Torrent], toggle: TorrentToggle) -> bool {
+    let mut flagged = targets.iter().filter_map(|t| t.flags.as_ref()).peekable();
+    flagged.peek().is_some() && flagged.all(|flags| toggle.is_on(flags))
+}
+
+/// Distinct download folders of the targets, in target order.
+fn distinct_folders(targets: &[&Torrent]) -> Vec<String> {
+    let mut folders: Vec<String> = Vec::new();
+    for torrent in targets {
+        let folder = &torrent.output_folder;
+        if !folder.is_empty() && !folders.contains(folder) {
+            folders.push(folder.clone());
+        }
+    }
+    folders
+}
+
+/// `<name>.torrent`, with characters file systems reject replaced by `_`.
+fn export_file_name(torrent: &Torrent) -> String {
+    let name: String = torrent_name(torrent)
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim().trim_matches('.');
+    let name = if name.is_empty() {
+        torrent.info_hash.as_str()
+    } else {
+        name
+    };
+    format!("{name}.torrent")
+}
+
+/// The context-menu command behind a command-palette entry id.
+pub(crate) fn palette_command(id: &str) -> Option<MenuCommand> {
+    Some(match id {
+        "force-start" => MenuCommand::Toggle(TorrentToggle::ForceStart),
+        "reannounce" => MenuCommand::Reannounce,
+        "queue-top" => MenuCommand::Queue(QueueMove::Top),
+        "queue-up" => MenuCommand::Queue(QueueMove::Up),
+        "queue-down" => MenuCommand::Queue(QueueMove::Down),
+        "queue-bottom" => MenuCommand::Queue(QueueMove::Bottom),
+        "limits" => MenuCommand::Limits,
+        "sequential" => MenuCommand::Toggle(TorrentToggle::Sequential),
+        "first-last" => MenuCommand::Toggle(TorrentToggle::FirstLastPiece),
+        "super-seeding" => MenuCommand::Toggle(TorrentToggle::SuperSeeding),
+        "open-folder" => MenuCommand::OpenFolder,
+        "export-torrent" => MenuCommand::ExportTorrent,
+        "copy-hash" => MenuCommand::CopyInfoHash,
+        "set-location" => MenuCommand::SetLocation,
+        _ => return None,
+    })
 }
 
 /// Clipboard text for Copy magnet link and Copy name: one line per target.
@@ -2386,6 +2877,7 @@ fn copy_text(targets: &[&Torrent], command: &MenuCommand) -> Option<String> {
         .iter()
         .map(|torrent| match command {
             MenuCommand::CopyMagnet => magnet_link(torrent),
+            MenuCommand::CopyInfoHash => torrent.info_hash.clone(),
             _ => torrent_name(torrent),
         })
         .collect();
@@ -2904,6 +3396,7 @@ mod tests {
             tags: None,
             trackers: None,
             files: None,
+            flags: None,
             added_on: None,
             stats: Some(rtbit_client::TorrentStats {
                 total_bytes,
@@ -3874,6 +4367,119 @@ mod tests {
         runtime.block_on(server.verify());
     }
 
+    fn with_flags(id: u64, flags: rtbit_client::TorrentFlags) -> Torrent {
+        let mut torrent = with_state(id, TorrentState::Live);
+        torrent.flags = Some(flags);
+        torrent
+    }
+
+    #[test]
+    fn toggles_turn_on_unless_every_target_has_them_on() {
+        let on = rtbit_client::TorrentFlags {
+            sequential: true,
+            ..Default::default()
+        };
+        let a = with_flags(1, on);
+        let b = with_flags(2, Default::default());
+        let toggle = MenuCommand::Toggle(TorrentToggle::Sequential);
+        // Mixed: checkbox clear, the command turns it on everywhere.
+        assert!(!toggle_checked(&[&a, &b], TorrentToggle::Sequential));
+        assert_eq!(
+            menu_jobs(&[&a, &b], &toggle),
+            vec![
+                (1, Job::Toggle(TorrentToggle::Sequential, true)),
+                (2, Job::Toggle(TorrentToggle::Sequential, true))
+            ]
+        );
+        // All on: checked, and the command turns it off.
+        let c = with_flags(3, on);
+        assert!(toggle_checked(&[&a, &c], TorrentToggle::Sequential));
+        assert_eq!(
+            menu_jobs(&[&a, &c], &toggle),
+            vec![
+                (1, Job::Toggle(TorrentToggle::Sequential, false)),
+                (3, Job::Toggle(TorrentToggle::Sequential, false))
+            ]
+        );
+        // No flags from an older daemon: unchecked.
+        assert!(!toggle_checked(
+            &[&with_state(4, TorrentState::Live)],
+            TorrentToggle::Sequential
+        ));
+    }
+
+    #[test]
+    fn queue_moves_keep_the_selection_in_order() {
+        let at = |id, queue_position| {
+            with_flags(
+                id,
+                rtbit_client::TorrentFlags {
+                    queue_position,
+                    ..Default::default()
+                },
+            )
+        };
+        let (a, b, c) = (at(1, 5), at(2, 1), at(3, 3));
+        let targets = [&a, &b, &c];
+        let ids = |movement| -> Vec<u64> {
+            menu_jobs(&targets, &MenuCommand::Queue(movement))
+                .into_iter()
+                .map(|(id, job)| {
+                    assert_eq!(job, Job::Queue(movement));
+                    id
+                })
+                .collect()
+        };
+        assert_eq!(ids(QueueMove::Up), [2, 3, 1]);
+        assert_eq!(ids(QueueMove::Bottom), [2, 3, 1]);
+        assert_eq!(ids(QueueMove::Down), [1, 3, 2]);
+        assert_eq!(ids(QueueMove::Top), [1, 3, 2]);
+        assert_eq!(
+            menu_jobs(&targets, &MenuCommand::Reannounce).len(),
+            3,
+            "reannounce goes to every target"
+        );
+    }
+
+    #[test]
+    fn export_names_and_folders() {
+        let mut odd = row("a/b:c?", 1);
+        assert_eq!(export_file_name(&odd), "a_b_c_.torrent");
+        odd.name = Some("..".to_owned());
+        odd.info_hash = "abcd".to_owned();
+        assert_eq!(export_file_name(&odd), "abcd.torrent");
+
+        let mut one = row("one", 1);
+        one.output_folder = "/d/x".to_owned();
+        let mut two = row("two", 1);
+        two.output_folder = "/d/x".to_owned();
+        let mut three = row("three", 1);
+        three.output_folder = "/d/y".to_owned();
+        assert_eq!(distinct_folders(&[&one, &two, &three]), ["/d/x", "/d/y"]);
+        assert!(distinct_folders(&[&row("none", 1)]).is_empty());
+    }
+
+    #[test]
+    fn copy_info_hash_lists_every_target() {
+        let one = row("aaa", 1);
+        let two = row("bbb", 1);
+        assert_eq!(
+            copy_text(&[&one, &two], &MenuCommand::CopyInfoHash).unwrap(),
+            "aaa\nbbb"
+        );
+    }
+
+    #[test]
+    fn every_torrent_palette_entry_maps_to_a_command() {
+        for item in crate::widgets::command_palette::default_items()
+            .iter()
+            .filter(|item| item.category == "Torrent")
+        {
+            assert!(palette_command(item.id).is_some(), "{}", item.id);
+        }
+        assert_eq!(palette_command("refresh"), None);
+    }
+
     #[test]
     fn menu_jobs_cover_only_the_targets_a_command_applies_to() {
         let live = with_state(1, TorrentState::Live);
@@ -3994,6 +4600,77 @@ mod tests {
         command: MenuCommand,
     ) {
         screen.update(vcx, |s, cx| s.run_menu_command(command, cx));
+    }
+
+    fn mount_posts(runtime: &tokio::runtime::Runtime, server: &MockServer, routes: &[&str]) {
+        for route in routes {
+            runtime.block_on(
+                Mock::given(method("POST"))
+                    .and(path(*route))
+                    .respond_with(ResponseTemplate::new(200).set_body_raw("{}", "application/json"))
+                    .mount(server),
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn menu_toggles_post_to_the_native_routes(cx: &mut TestAppContext) {
+        let (screen, vcx, runtime, server) = menu_screen(cx);
+        mount_posts(
+            &runtime,
+            &server,
+            &[
+                "/torrents/3/sequential",
+                "/torrents/3/first_last_piece",
+                "/torrents/3/force_start",
+                "/torrents/3/super_seeding",
+            ],
+        );
+        for (toggle, route) in [
+            (TorrentToggle::Sequential, "/torrents/3/sequential"),
+            (
+                TorrentToggle::FirstLastPiece,
+                "/torrents/3/first_last_piece",
+            ),
+            (TorrentToggle::ForceStart, "/torrents/3/force_start"),
+            (TorrentToggle::SuperSeeding, "/torrents/3/super_seeding"),
+        ] {
+            run_menu(&screen, vcx, MenuCommand::Toggle(toggle));
+            drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
+            assert_eq!(posts_to(&runtime, &server, route), 1, "{route}");
+        }
+        let bodies: Vec<serde_json::Value> = runtime
+            .block_on(server.received_requests())
+            .unwrap()
+            .iter()
+            .filter(|req| req.url.path() == "/torrents/3/sequential")
+            .map(|req| serde_json::from_slice(&req.body).unwrap())
+            .collect();
+        assert_eq!(bodies, [serde_json::json!({ "enabled": true })]);
+    }
+
+    #[gpui::test]
+    fn menu_reannounce_and_queue_post_to_the_daemon(cx: &mut TestAppContext) {
+        let (screen, vcx, runtime, server) = menu_screen(cx);
+        mount_posts(
+            &runtime,
+            &server,
+            &["/torrents/3/reannounce", "/torrents/3/queue/top"],
+        );
+        run_menu(&screen, vcx, MenuCommand::Reannounce);
+        drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/reannounce"), 1);
+        run_menu(&screen, vcx, MenuCommand::Queue(QueueMove::Top));
+        drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/queue/top"), 1);
+    }
+
+    #[gpui::test]
+    fn open_folder_is_refused_for_a_remote_daemon(cx: &mut TestAppContext) {
+        let (screen, vcx, _runtime, _server) = menu_screen(cx);
+        run_menu(&screen, vcx, MenuCommand::OpenFolder);
+        let error = screen.read_with(vcx, |s, _| s.action_error.clone());
+        assert!(error.unwrap().contains("local engine"));
     }
 
     #[gpui::test]

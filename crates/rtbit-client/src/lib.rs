@@ -17,10 +17,11 @@ pub use types::{
     CategoryLimits, ConnectionFamily, ConnectionKindStats, Connections, DownloadsConfig,
     EncryptionMode, FoldersConfig, IpFilterConfig, LiveSnapshot, LiveSpeeds, NetworkConfig,
     NetworkSettings, OnCompleteConfig, PeerCounts, PeerList, PeerView, PieceProgress, ProxyConfig,
-    RateLimits, Role, RssFeed, RssItem, RssRule, RssRuleBody, RssRuleEpisode, RssSnapshot,
-    SavedNetworkStatus, SeedLimits, SessionCounters, SessionStats, SettingsSnapshot, Speed,
-    TimeRemaining, TokenPair, Torrent, TorrentFile, TorrentList, TorrentState, TorrentStats,
-    TrackerList, TrackerState, TrackerStatus,
+    QueueMove, RateLimits, Role, RssFeed, RssItem, RssRule, RssRuleBody, RssRuleEpisode,
+    RssSnapshot, SavedNetworkStatus, SeedLimits, SessionCounters, SessionStats, SettingsSnapshot,
+    Speed, TimeRemaining, TokenPair, Torrent, TorrentFile, TorrentFlags, TorrentList,
+    TorrentRateLimits, TorrentShareLimits, TorrentState, TorrentStats, TorrentToggle, TrackerList,
+    TrackerState, TrackerStatus,
 };
 
 /// Caps for `AdvancedConfig`, matching the daemon's limits.

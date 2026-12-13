@@ -793,7 +793,12 @@ impl Shell {
             "filter-checking" => self.select_filter("initializing", cx),
             "switch-connection" => self.run_command(Command::OpenSettings, cx),
             "about" => self.run_command(Command::About, cx),
-            _ => {}
+            id => {
+                if let Some(command) = crate::screens::main_screen::palette_command(id) {
+                    self.main
+                        .update(cx, |main, cx| main.shortcut_command(command, cx));
+                }
+            }
         }
     }
 
@@ -1069,6 +1074,11 @@ impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let command_ctx = self.command_context(cx);
         self.sync_menus(command_ctx, cx);
+        // Both local routes talk to the engine on this computer, whose folders exist here.
+        let local = matches!(self.route, Route::Local | Route::LocalSignIn);
+        if self.main.read(cx).local_mode() != local {
+            self.main.update(cx, |main, _| main.set_local_mode(local));
+        }
         let toolbar = self.app_toolbar(command_ctx, cx);
         let signed_in = !matches!(self.screen, Screen::Connect | Screen::Setup);
         let sidebar = (signed_in && !self.sidebar_collapsed)

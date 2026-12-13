@@ -256,6 +256,97 @@ pub struct Torrent {
     /// Present on `GET /torrents/{id}`. Absent on the list.
     #[serde(default)]
     pub files: Option<Vec<TorrentFile>>,
+    /// Per-torrent toggles. Present on the list; absent from older daemons.
+    #[serde(default)]
+    pub flags: Option<TorrentFlags>,
+}
+
+/// Per-torrent toggles from the torrent list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct TorrentFlags {
+    #[serde(default)]
+    pub sequential: bool,
+    #[serde(default)]
+    pub first_last_piece: bool,
+    #[serde(default)]
+    pub force_start: bool,
+    #[serde(default)]
+    pub super_seeding: bool,
+    #[serde(default)]
+    pub queue_position: i64,
+}
+
+/// A per-torrent toggle with its own native endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TorrentToggle {
+    Sequential,
+    FirstLastPiece,
+    ForceStart,
+    SuperSeeding,
+}
+
+impl TorrentToggle {
+    /// The route segment after `torrents/{id}/`.
+    #[must_use]
+    pub fn route(self) -> &'static str {
+        match self {
+            Self::Sequential => "sequential",
+            Self::FirstLastPiece => "first_last_piece",
+            Self::ForceStart => "force_start",
+            Self::SuperSeeding => "super_seeding",
+        }
+    }
+
+    /// Whether the toggle is on in `flags`.
+    #[must_use]
+    pub fn is_on(self, flags: &TorrentFlags) -> bool {
+        match self {
+            Self::Sequential => flags.sequential,
+            Self::FirstLastPiece => flags.first_last_piece,
+            Self::ForceStart => flags.force_start,
+            Self::SuperSeeding => flags.super_seeding,
+        }
+    }
+}
+
+/// A move in the download queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QueueMove {
+    Top,
+    Up,
+    Down,
+    Bottom,
+}
+
+impl QueueMove {
+    #[must_use]
+    pub fn route(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+/// `GET`/`POST /torrents/{id}/limits`, in bytes per second. `None` is unlimited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+pub struct TorrentRateLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_bps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_bps: Option<u32>,
+}
+
+/// `GET`/`POST /torrents/{id}/seed_limits`. `None` disables a limit; on a write an
+/// omitted inactive time keeps the torrent's current one.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, Serialize)]
+pub struct TorrentShareLimits {
+    pub ratio_limit: Option<f64>,
+    pub time_limit_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_time_limit_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
