@@ -1537,3 +1537,67 @@ fn list_flags_parse_and_default_when_absent() {
     assert!(TorrentToggle::Sequential.is_on(&flags));
     assert!(list.torrents[1].flags.is_none());
 }
+
+#[tokio::test]
+async fn tag_peer_log_and_credential_routes_post_their_bodies() {
+    let server = MockServer::start().await;
+    let mut client = logged_in(&server).await;
+    for (route, body) in [
+        ("/tags/create", serde_json::json!({"tags": ["a"]})),
+        ("/tags/delete", serde_json::json!({"tags": ["a"]})),
+        ("/tags/rename", serde_json::json!({"from": "a", "to": "b"})),
+        ("/peers/unban", serde_json::json!({"peers": ["1.2.3.4"]})),
+        (
+            "/auth/change_credentials",
+            serde_json::json!({"current_password": "old", "new_username": null, "new_password": "new"}),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/torrents/bulk/tags/set"))
+        .and(body_json(serde_json::json!({"ids": [1, 2], "tags": ["x"]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/rust_log"))
+        .and(wiremock::matchers::body_string("debug"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/peers/banned"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"ips": ["1.2.3.4"]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let a = vec!["a".to_string()];
+    client.create_tags(&a).await.unwrap();
+    client.delete_tags(&a).await.unwrap();
+    client.rename_tag("a", "b").await.unwrap();
+    client.unban_peers(&["1.2.3.4".to_string()]).await.unwrap();
+    client
+        .change_credentials("old", None, Some("new"))
+        .await
+        .unwrap();
+    client
+        .set_torrents_tags(&[1, 2], &["x".to_string()])
+        .await
+        .unwrap();
+    client.set_log_filter("debug").await.unwrap();
+    let banned = client.banned_peers().await.unwrap();
+    assert_eq!(banned, vec!["1.2.3.4".parse::<std::net::IpAddr>().unwrap()]);
+    server.verify().await;
+}
