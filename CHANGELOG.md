@@ -9,8 +9,22 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+## [0.2.0-beta.7] - 2026-12-14
+
 ### Added
 
+- Native autobrr: IRC announce listener, release filters, auto-add, API and desktop screen.
+- uTP as a supported peer transport (`--peer-transport`) and mixed-mode rate limiting
+  (`--mixed-mode`).
+- Runtime interface and address binding with a kill switch, anonymous mode, and NAT-PMP
+  port mapping.
+- Incomplete-download folder, live and cross-filesystem moves, and automatic torrent
+  management that moves data.
+- Watch folder management, excluded file names, automatic trackers, and hooks on torrent
+  add, completion and removal, on Windows too.
+- Saved peer bans, per-peer details, and web-seed editing in the native API.
+- rtbit-fluent: notifications, a full tray menu, magnet and `.torrent` handling, a richer
+  add dialog, and more per-torrent actions.
 - API: `GET`/`POST /indexarr/config` change the Indexarr connection without a restart.
   The change is saved in `indexarr.json` next to the credentials and then wins over the
   command line, environment and config file.
@@ -26,9 +40,6 @@ upgrade notes in each release describe what to back up and check.
   removed, removed with its files, or switched to super-seeding, set globally,
   per category or per torrent (native API, `max_ratio_act`, desktop Seeding tab
   and category dialog). `setSuperSeeding` now runs BEP 16 super-seeding.
-- rtbit-fluent: a menu bar (File, Edit, View, Tools, Help) and an icon toolbar along the
-  top of every screen. Commands that do not apply are disabled, Add works from any
-  screen, and the filter box moved into the toolbar.
 - `GET`/`POST`/`DELETE /auth/read_only_user`: admins manage the read-only account over the API.
 - Native API: `min_free_disk_space` on `/session/queue` and `announce_port` on
   `/session/network`, readable and writable, applied at once and saved.
@@ -37,11 +48,27 @@ upgrade notes in each release describe what to back up and check.
 
 - API: `POST /rust_log` answers 400 for a filter that does not parse. It used to answer 200
   and keep the old filter.
+- rtbit-fluent: changing the admin password no longer restarts the engine. An account set up
+  outside the app needs its current password.
+
+### Fixed
+
+- `rtbit-client`: magnet adds wait for the swarm instead of timing out early.
+- Web UI: the super-seeding switch calls the right endpoint.
+
+## [0.2.0-beta.6] - 2026-12-12
+
+### Added
+
+- rtbit-fluent: a menu bar (File, Edit, View, Tools, Help) and an icon toolbar along the
+  top of every screen. Commands that do not apply are disabled, Add works from any
+  screen, and the filter box moved into the toolbar.
+
+### Changed
+
 - rtbit-fluent: the RSS screen's Add rule and Download buttons now sit in a compact,
   borderless in-page action row aligned with the content instead of a second grey
   toolbar bar.
-- rtbit-fluent: changing the admin password no longer restarts the engine. An account set up
-  outside the app needs its current password.
 
 ## [0.2.0-beta.5] - 2026-11-03
 
