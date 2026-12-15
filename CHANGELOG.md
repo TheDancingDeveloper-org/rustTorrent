@@ -9,6 +9,30 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+## [0.2.0-beta.8] - 2026-12-15
+
+### Added
+
+- API: `GET /torrents/{id}/logs` returns a torrent's own log (the last 1000 lines),
+  with `?last_known_id=N` for newer lines only.
+
+### Changed
+
+- WebUI: the settings dialog keeps one size across tabs, is wider on large screens, and
+  shows its tabs as a sidebar from medium screens up. Each setting sits on one row, with
+  its label on the left and its control on the right.
+- Container image: the runtime base is Alpine 3.24 (3.21 is end of life), pinned by
+  digest, and `rtbit` is built with `cargo-auditable` so scanners can report Rust crate
+  vulnerabilities from the binary.
+
+### Fixed
+
+- WebUI: the server log window and each torrent's Logs tab were empty. Log history is now
+  kept whether or not a browser is connected, each torrent keeps its own bounded log, and
+  both follow the level set with `POST /rust_log`.
+- WebUI: the "Restart required" badge and settings save buttons were hard to read in the
+  dark theme.
+
 ## [0.2.0-beta.7] - 2026-12-14
 
 ### Added
@@ -69,12 +93,6 @@ upgrade notes in each release describe what to back up and check.
 - rtbit-fluent: the RSS screen's Add rule and Download buttons now sit in a compact,
   borderless in-page action row aligned with the content instead of a second grey
   toolbar bar.
-
-### Fixed
-
-- WebUI: the server log window and each torrent's Logs tab were empty. Log history is now
-  kept whether or not a browser is connected, each torrent keeps its own bounded log
-  (`GET /torrents/{id}/logs`), and both follow the level set with `POST /rust_log`.
 
 ## [0.2.0-beta.5] - 2026-11-03
 
