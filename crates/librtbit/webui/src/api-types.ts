@@ -357,6 +357,11 @@ const EXAMPLE_LOG_JSON: JSONLogLine = {
   ],
 };
 */
+/** A line of `GET /torrents/{id}/logs`: a log line with an id to poll from. */
+export interface TorrentLogLine extends Omit<JSONLogLine, "span"> {
+  id: number;
+}
+
 export interface JSONLogLine {
   level: string;
   timestamp: string;
@@ -608,6 +613,10 @@ export interface RtbitAPI {
   getTorrentDetails: (index: number) => Promise<TorrentDetails>;
   getTorrentStats: (index: number) => Promise<TorrentStats>;
   getTrackerStatus: (index: number) => Promise<TrackerStatusResponse>;
+  getTorrentLogs: (
+    index: number,
+    lastKnownId?: number,
+  ) => Promise<TorrentLogLine[]>;
   getWebSeeds: (index: number) => Promise<WebSeedEntry[]>;
   getTorrentHaves: (index: number) => Promise<Uint8Array>;
   getPeerStats: (index: number) => Promise<PeerStatsSnapshot>;

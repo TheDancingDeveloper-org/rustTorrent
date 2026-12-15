@@ -24,6 +24,7 @@ import {
   TorrentStats,
   TorrentListItem,
   TrackerStatusEntry,
+  TorrentLogLine,
   TrackerStatusResponse,
   WebSeedEntry,
   LiveTorrentStats,
@@ -706,6 +707,7 @@ export const MockAPI: RtbitAPI & { getVersion: () => Promise<string> } = {
     ];
   },
 
+  getTorrentLogs: async (): Promise<TorrentLogLine[]> => [],
   getTrackerStatus: async (index: number): Promise<TrackerStatusResponse> => {
     await new Promise((r) => setTimeout(r, 20 + Math.random() * 40));
 

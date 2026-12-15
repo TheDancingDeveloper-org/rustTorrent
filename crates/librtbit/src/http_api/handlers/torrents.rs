@@ -272,6 +272,31 @@ pub async fn h_torrent_trackers(
     state.api.api_tracker_status(idx).map(axum::Json)
 }
 
+#[derive(Deserialize)]
+#[cfg_attr(feature = "swagger", derive(utoipa::IntoParams))]
+pub struct TorrentLogsQuery {
+    /// Return only lines with a larger id; omit (or pass -1) for all retained lines.
+    #[serde(default)]
+    pub last_known_id: Option<i64>,
+}
+
+#[cfg_attr(feature = "swagger", utoipa::path(
+    get,
+    path = "/torrents/{id}/logs",
+    params(("id" = String, Path, description = "Torrent ID or info hash"), TorrentLogsQuery),
+    responses(
+        (status = 200, description = "The torrent's recent log lines, oldest first, each with an increasing id")
+    )
+))]
+pub async fn h_torrent_logs(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    Query(q): Query<TorrentLogsQuery>,
+) -> Result<impl IntoResponse> {
+    let after = q.last_known_id.and_then(|id| u64::try_from(id).ok());
+    state.api.api_torrent_logs(idx, after).map(axum::Json)
+}
+
 #[cfg_attr(feature = "swagger", utoipa::path(
     get,
     path = "/torrents/{id}/web_seeds",

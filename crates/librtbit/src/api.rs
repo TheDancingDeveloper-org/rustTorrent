@@ -854,6 +854,16 @@ impl Api {
         })
     }
 
+    /// The torrent's captured log lines newer than `after` (all when `None`).
+    pub fn api_torrent_logs(
+        &self,
+        idx: TorrentIdOrHash,
+        after: Option<u64>,
+    ) -> Result<Vec<crate::log_ring::TorrentLogEntry>> {
+        let id = self.mgr_handle(idx)?.id();
+        Ok(crate::log_ring::torrent_logs().since(id, after))
+    }
+
     pub fn api_dump_haves(&self, idx: TorrentIdOrHash) -> Result<(BF, u32)> {
         let mgr = self.mgr_handle(idx)?;
         Ok(mgr.with_chunk_tracker(|chunks| {

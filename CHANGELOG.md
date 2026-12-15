@@ -70,6 +70,12 @@ upgrade notes in each release describe what to back up and check.
   borderless in-page action row aligned with the content instead of a second grey
   toolbar bar.
 
+### Fixed
+
+- WebUI: the server log window and each torrent's Logs tab were empty. Log history is now
+  kept whether or not a browser is connected, each torrent keeps its own bounded log
+  (`GET /torrents/{id}/logs`), and both follow the level set with `POST /rust_log`.
+
 ## [0.2.0-beta.5] - 2026-11-03
 
 ### Added
