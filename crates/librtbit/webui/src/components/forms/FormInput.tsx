@@ -1,5 +1,7 @@
-import { ChangeEventHandler } from "react";
+import { ChangeEventHandler, ReactNode } from "react";
 import { settingLabel } from "../config/settingsRegistry";
+import { SettingRow } from "./SettingRow";
+import { settingInputClass, useSettingRows } from "./settingRowStyles";
 
 export const FormInput: React.FC<{
   value: string;
@@ -14,6 +16,8 @@ export const FormInput: React.FC<{
   help?: string;
   disabled?: boolean;
   onChange?: ChangeEventHandler<HTMLInputElement>;
+  // Validation or status text under the input (settings rows only)
+  footer?: ReactNode;
 }> = ({
   autoFocus,
   value,
@@ -26,10 +30,39 @@ export const FormInput: React.FC<{
   help,
   inputType,
   placeholder,
+  footer,
 }) => {
+  const rows = useSettingRows();
+  const text = setting ? settingLabel(setting) : label;
+
+  if (rows) {
+    return (
+      <SettingRow
+        label={text}
+        htmlFor={name}
+        description={help}
+        setting={setting}
+        footer={footer}
+      >
+        <input
+          autoFocus={autoFocus}
+          type={inputType}
+          className={settingInputClass}
+          id={name}
+          name={name}
+          disabled={disabled}
+          placeholder={placeholder}
+          value={value}
+          onKeyDown={onKeyDown}
+          onChange={onChange}
+        />
+      </SettingRow>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-2 mb-2" data-setting-id={setting}>
-      <label htmlFor={name}>{setting ? settingLabel(setting) : label}</label>
+      <label htmlFor={name}>{text}</label>
       <input
         autoFocus={autoFocus}
         type={inputType}
@@ -43,6 +76,7 @@ export const FormInput: React.FC<{
         onChange={onChange}
       />
       {help && <div className="text-sm text-secondary">{help}</div>}
+      {footer}
     </div>
   );
 };

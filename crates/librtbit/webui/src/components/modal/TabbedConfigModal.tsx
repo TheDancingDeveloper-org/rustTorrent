@@ -15,6 +15,7 @@ import { TabButton, TabList, TabPanel } from "../Tabs";
 import { RestartRequiredBadge } from "../config/SettingNotes";
 import type { SettingDefinition } from "../config/settingsRegistry";
 import { matchSettings } from "../../helper/settingsSearch";
+import { SettingRowsContext } from "../forms/settingRowStyles";
 
 export interface ConfigTab {
   id: string;
@@ -92,7 +93,7 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={title}
-      className="sm:max-w-4xl"
+      className="sm:max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl"
     >
       <ModalBody>
         <ErrorComponent error={error ?? null} />
@@ -130,34 +131,48 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
             )}
           </ul>
         )}
-        {hasTabs && (
-          <TabList className="mb-4" label={title} idPrefix={tabIdPrefix}>
-            {visibleTabs.map((tab) => (
-              <TabButton
-                key={tab.id}
-                id={tab.id}
-                label={tab.label}
-                active={tab.id === activeTab}
-                onClick={() => setCurrentTab(tab.id)}
-              />
-            ))}
-          </TabList>
-        )}
-        <div ref={tabsRef}>
-          {tabs.map((tab) =>
-            hasTabs ? (
-              <TabPanel
-                key={tab.id}
-                id={tab.id}
-                idPrefix={tabIdPrefix}
-                active={tab.id === activeTab}
-              >
-                {tab.content}
-              </TabPanel>
-            ) : (
-              <div key={tab.id}>{tab.content}</div>
-            ),
+        {/* The panel has a fixed height and scrolls, so switching tabs never
+            resizes the dialog. From md up the tabs are a sidebar beside it. */}
+        <div className="flex flex-col gap-4 md:flex-row md:gap-6">
+          {hasTabs && (
+            <TabList
+              className="md:w-52 md:shrink-0 md:max-h-[min(70vh,48rem)] md:pr-1"
+              label={title}
+              idPrefix={tabIdPrefix}
+              orientation="responsive"
+            >
+              {visibleTabs.map((tab) => (
+                <TabButton
+                  key={tab.id}
+                  id={tab.id}
+                  label={tab.label}
+                  active={tab.id === activeTab}
+                  onClick={() => setCurrentTab(tab.id)}
+                />
+              ))}
+            </TabList>
           )}
+          <div
+            ref={tabsRef}
+            className="min-w-0 flex-1 h-[60vh] md:h-[min(70vh,48rem)] overflow-y-auto overscroll-contain pr-1"
+          >
+            <SettingRowsContext.Provider value={true}>
+              {tabs.map((tab) =>
+                hasTabs ? (
+                  <TabPanel
+                    key={tab.id}
+                    id={tab.id}
+                    idPrefix={tabIdPrefix}
+                    active={tab.id === activeTab}
+                  >
+                    {tab.content}
+                  </TabPanel>
+                ) : (
+                  <div key={tab.id}>{tab.content}</div>
+                ),
+              )}
+            </SettingRowsContext.Provider>
+          </div>
         </div>
       </ModalBody>
       <ModalFooter>

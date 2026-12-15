@@ -5,6 +5,8 @@ import { FormCheckbox } from "../forms/FormCheckbox";
 import { formatBytes } from "../../helper/formatBytes";
 import { APIContext } from "../../context";
 import { AltSpeedConfig, AltSpeedSchedule } from "../../api-types";
+import { SettingRow } from "../forms/SettingRow";
+import { settingInputClass } from "../forms/settingRowStyles";
 
 export interface RateLimitsTabProps {
   downloadBps: number | null | undefined;
@@ -175,7 +177,7 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
           />
           {altError && <p className="text-sm text-error mt-1">{altError}</p>}
           {altEnabled && (
-            <div className="mt-3 space-y-2 ml-6">
+            <div className="ml-6">
               <FormInput
                 setting="alt-download-limit"
                 name="alt_download_rate"
@@ -217,7 +219,7 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
             </div>
           )}
 
-          <div className="mt-4">
+          <div>
             <FormCheckbox
               checked={schedule.enabled}
               setting="speed-schedule"
@@ -231,54 +233,41 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
               }}
             />
             {schedule.enabled && (
-              <div className="mt-3 ml-6 space-y-3">
-                <div className="flex gap-4 items-center">
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="schedule_start"
-                      className="text-sm text-secondary"
-                    >
-                      Start time
-                    </label>
-                    <input
-                      type="time"
-                      id="schedule_start"
-                      className="block border border-divider rounded bg-transparent py-1.5 pl-2 pr-2 focus-ring focus:border-primary sm:leading-6"
-                      value={minutesToTimeStr(schedule.start_minutes)}
-                      onChange={(e) => {
-                        handleScheduleSave({
-                          ...schedule,
-                          start_minutes: timeStrToMinutes(e.target.value),
-                        });
-                      }}
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label
-                      htmlFor="schedule_end"
-                      className="text-sm text-secondary"
-                    >
-                      End time
-                    </label>
-                    <input
-                      type="time"
-                      id="schedule_end"
-                      className="block border border-divider rounded bg-transparent py-1.5 pl-2 pr-2 focus-ring focus:border-primary sm:leading-6"
-                      value={minutesToTimeStr(schedule.end_minutes)}
-                      onChange={(e) => {
-                        handleScheduleSave({
-                          ...schedule,
-                          end_minutes: timeStrToMinutes(e.target.value),
-                        });
-                      }}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="text-sm text-secondary block mb-2">
-                    Days
-                  </label>
-                  <div className="flex gap-3 flex-wrap">
+              <div className="ml-6">
+                <SettingRow label="Start time" htmlFor="schedule_start">
+                  <input
+                    type="time"
+                    id="schedule_start"
+                    className={settingInputClass}
+                    value={minutesToTimeStr(schedule.start_minutes)}
+                    onChange={(e) => {
+                      handleScheduleSave({
+                        ...schedule,
+                        start_minutes: timeStrToMinutes(e.target.value),
+                      });
+                    }}
+                  />
+                </SettingRow>
+                <SettingRow label="End time" htmlFor="schedule_end">
+                  <input
+                    type="time"
+                    id="schedule_end"
+                    className={settingInputClass}
+                    value={minutesToTimeStr(schedule.end_minutes)}
+                    onChange={(e) => {
+                      handleScheduleSave({
+                        ...schedule,
+                        end_minutes: timeStrToMinutes(e.target.value),
+                      });
+                    }}
+                  />
+                </SettingRow>
+                <SettingRow label="Days">
+                  <div
+                    role="group"
+                    aria-label="Days"
+                    className="flex gap-3 flex-wrap sm:justify-end"
+                  >
                     {DAY_LABELS.map((day, i) => (
                       <label
                         key={day}
@@ -286,6 +275,7 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
                       >
                         <input
                           type="checkbox"
+                          className="accent-primary focus-ring"
                           checked={(schedule.days & DAY_BITS[i]) !== 0}
                           onChange={() => {
                             handleScheduleSave({
@@ -298,7 +288,7 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
                       </label>
                     ))}
                   </div>
-                </div>
+                </SettingRow>
               </div>
             )}
           </div>

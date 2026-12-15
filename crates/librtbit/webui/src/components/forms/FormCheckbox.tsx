@@ -1,5 +1,7 @@
 import { ChangeEventHandler } from "react";
 import { settingLabel } from "../config/settingsRegistry";
+import { SettingRow } from "./SettingRow";
+import { useSettingRows } from "./settingRowStyles";
 
 export const FormCheckbox: React.FC<{
   checked: boolean;
@@ -26,20 +28,43 @@ export const FormCheckbox: React.FC<{
   children,
   labelLink,
 }) => {
+  const rows = useSettingRows();
   const text = setting ? settingLabel(setting) : label;
+
+  const input = (
+    <input
+      type={inputType || "checkbox"}
+      className={
+        rows
+          ? "block size-4 accent-primary cursor-pointer focus-ring"
+          : "block mt-1"
+      }
+      id={name}
+      name={name}
+      disabled={disabled}
+      checked={checked}
+      onChange={onChange}
+    />
+  );
+
+  if (rows) {
+    return (
+      <SettingRow
+        label={text}
+        htmlFor={name}
+        description={help}
+        setting={setting}
+        control="compact"
+      >
+        {input}
+        {children}
+      </SettingRow>
+    );
+  }
+
   return (
     <div className={`flex gap-3 items-start`} data-setting-id={setting}>
-      <div className="flex">
-        <input
-          type={inputType || "checkbox"}
-          className="block mt-1"
-          id={name}
-          name={name}
-          disabled={disabled}
-          checked={checked}
-          onChange={onChange}
-        />
-      </div>
+      <div className="flex">{input}</div>
       <div className="flex flex-col gap-1">
         {labelLink ? (
           <a

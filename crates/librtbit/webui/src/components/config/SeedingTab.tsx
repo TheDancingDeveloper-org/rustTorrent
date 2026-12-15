@@ -70,7 +70,7 @@ export const SeedingTab: React.FC = () => {
           }}
         />
         {ratioEnabled && (
-          <div className="mt-2 ml-6">
+          <div className="ml-6">
             <FormInput
               setting="seed-ratio-limit"
               name="ratio_limit"
@@ -105,7 +105,7 @@ export const SeedingTab: React.FC = () => {
           }}
         />
         {timeEnabled && (
-          <div className="mt-2 ml-6">
+          <div className="ml-6">
             <FormInput
               setting="seed-time-limit"
               name="time_limit_hours"

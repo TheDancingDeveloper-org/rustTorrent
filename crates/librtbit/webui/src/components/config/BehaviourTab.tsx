@@ -4,6 +4,8 @@ import { FormCheckbox } from "../forms/FormCheckbox";
 import { QueueTab, QueueTabProps } from "./QueueTab";
 import { SeedingTab } from "./SeedingTab";
 import { settingLabel } from "./settingsRegistry";
+import { SettingRow } from "../forms/SettingRow";
+import { settingSelectClass } from "../forms/settingRowStyles";
 import {
   DoubleClickAction,
   loadDoubleClickAction,
@@ -41,23 +43,21 @@ export const BehaviourTab: React.FC<QueueTabProps> = (queueProps) => {
       </Fieldset>
 
       <Fieldset label="Torrent List">
-        <div className="flex flex-col gap-1">
-          <label
-            htmlFor="double_click_action"
-            className="text-sm font-medium text-secondary"
-          >
-            {settingLabel("double-click-action")}
-          </label>
+        <SettingRow
+          label={settingLabel("double-click-action")}
+          htmlFor="double_click_action"
+          setting="double-click-action"
+          description="What double-clicking a row in the torrent list does. Saved in this browser."
+        >
           <select
             id="double_click_action"
-            data-setting-id="double-click-action"
             value={doubleClick}
             onChange={(e) => {
               const value = e.target.value as DoubleClickAction;
               setDoubleClick(value);
               saveDoubleClickAction(value);
             }}
-            className="px-2 py-1.5 text-sm bg-surface border border-divider rounded focus-ring focus:border-primary"
+            className={settingSelectClass}
           >
             {(Object.keys(DOUBLE_CLICK_LABELS) as DoubleClickAction[]).map(
               (action) => (
@@ -67,11 +67,7 @@ export const BehaviourTab: React.FC<QueueTabProps> = (queueProps) => {
               ),
             )}
           </select>
-          <span className="text-secondary text-xs">
-            What double-clicking a row in the torrent list does. Saved in this
-            browser.
-          </span>
-        </div>
+        </SettingRow>
       </Fieldset>
     </div>
   );

@@ -2,8 +2,14 @@ import React, { useCallback, useContext, useEffect, useState } from "react";
 import { useStatsStore } from "../../stores/statsStore";
 import { APIContext } from "../../context";
 import { RestartNotes } from "./SettingNotes";
+import { settingLabel } from "./settingsRegistry";
 import { NetworkSettingsForm } from "./NetworkSettingsForm";
 import { Fieldset } from "../forms/Fieldset";
+import { SettingRow } from "../forms/SettingRow";
+import {
+  settingSelectClass,
+  settingValueClass,
+} from "../forms/settingRowStyles";
 import {
   ConnectionStatSingle,
   ConnectionStatsPerFamily,
@@ -66,6 +72,25 @@ const ProtocolRows = ({
 
 const yesNo = (value: boolean) => (value ? "On" : "Off");
 
+// A read-only row: what the engine is running now
+const StatusRow = ({
+  label,
+  value,
+  description,
+}: {
+  label: string;
+  value: string;
+  description?: string;
+}) => (
+  <SettingRow label={label} description={description} control="compact">
+    <span className={settingValueClass}>{value}</span>
+  </SettingRow>
+);
+
+const NotReported = ({ label }: { label: string }) => (
+  <StatusRow label={label} value="Not reported by this engine" />
+);
+
 // The encryption mode applies to new connections at once and is saved for the
 // next start, so unlike the rest of this tab it needs no restart.
 const EncryptionSetting: React.FC<{
@@ -78,9 +103,7 @@ const EncryptionSetting: React.FC<{
   const [error, setError] = useState<string | null>(null);
 
   if (running === null) {
-    return (
-      <span className="text-text font-medium">Not reported by this engine</span>
-    );
+    return <NotReported label="Encryption" />;
   }
   const choose = (mode: EncryptionModeName) => {
     setSaving(true);
@@ -95,10 +118,23 @@ const EncryptionSetting: React.FC<{
       .finally(() => setSaving(false));
   };
   return (
-    <span className="flex flex-col gap-1">
+    <SettingRow
+      label={settingLabel("encryption-mode")}
+      htmlFor="encryption_mode"
+      setting="encryption-mode"
+      description={
+        <>
+          {ENCRYPTION_HELP[running]} A change applies to new connections only;
+          existing connections keep their mode.
+          {network.can_save === false &&
+            " Session persistence is off, so it is not kept across a restart."}
+        </>
+      }
+      footer={error && <span className="text-error">{error}</span>}
+    >
       <select
-        aria-label="Encryption mode"
-        className="bg-surface border border-divider rounded px-2 py-1 text-text w-40"
+        id="encryption_mode"
+        className={settingSelectClass}
         value={running}
         disabled={saving}
         onChange={(e) => {
@@ -112,14 +148,7 @@ const EncryptionSetting: React.FC<{
           </option>
         ))}
       </select>
-      <span className="text-secondary text-xs">
-        {ENCRYPTION_HELP[running]} A change applies to new connections only;
-        existing connections keep their mode.
-        {network.can_save === false &&
-          " Session persistence is off, so it is not kept across a restart."}
-      </span>
-      {error && <span className="text-error text-xs">{error}</span>}
-    </span>
+    </SettingRow>
   );
 };
 
@@ -144,9 +173,6 @@ function useNetworkWrite(onSaved: () => void) {
   return { saving, error, write };
 }
 
-const selectClass =
-  "bg-surface border border-divider rounded px-2 py-1 text-text w-40";
-
 // Peer transport is chosen at startup: the saved value applies at the next start.
 const PeerTransportSetting: React.FC<{
   network: NetworkConfig;
@@ -156,15 +182,28 @@ const PeerTransportSetting: React.FC<{
   const saved = parsePeerTransport(network.pending?.peer_transport) ?? running;
   const { saving, error, write } = useNetworkWrite(onSaved);
   if (running === null || saved === null) {
-    return (
-      <span className="text-text font-medium">Not reported by this engine</span>
-    );
+    return <NotReported label="Peer transport" />;
   }
   return (
-    <span className="flex flex-col gap-1">
+    <SettingRow
+      label={settingLabel("peer-transport")}
+      htmlFor="peer_transport"
+      setting="peer-transport"
+      description={
+        <>
+          Running: {PEER_TRANSPORT_LABELS[running]}.{" "}
+          {saved !== running && "The saved value applies at the next start. "}
+          uTP runs over UDP on the listen port. With a proxy set, only TCP is
+          used.
+          {network.can_save === false &&
+            " Session persistence is off, so this can only be set with --peer-transport."}
+        </>
+      }
+      footer={error && <span className="text-error">{error}</span>}
+    >
       <select
-        aria-label="Peer transport"
-        className={selectClass}
+        id="peer_transport"
+        className={settingSelectClass}
         value={saved}
         disabled={saving || network.can_save === false}
         onChange={(e) => {
@@ -178,16 +217,7 @@ const PeerTransportSetting: React.FC<{
           </option>
         ))}
       </select>
-      <span className="text-secondary text-xs">
-        Running: {PEER_TRANSPORT_LABELS[running]}.{" "}
-        {saved !== running && "The saved value applies at the next start. "}
-        uTP runs over UDP on the listen port. With a proxy set, only TCP is
-        used.
-        {network.can_save === false &&
-          " Session persistence is off, so this can only be set with --peer-transport."}
-      </span>
-      {error && <span className="text-error text-xs">{error}</span>}
-    </span>
+    </SettingRow>
   );
 };
 
@@ -199,15 +229,25 @@ const MixedModeSetting: React.FC<{
   const running = parseMixedMode(network.mixed_mode);
   const { saving, error, write } = useNetworkWrite(onSaved);
   if (running === null) {
-    return (
-      <span className="text-text font-medium">Not reported by this engine</span>
-    );
+    return <NotReported label="TCP/uTP mixed mode" />;
   }
   return (
-    <span className="flex flex-col gap-1">
+    <SettingRow
+      label={settingLabel("mixed-mode")}
+      htmlFor="mixed_mode"
+      setting="mixed-mode"
+      description={
+        <>
+          {MIXED_MODE_HELP[running]} Applies at once.
+          {network.can_save === false &&
+            " Session persistence is off, so it is not kept across a restart."}
+        </>
+      }
+      footer={error && <span className="text-error">{error}</span>}
+    >
       <select
-        aria-label="TCP/uTP mixed mode"
-        className={selectClass}
+        id="mixed_mode"
+        className={settingSelectClass}
         value={running}
         disabled={saving}
         onChange={(e) => {
@@ -221,13 +261,7 @@ const MixedModeSetting: React.FC<{
           </option>
         ))}
       </select>
-      <span className="text-secondary text-xs">
-        {MIXED_MODE_HELP[running]} Applies at once.
-        {network.can_save === false &&
-          " Session persistence is off, so it is not kept across a restart."}
-      </span>
-      {error && <span className="text-error text-xs">{error}</span>}
-    </span>
+    </SettingRow>
   );
 };
 
@@ -277,75 +311,58 @@ export const ConnectionTab: React.FC = () => {
           )}
         </tbody>
       </table>
-      <div className="mt-6 space-y-2 text-sm">
-        <div className="flex items-center gap-2">
-          <span className="w-52 text-secondary">Listen address</span>
-          <span className="text-text font-medium">
-            {network
+      <Fieldset label="Running now" className="mt-6">
+        <StatusRow
+          label="Listen address"
+          value={
+            network
               ? `${network.listen_ip ?? "not listening"}:${network.listen_port ?? ""}`
-              : "unavailable"}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="w-52 text-secondary">UPnP port forward</span>
-          <span className="text-text font-medium">
-            {network ? yesNo(network.upnp_port_forward) : "unavailable"}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="w-52 text-secondary">Peer exchange</span>
-          <span className="text-text font-medium">
-            {network ? (network.pex_enabled ? "On (not configurable)" : "Off") : "unavailable"}
-          </span>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="w-52 text-secondary">Encryption</span>
-          {network ? (
+              : "unavailable"
+          }
+        />
+        <StatusRow
+          label="UPnP port forward"
+          value={network ? yesNo(network.upnp_port_forward) : "unavailable"}
+        />
+        <StatusRow
+          label="Peer exchange"
+          description="Always on; there is no switch for it."
+          value={network ? (network.pex_enabled ? "On" : "Off") : "unavailable"}
+        />
+      </Fieldset>
+
+      <Fieldset label="Peer connections">
+        {network ? (
+          <>
             <EncryptionSetting network={network} onSaved={load} />
-          ) : (
-            <span className="text-text font-medium">unavailable</span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="w-52 text-secondary">Peer transport</span>
-          {network ? (
             <PeerTransportSetting network={network} onSaved={load} />
-          ) : (
-            <span className="text-text font-medium">unavailable</span>
-          )}
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="w-52 text-secondary">TCP/uTP mixed mode</span>
-          {network ? (
             <MixedModeSetting network={network} onSaved={load} />
-          ) : (
-            <span className="text-text font-medium">unavailable</span>
-          )}
-        </div>
-      </div>
+          </>
+        ) : (
+          <>
+            <StatusRow label="Encryption" value="unavailable" />
+            <StatusRow label="Peer transport" value="unavailable" />
+            <StatusRow label="TCP/uTP mixed mode" value="unavailable" />
+          </>
+        )}
+      </Fieldset>
 
       {network && (
-        <div className="mt-6">
-          <Fieldset label="Peer listener">
-            <p className="text-sm text-secondary mb-2">
-              The values above are what is running now. Saved values apply at
-              the next start and replace the --listen-ip, --listen-port and
-              --disable-upnp-port-forward flags.
-            </p>
-            <NetworkSettingsForm
-              network={network}
-              fields={["listen", "upnp"]}
-              onSaved={load}
-            />
-          </Fieldset>
-        </div>
+        <Fieldset label="Peer listener">
+          <p className="text-sm text-secondary mb-2">
+            Saved values apply at the next start and replace the --listen-ip,
+            --listen-port and --disable-upnp-port-forward flags.
+          </p>
+          <NetworkSettingsForm
+            network={network}
+            fields={["listen", "upnp"]}
+            onSaved={load}
+          />
+        </Fieldset>
       )}
-      <div className="mt-6">
-        <RestartNotes tab="connections" />
-      </div>
+      <RestartNotes tab="connections" />
       <div className="mt-4 text-secondary text-xs">
-        Peer exchange is always on, so it is informational. The web UI bind
-        address is not editable here.
+        The web UI bind address is not editable here.
       </div>
     </div>
   );

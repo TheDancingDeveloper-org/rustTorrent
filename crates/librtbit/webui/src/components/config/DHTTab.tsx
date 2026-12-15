@@ -4,13 +4,8 @@ import { DhtStats, NetworkConfig } from "../../api-types";
 import { Spinner } from "../Spinner";
 import { RestartNotes } from "./SettingNotes";
 import { NetworkSettingsForm } from "./NetworkSettingsForm";
-
-const InfoRow = ({ label, value }: { label: string; value: string }) => (
-  <div className="flex items-center">
-    <span className="w-40 text-secondary text-sm">{label}</span>
-    <span className="text-text text-sm font-medium tabular-nums">{value}</span>
-  </div>
-);
+import { Fieldset } from "../forms/Fieldset";
+import { InfoRow } from "../forms/SettingRow";
 
 const formatLabel = (key: string): string => {
   return key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -39,11 +34,13 @@ export const DHTTab: React.FC = () => {
   }, [API, loadNetwork]);
 
   const form = network && (
-    <NetworkSettingsForm
-      network={network}
-      fields={["dht", "lsd"]}
-      onSaved={loadNetwork}
-    />
+    <Fieldset label="Saved for next start" className="mt-6">
+      <NetworkSettingsForm
+        network={network}
+        fields={["dht", "lsd"]}
+        onSaved={loadNetwork}
+      />
+    </Fieldset>
   );
 
   if (error && !network) {
@@ -51,12 +48,9 @@ export const DHTTab: React.FC = () => {
   }
   if (error) {
     return (
-      <div className="space-y-3 py-2">
-        <div className="text-secondary">{error}</div>
-        <InfoRow
-          label="DHT"
-          value={network?.dht_enabled ? "On" : "Off"}
-        />
+      <div className="py-2">
+        <div className="text-secondary mb-2">{error}</div>
+        <InfoRow label="DHT" value={network?.dht_enabled ? "On" : "Off"} />
         <InfoRow
           label="Local discovery"
           value={network?.lsd_enabled ? "On" : "Off"}
@@ -76,23 +70,25 @@ export const DHTTab: React.FC = () => {
   }
 
   return (
-    <div className="space-y-3 py-2">
-      {Object.entries(dhtStats).map(([key, value]) => {
-        if (value === null || value === undefined) return null;
-        // Skip complex nested objects, only show simple values
-        if (typeof value === "object") return null;
-        return (
-          <InfoRow key={key} label={formatLabel(key)} value={String(value)} />
-        );
-      })}
-      <InfoRow
-        label="DHT"
-        value={network ? (network.dht_enabled ? "On" : "Off") : "unavailable"}
-      />
-      <InfoRow
-        label="Local discovery"
-        value={network ? (network.lsd_enabled ? "On" : "Off") : "unavailable"}
-      />
+    <div className="py-2">
+      <Fieldset label="Running now">
+        {Object.entries(dhtStats).map(([key, value]) => {
+          if (value === null || value === undefined) return null;
+          // Skip complex nested objects, only show simple values
+          if (typeof value === "object") return null;
+          return (
+            <InfoRow key={key} label={formatLabel(key)} value={String(value)} />
+          );
+        })}
+        <InfoRow
+          label="DHT"
+          value={network ? (network.dht_enabled ? "On" : "Off") : "unavailable"}
+        />
+        <InfoRow
+          label="Local discovery"
+          value={network ? (network.lsd_enabled ? "On" : "Off") : "unavailable"}
+        />
+      </Fieldset>
       {form}
       <RestartNotes tab="dht" />
       <div className="mt-4 text-secondary text-xs">

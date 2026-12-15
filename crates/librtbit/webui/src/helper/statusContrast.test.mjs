@@ -103,7 +103,10 @@ for (const [label, selector] of [
       const alphas = tintAlphas(status);
       for (const surface of surfaces) {
         const plain = contrast(rgb(text), rgb(surface));
-        assert.ok(plain >= 4.5, `${status} on ${surface} is ${plain.toFixed(2)}:1`);
+        assert.ok(
+          plain >= 4.5,
+          `${status} on ${surface} is ${plain.toFixed(2)}:1`,
+        );
         for (const tint of [text, fill]) {
           for (const alpha of alphas) {
             const ratio = contrast(rgb(text), blend(tint, surface, alpha));
@@ -121,5 +124,27 @@ for (const [label, selector] of [
 test("status fills are never used as text colours", () => {
   for (const src of sources) {
     assert.doesNotMatch(src, /\btext-(?:success|warning|error)-bg\b/);
+  }
+});
+
+// The dark-theme "Restart required" badge drew amber status text on the solid
+// amber fill (about 1.2:1). Status text belongs on a tint (bg-*-bg/NN), so a
+// class list that pairs a status text colour with its unalpha'd fill fails.
+test("status text is never drawn on its own solid fill", () => {
+  const classLists = (src) => [
+    ...src.matchAll(/"([^"\n]*)"/g),
+    ...src.matchAll(/`([^`]*)`/g),
+  ];
+  for (const src of sources) {
+    for (const [, list] of classLists(src)) {
+      for (const status of ["success", "warning", "error"]) {
+        const solidFill = new RegExp(`(?:^|\\s)bg-${status}-bg(?=\\s|$)`);
+        const text = new RegExp(`(?:^|\\s)text-${status}(?=\\s|$)`);
+        assert.ok(
+          !(solidFill.test(list) && text.test(list)),
+          `text-${status} on solid bg-${status}-bg: "${list.trim()}"`,
+        );
+      }
+    }
   }
 });

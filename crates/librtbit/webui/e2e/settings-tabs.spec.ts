@@ -75,3 +75,72 @@ test("settings tabs scroll at 390px and keep the active tab visible", async ({
     })
     .toBe(true);
 });
+
+test("settings dialog keeps one size across tabs on desktop", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(dialog.getByRole("tabpanel")).toBeVisible();
+  const box = async () => {
+    const b = (await dialog
+      .getByRole("tabpanel")
+      .locator("xpath=..")
+      .boundingBox())!;
+    return { width: Math.round(b.width), height: Math.round(b.height) };
+  };
+
+  const tabs = dialog
+    .getByRole("tablist", { name: "Settings" })
+    .getByRole("tab");
+  const first = await box();
+  // Wider than the old 4xl dialog on a large screen
+  expect(first.width).toBeGreaterThan(600);
+  for (let i = 1; i < (await tabs.count()); i++) {
+    await tabs.nth(i).click();
+    expect(await box()).toEqual(first);
+  }
+});
+
+test("all settings tabs are visible without scrolling on desktop", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const tablist = page
+    .getByRole("dialog", { name: "Settings" })
+    .getByRole("tablist", { name: "Settings" });
+  await expect(tablist).toHaveAttribute("aria-orientation", "vertical");
+  const scrolls = await tablist.evaluate(
+    (el) =>
+      el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight,
+  );
+  expect(scrolls).toBe(false);
+  const tabs = tablist.getByRole("tab");
+  for (let i = 0; i < (await tabs.count()); i++) {
+    await expect(tabs.nth(i)).toBeInViewport({ ratio: 1 });
+  }
+  // Up and down move along the vertical list
+  await tabs.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+});
+
+test("each setting is one row with its control on the right", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("tab", { name: "Peers & encryption" }).click();
+  const row = dialog.locator('[data-setting-id="encryption-mode"]');
+  await expect(row).toBeVisible();
+  const label = (await row
+    .getByText("Encryption mode", { exact: true })
+    .boundingBox())!;
+  const select = (await row.getByRole("combobox").boundingBox())!;
+  // Control sits to the right of the label, on the same row
+  expect(select.x).toBeGreaterThan(label.x + label.width);
+  expect(select.y).toBeLessThan(label.y + label.height + 40);
+});

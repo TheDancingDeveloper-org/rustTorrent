@@ -3,7 +3,6 @@ import { ReactNode } from "react";
 export const Fieldset = ({
   children,
   label,
-  help,
   className,
 }: {
   children: ReactNode;
@@ -12,11 +11,11 @@ export const Fieldset = ({
   className?: string;
 }) => {
   return (
-    <fieldset className={`mb-4 ${className}`}>
+    <fieldset className={`mb-4 min-w-0 ${className ?? ""}`}>
       {label && (
-        <label className="font-medium mb-3 block pb-1 border-b border-divider">
+        <legend className="text-xs font-semibold uppercase tracking-wide text-tertiary mb-1">
           {label}
-        </label>
+        </legend>
       )}
       {children}
     </fieldset>

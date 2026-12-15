@@ -2,6 +2,7 @@ import React, { useContext, useEffect, useState } from "react";
 import { APIContext } from "../../context";
 import { Fieldset } from "../forms/Fieldset";
 import { FormInput } from "../forms/FormInput";
+import { saveButtonClass } from "../forms/settingRowStyles";
 
 // Same caps the server enforces.
 const CAPS = {
@@ -28,23 +29,23 @@ const SecsField: React.FC<{
 }> = ({ setting, name, value, cap, help, onChange }) => {
   const invalid = value.trim() !== "" && parseSecs(value, cap) === null;
   return (
-    <div>
-      <FormInput
-        setting={setting}
-        name={name}
-        inputType="number"
-        value={value}
-        placeholder="engine default"
-        help={help}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      {invalid && (
-        <div className="text-sm text-error -mt-1 mb-2">
-          Enter a whole number from 1 to {cap}, or leave empty for the engine
-          default.
-        </div>
-      )}
-    </div>
+    <FormInput
+      setting={setting}
+      name={name}
+      inputType="number"
+      value={value}
+      placeholder="engine default"
+      help={help}
+      onChange={(e) => onChange(e.target.value)}
+      footer={
+        invalid && (
+          <span className="text-error">
+            Enter a whole number from 1 to {cap}, or leave empty for the engine
+            default.
+          </span>
+        )
+      }
+    />
   );
 };
 
@@ -90,14 +91,15 @@ export const AdvancedTab: React.FC = () => {
       .finally(() => setSaving(false));
   };
 
-  if (!loaded) return <div className="py-2 text-secondary text-sm">Loading…</div>;
+  if (!loaded)
+    return <div className="py-2 text-secondary text-sm">Loading…</div>;
 
   return (
     <div className="py-2">
       <Fieldset label="Peer connection timeouts">
         <p className="text-sm text-secondary mb-2">
-          Applied to torrents added after saving. Empty uses the engine
-          default. The server rejects anything outside the caps.
+          Applied to torrents added after saving. Empty uses the engine default.
+          The server rejects anything outside the caps.
         </p>
         <SecsField
           setting="connect-timeout"
@@ -123,17 +125,17 @@ export const AdvancedTab: React.FC = () => {
           help={`Seconds between keep-alive messages. Cap ${CAPS.keepAlive}.`}
           onChange={setKeepAlive}
         />
-        <button
-          type="button"
-          onClick={save}
-          disabled={!valid || saving}
-          className="px-3 py-1.5 text-sm rounded bg-primary text-white disabled:opacity-50"
-        >
-          {saving ? "Saving…" : "Save advanced settings"}
-        </button>
-        {saved && (
-          <span className="ml-2 text-sm text-secondary">Saved.</span>
-        )}
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-divider">
+          <button
+            type="button"
+            onClick={save}
+            disabled={!valid || saving}
+            className={saveButtonClass}
+          >
+            {saving ? "Saving…" : "Save advanced settings"}
+          </button>
+          {saved && <span className="text-sm text-secondary">Saved.</span>}
+        </div>
         {error && <div className="text-sm text-error mt-2">{error}</div>}
       </Fieldset>
     </div>
