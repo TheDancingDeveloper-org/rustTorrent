@@ -2,6 +2,9 @@ import React, { useState } from "react";
 import { settingLabel } from "./settingsRegistry";
 import { AuthAPI } from "../../http-api";
 import { useAuthStore } from "../../stores/authStore";
+import { Fieldset } from "../forms/Fieldset";
+import { SettingRow } from "../forms/SettingRow";
+import { saveButtonClass, settingInputClass } from "../forms/settingRowStyles";
 
 export const SecurityTab: React.FC = () => {
   const [currentPassword, setCurrentPassword] = useState("");
@@ -56,8 +59,7 @@ export const SecurityTab: React.FC = () => {
     }
   };
 
-  const inputClass =
-    "w-full px-3 py-2 bg-surface border border-divider rounded text-text placeholder:text-tertiary focus-ring focus:border-primary text-sm";
+  const inputClass = settingInputClass;
 
   if (authState === "no_auth") {
     return (
@@ -76,82 +78,100 @@ export const SecurityTab: React.FC = () => {
   return (
     <div className="space-y-4 py-2">
       {error && (
-        <div className="bg-error-bg/10 border border-error-bg text-error rounded px-3 py-2 text-sm">
+        <div
+          role="alert"
+          className="bg-error-bg/10 border border-error/40 text-error rounded px-3 py-2 text-sm"
+        >
           {error}
         </div>
       )}
       {success && (
-        <div className="bg-success-bg/10 border border-success-bg text-success rounded px-3 py-2 text-sm">
+        <div
+          role="status"
+          className="bg-success-bg/10 border border-success/40 text-success rounded px-3 py-2 text-sm"
+        >
           {success}
         </div>
       )}
 
-      <div data-setting-id="current-password">
-        <label className="block text-sm font-medium text-secondary mb-1">
-          {settingLabel("current-password")}
-        </label>
-        <input
-          type="password"
-          value={currentPassword}
-          onChange={(e) => setCurrentPassword(e.target.value)}
-          className={inputClass}
-          placeholder="Enter current password"
-          autoComplete="current-password"
-        />
+      <Fieldset label="Confirm it's you">
+        <SettingRow
+          label={settingLabel("current-password")}
+          htmlFor="current_password"
+          setting="current-password"
+        >
+          <input
+            id="current_password"
+            type="password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            className={inputClass}
+            placeholder="Enter current password"
+            autoComplete="current-password"
+          />
+        </SettingRow>
+      </Fieldset>
+
+      <Fieldset label="New credentials">
+        <SettingRow
+          label={settingLabel("new-username")}
+          htmlFor="new_username"
+          setting="new-username"
+        >
+          <input
+            id="new_username"
+            type="text"
+            value={newUsername}
+            onChange={(e) => setNewUsername(e.target.value)}
+            className={inputClass}
+            placeholder="Leave blank to keep current"
+            autoComplete="username"
+          />
+        </SettingRow>
+
+        <SettingRow
+          label={settingLabel("new-password")}
+          htmlFor="new_password"
+          setting="new-password"
+        >
+          <input
+            id="new_password"
+            type="password"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            className={inputClass}
+            placeholder="Leave blank to keep current"
+            autoComplete="new-password"
+          />
+        </SettingRow>
+
+        <SettingRow
+          label={settingLabel("confirm-password")}
+          htmlFor="confirm_password"
+          setting="confirm-password"
+        >
+          <input
+            id="confirm_password"
+            type="password"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            className={inputClass}
+            placeholder="Confirm new password"
+            autoComplete="new-password"
+            disabled={!newPassword}
+          />
+        </SettingRow>
+      </Fieldset>
+
+      <div className="pt-3 border-t border-divider">
+        <button
+          onClick={handleSave}
+          disabled={saving || !currentPassword}
+          className={saveButtonClass}
+        >
+          {saving ? "Saving..." : "Update Credentials"}
+        </button>
       </div>
-
-      <hr className="border-divider" />
-
-      <div data-setting-id="new-username">
-        <label className="block text-sm font-medium text-secondary mb-1">
-          {settingLabel("new-username")}
-        </label>
-        <input
-          type="text"
-          value={newUsername}
-          onChange={(e) => setNewUsername(e.target.value)}
-          className={inputClass}
-          placeholder="Leave blank to keep current"
-          autoComplete="username"
-        />
-      </div>
-
-      <div data-setting-id="new-password">
-        <label className="block text-sm font-medium text-secondary mb-1">
-          {settingLabel("new-password")}
-        </label>
-        <input
-          type="password"
-          value={newPassword}
-          onChange={(e) => setNewPassword(e.target.value)}
-          className={inputClass}
-          placeholder="Leave blank to keep current"
-          autoComplete="new-password"
-        />
-      </div>
-
-      <div data-setting-id="confirm-password">
-        <label className="block text-sm font-medium text-secondary mb-1">
-          {settingLabel("confirm-password")}
-        </label>
-        <input
-          type="password"
-          value={confirmPassword}
-          onChange={(e) => setConfirmPassword(e.target.value)}
-          className={inputClass}
-          placeholder="Confirm new password"
-          autoComplete="new-password"
-          disabled={!newPassword}
-        />
-      </div>
-
-      <button
-        onClick={handleSave}
-        disabled={saving || !currentPassword}
-        className="w-full py-2 bg-primary-bg text-white rounded font-medium text-sm hover:bg-primary-bg-hover disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-not-allowed"
-      >
-        {saving ? "Saving..." : "Update Credentials"}
-      </button>
     </div>
   );
 };

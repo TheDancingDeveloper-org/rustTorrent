@@ -3,11 +3,11 @@ import {
   restartRequiredSettings,
   type SettingsTabId,
 } from "./settingsRegistry";
+import { StatusBadge } from "../StatusBadge";
+import { SettingRow } from "../forms/SettingRow";
 
 export const RestartRequiredBadge: React.FC = () => (
-  <span className="text-xs px-1.5 py-0.5 rounded bg-warning-bg text-warning whitespace-nowrap">
-    Restart required
-  </span>
+  <StatusBadge tone="warning">Restart required</StatusBadge>
 );
 
 // Read-only notes for the settings on a tab that only take effect at startup.
@@ -16,18 +16,20 @@ export const RestartNotes: React.FC<{ tab: SettingsTabId }> = ({ tab }) => {
   const settings = restartRequiredSettings(tab);
   if (settings.length === 0) return null;
   return (
-    <ul className="space-y-2 text-sm">
+    <section aria-label="Settings that need a restart" className="mt-6">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-tertiary mb-1">
+        Set at startup
+      </h3>
       {settings.map((setting) => (
-        <li key={setting.id} className="flex flex-wrap items-center gap-2">
-          <span className="font-medium text-primary">{setting.label}</span>
+        <SettingRow
+          key={setting.id}
+          label={setting.label}
+          description={setting.description}
+          control="compact"
+        >
           <RestartRequiredBadge />
-          {setting.description && (
-            <span className="text-secondary text-xs">
-              {setting.description}
-            </span>
-          )}
-        </li>
+        </SettingRow>
       ))}
-    </ul>
+    </section>
   );
 };

@@ -2,11 +2,13 @@ import React, { useCallback, useContext, useEffect, useState } from "react";
 import { Fieldset } from "../forms/Fieldset";
 import { BrowseResponse } from "../../api-types";
 import { APIContext } from "../../context";
-import { BsFolder2Open, BsFolderFill, BsFileEarmark } from "react-icons/bs";
+import { BsFolder2Open, BsFolderFill } from "react-icons/bs";
 import { GoArrowUp } from "react-icons/go";
 import { Spinner } from "../Spinner";
 import { RestartNotes } from "./SettingNotes";
 import { settingLabel } from "./settingsRegistry";
+import { SettingRow } from "../forms/SettingRow";
+import { settingInputClass } from "../forms/settingRowStyles";
 
 export interface FoldersTabProps {
   downloadFolder: string;
@@ -62,7 +64,7 @@ const DirectoryBrowser: React.FC<{
         </span>
         <button
           type="button"
-          className="text-xs px-2 py-1 rounded bg-primary text-white hover:bg-primary/80 cursor-pointer"
+          className="text-xs px-2 py-1 rounded bg-primary-bg text-on-primary hover:bg-primary-bg-hover cursor-pointer focus-ring"
           onClick={() => {
             if (browseData) {
               onSelect(browseData.current);
@@ -90,7 +92,11 @@ const DirectoryBrowser: React.FC<{
           </div>
         )}
 
-        {error && <div className="p-3 text-sm text-error" role="alert">{error}</div>}
+        {error && (
+          <div className="p-3 text-sm text-error" role="alert">
+            {error}
+          </div>
+        )}
 
         {!loading && !error && browseData && (
           <div className="divide-y divide-divider/50">
@@ -141,12 +147,17 @@ const FolderInput: React.FC<{
   const [browserOpen, setBrowserOpen] = useState(false);
 
   return (
-    <div className="flex flex-col gap-2 mb-2" data-setting-id={setting}>
-      <label htmlFor={name}>{settingLabel(setting)}</label>
+    <SettingRow
+      label={settingLabel(setting)}
+      htmlFor={name}
+      description={help}
+      setting={setting}
+      control="wide"
+    >
       <div className="flex gap-2">
         <input
           type="text"
-          className="flex-1 block border border-divider rounded bg-transparent py-1.5 pl-2 focus-ring focus:border-primary sm:leading-6"
+          className={`${settingInputClass} flex-1 font-mono text-sm`}
           id={name}
           name={name}
           placeholder={placeholder}
@@ -155,21 +166,21 @@ const FolderInput: React.FC<{
         />
         <button
           type="button"
-          className="flex items-center gap-1 px-3 py-1.5 border border-divider rounded hover:bg-surface-raised text-secondary hover:text-text transition-colors cursor-pointer"
+          className="flex items-center gap-1 px-3 py-1.5 border border-divider rounded hover:bg-surface-raised text-secondary hover:text-text transition-colors cursor-pointer focus-ring"
           onClick={() => setBrowserOpen(!browserOpen)}
           title="Browse directories"
+          aria-label="Browse directories"
         >
           <BsFolder2Open className="w-4 h-4" />
         </button>
       </div>
-      {help && <div className="text-sm text-secondary">{help}</div>}
       <DirectoryBrowser
         isOpen={browserOpen}
         initialPath={value}
         onSelect={(path) => onChange(path)}
         onClose={() => setBrowserOpen(false)}
       />
-    </div>
+    </SettingRow>
   );
 };
 
@@ -201,9 +212,7 @@ export const FoldersTab: React.FC<FoldersTabProps> = ({
           placeholder="/path/to/completed (optional)"
         />
       </Fieldset>
-      <div className="mt-4 pt-3 border-t border-divider">
-        <RestartNotes tab="folders" />
-      </div>
+      <RestartNotes tab="folders" />
     </div>
   );
 };

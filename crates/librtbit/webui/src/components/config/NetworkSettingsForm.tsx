@@ -4,6 +4,7 @@ import { NetworkConfig, NetworkSettings } from "../../api-types";
 import { FormInput } from "../forms/FormInput";
 import { FormCheckbox } from "../forms/FormCheckbox";
 import { RestartRequiredBadge } from "./SettingNotes";
+import { saveButtonClass } from "../forms/settingRowStyles";
 import {
   listenIpError,
   networkWarnings,
@@ -63,7 +64,9 @@ export const NetworkSettingsForm: React.FC<{
       })
       .catch((err: unknown) =>
         setError(
-          err instanceof Error ? err.message : "The server refused these values.",
+          err instanceof Error
+            ? err.message
+            : "The server refused these values.",
         ),
       )
       .finally(() => setSaving(false));
@@ -116,12 +119,12 @@ export const NetworkSettingsForm: React.FC<{
       )}
       {status === "ignored" && (
         <div className="text-sm text-secondary">
-          Started with --ignore-saved-network: the saved values below are not
-          in use.
+          Started with --ignore-saved-network: the saved values below are not in
+          use.
         </div>
       )}
       {rows.length > 0 && (
-        <table className="text-sm">
+        <table className="text-sm mb-2">
           <thead>
             <tr className="text-secondary">
               <th className="text-left pr-4 font-normal">Setting</th>
@@ -153,6 +156,7 @@ export const NetworkSettingsForm: React.FC<{
             placeholder="::"
             help="IPv4 or IPv6 address for incoming peers. :: listens on every interface."
             onChange={(e) => setIp(e.target.value)}
+            footer={ipError && <span className="text-error">{ipError}</span>}
           />
           <FormInput
             setting="listen-port"
@@ -161,6 +165,13 @@ export const NetworkSettingsForm: React.FC<{
             value={port}
             help="1 to 65535."
             onChange={(e) => setPort(e.target.value)}
+            footer={
+              !portValid && (
+                <span className="text-error">
+                  Enter a port from 1 to 65535.
+                </span>
+              )
+            }
           />
         </>
       )}
@@ -188,12 +199,12 @@ export const NetworkSettingsForm: React.FC<{
           onChange={(e) => setLsd(e.target.checked)}
         />
       )}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-divider">
         <button
           type="button"
           onClick={save}
           disabled={saving || !portValid || ipError !== null}
-          className="px-3 py-1.5 text-sm rounded bg-primary text-white disabled:opacity-50"
+          className={saveButtonClass}
         >
           {saving ? "Saving…" : "Save for next start"}
         </button>
@@ -202,7 +213,7 @@ export const NetworkSettingsForm: React.FC<{
             type="button"
             onClick={useStartupFlags}
             disabled={saving}
-            className="px-3 py-1.5 text-sm rounded border border-divider disabled:opacity-50"
+            className="px-3 py-1.5 text-sm rounded border border-divider text-text hover:bg-surface disabled:opacity-50 cursor-pointer focus-ring"
           >
             Use startup flags
           </button>
@@ -210,15 +221,11 @@ export const NetworkSettingsForm: React.FC<{
         <RestartRequiredBadge />
         {saved && <span className="text-sm text-secondary">{saved}</span>}
       </div>
-      {ipError && <div className="text-sm text-error">{ipError}</div>}
       {warnings.map((warning) => (
         <div key={warning} className="text-sm text-warning">
           {warning}
         </div>
       ))}
-      {!portValid && (
-        <div className="text-sm text-error">Enter a port from 1 to 65535.</div>
-      )}
       {error && <div className="text-sm text-error">{error}</div>}
     </div>
   );
