@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useCallback, useState } from "react";
 import { APIContext } from "../../context";
 import { loopUntilSuccess } from "../../helper/loopUntilSuccess";
 import { useUIStore } from "../../stores/uiStore";
@@ -167,11 +167,10 @@ const DetailPaneContent: React.FC<DetailPaneContentProps> = ({
 
   const statsResponse = torrent?.stats ?? null;
 
-  const logsUrl = API.getStreamLogsUrl();
-  const torrentInfoHash = torrent?.info_hash ?? "";
-  const logFilter = useMemo(
-    () => ({ id: torrentId, infoHash: torrentInfoHash }),
-    [torrentId, torrentInfoHash],
+  const pollTorrentLogs = useCallback(
+    (lastKnownId: number | undefined) =>
+      API.getTorrentLogs(torrentId, lastKnownId),
+    [API, torrentId],
   );
 
   return (
@@ -193,11 +192,7 @@ const DetailPaneContent: React.FC<DetailPaneContentProps> = ({
       {activeTab === "speed" && <SpeedTab torrent={torrent ?? null} />}
       {activeTab === "logs" && (
         <div className="h-full p-2">
-          {logsUrl ? (
-            <LogStream url={logsUrl} maxLines={500} torrentFilter={logFilter} />
-          ) : (
-            <p className="text-tertiary p-3">Log streaming not available</p>
-          )}
+          <LogStream poll={pollTorrentLogs} maxLines={1000} />
         </div>
       )}
     </>

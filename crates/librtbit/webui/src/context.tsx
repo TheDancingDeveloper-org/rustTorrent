@@ -32,6 +32,9 @@ export const APIContext = createContext<RtbitAPI>({
   getTorrentStats: () => {
     throw new Error("Function not implemented.");
   },
+  getTorrentLogs: () => {
+    throw new Error("Function not implemented.");
+  },
   getTrackerStatus: () => {
     throw new Error("Function not implemented.");
   },

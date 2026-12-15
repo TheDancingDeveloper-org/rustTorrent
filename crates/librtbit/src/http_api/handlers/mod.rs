@@ -19,6 +19,8 @@ pub(crate) mod remote_add_guard_tests;
 pub(crate) mod rss;
 pub(crate) mod speed;
 pub(crate) mod streaming;
+#[cfg(all(test, feature = "tracing-subscriber-utils"))]
+mod torrent_logs_tests;
 pub(crate) mod torrents;
 
 use std::sync::Arc;
@@ -81,6 +83,7 @@ fn api_listing() -> serde_json::Value {
             "GET /torrents/{id_or_infohash}/playlist": "Generate M3U8 playlist for this torrent",
             "GET /torrents/{id_or_infohash}/stats/v1": "Torrent stats",
             "GET /torrents/{id_or_infohash}/trackers": "Per-tracker announce status",
+            "GET /torrents/{id_or_infohash}/logs": "Recent log lines of this torrent (?last_known_id=N for newer ones)",
             "GET /torrents/{id_or_infohash}/web_seeds": "Web seed URLs",
             "GET /torrents/{id_or_infohash}/peer_stats": "Per peer stats",
             "GET /torrents/{id_or_infohash}/peer_stats/prometheus": "Per peer stats in prometheus format",
@@ -169,6 +172,7 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/torrents/{id}/stats", get(torrents::h_torrent_stats_v0))
         .route("/torrents/{id}/stats/v1", get(torrents::h_torrent_stats_v1))
         .route("/torrents/{id}/trackers", get(torrents::h_torrent_trackers))
+        .route("/torrents/{id}/logs", get(torrents::h_torrent_logs))
         .route(
             "/torrents/{id}/web_seeds",
             get(torrents::h_torrent_web_seeds),

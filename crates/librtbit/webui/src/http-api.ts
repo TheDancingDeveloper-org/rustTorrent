@@ -36,6 +36,7 @@ import {
   TorrentDetails,
   TorrentLimits,
   TorrentStats,
+  TorrentLogLine,
   TrackerStatusResponse,
   WebSeedEntry,
 } from "./api-types";
@@ -259,6 +260,14 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
   },
   getTrackerStatus: (index: number): Promise<TrackerStatusResponse> => {
     return makeRequest("GET", `/torrents/${index}/trackers`);
+  },
+  getTorrentLogs: (
+    index: number,
+    lastKnownId?: number,
+  ): Promise<TorrentLogLine[]> => {
+    const query =
+      lastKnownId === undefined ? "" : `?last_known_id=${lastKnownId}`;
+    return makeRequest("GET", `/torrents/${index}/logs${query}`);
   },
   getWebSeeds: (index: number): Promise<WebSeedEntry[]> => {
     return makeRequest("GET", `/torrents/${index}/web_seeds`);

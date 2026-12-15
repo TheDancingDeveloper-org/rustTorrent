@@ -12,34 +12,18 @@ import { openLogStream } from "../helper/logStreamRequest";
 import { authedFetch } from "../http-api";
 import debounce from "lodash.debounce";
 import { LogLine } from "./LogLine";
-import { JSONLogLine } from "../api-types";
+import { JSONLogLine, TorrentLogLine } from "../api-types";
+import { pollTorrentLogs } from "../helper/torrentLogPoll";
 import { Virtuoso } from "react-virtuoso";
 
 interface LogStreamProps {
-  url: string;
+  /** Stream the server log (`/stream_logs`). */
+  url?: string | null;
+  /** Poll a torrent's own log (`/torrents/{id}/logs`) instead of streaming.
+   * Changing it restarts the view. */
+  poll?: (lastKnownId: number | undefined) => Promise<TorrentLogLine[]>;
   maxLines?: number;
-  /** When set, only show lines belonging to this torrent (matched via
-   * tracing spans `torrent{id=...}` or an `info_hash` span/field). */
-  torrentFilter?: { id: number; infoHash: string };
 }
-
-const lineMatchesTorrent = (
-  line: JSONLogLine,
-  content: string,
-  filter: { id: number; infoHash: string },
-): boolean => {
-  const spans = [...(line.spans ?? []), ...(line.span ? [line.span] : [])];
-  for (const span of spans) {
-    if (span.name === "torrent" && Number(span.id) === filter.id) {
-      return true;
-    }
-  }
-  // Tracker/DHT/magnet spans carry info_hash rather than the torrent id
-  return (
-    filter.infoHash.length > 0 &&
-    content.toLowerCase().includes(filter.infoHash.toLowerCase())
-  );
-};
 
 export interface Line {
   id: number;
@@ -175,8 +159,8 @@ const streamLogs = (
 
 export const LogStream: React.FC<LogStreamProps> = ({
   url,
+  poll,
   maxLines,
-  torrentFilter,
 }) => {
   const [logLines, setLogLines] = useState<Line[]>([]);
   const [error, setError] = useState<ErrorWithLabel | null>(null);
@@ -198,7 +182,7 @@ export const LogStream: React.FC<LogStreamProps> = ({
   }, []);
 
   const addLine = useCallback(
-    (text: string) => {
+    (text: string, parsed?: JSONLogLine) => {
       setLogLines((logLines: Line[]) => {
         const nextLineId = logLines.length == 0 ? 0 : logLines[0].id + 1;
         // Read filterRegex.current inside the state updater to avoid stale closure
@@ -208,7 +192,7 @@ export const LogStream: React.FC<LogStreamProps> = ({
           {
             id: nextLineId,
             content: text,
-            parsed: JSON.parse(text) as JSONLogLine,
+            parsed: parsed ?? (JSON.parse(text) as JSONLogLine),
             show: currentFilter ? !!text.match(currentFilter) : true,
           },
           ...logLines.slice(0, maxL - 1),
@@ -247,19 +231,41 @@ export const LogStream: React.FC<LogStreamProps> = ({
   useEffect(() => updateFilter.cancel, []);
 
   useEffect(() => {
-    return streamLogs(url, (line) => addLineRef.current(line), setError);
-  }, [url]);
+    setLogLines([]);
+    if (poll) {
+      return pollTorrentLogs({
+        fetchLines: poll,
+        onLines: (lines) => {
+          setError(null);
+          for (const line of lines) {
+            const parsed: JSONLogLine = {
+              ...line,
+              span: line.spans[line.spans.length - 1],
+            };
+            addLineRef.current(JSON.stringify(line), parsed);
+          }
+        },
+        onError: (e) =>
+          setError({
+            text: "error fetching torrent logs",
+            details: { text: String((e as { text?: string })?.text ?? e) },
+          }),
+      });
+    }
+    if (url) {
+      return streamLogs(url, (line) => addLineRef.current(line), setError);
+    }
+    setError({ text: "log view not available" });
+  }, [url, poll]);
 
   const filteredLines = useMemo(
     () =>
       logLines.filter(
         (line) =>
           line.show &&
-          enabledLevels.has(line.parsed.level) &&
-          (!torrentFilter ||
-            lineMatchesTorrent(line.parsed, line.content, torrentFilter)),
+          enabledLevels.has(line.parsed.level),
       ),
-    [logLines, enabledLevels, torrentFilter],
+    [logLines, enabledLevels],
   );
 
   const copyLogs = useCallback(() => {
@@ -331,8 +337,7 @@ export const LogStream: React.FC<LogStreamProps> = ({
 
       {/* Info line */}
       <div className="text-xs text-tertiary mb-1">
-        Showing {filteredLines.length} of {logLines.length} lines (last {maxL}{" "}
-        since window opened)
+        Showing {filteredLines.length} of {logLines.length} lines (last {maxL})
       </div>
 
       {/* Virtualized log output */}

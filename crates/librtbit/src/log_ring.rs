@@ -4,9 +4,12 @@
 //! API can serve recent history (WebUI API v2 `log/main` and `log/peers`)
 //! instead of only a live stream. Ids increase monotonically for the life of
 //! the process, so a client polls with the last id it has seen.
+//!
+//! [`torrent_logs`] keeps a separate bounded ring per torrent, fed by the
+//! per-torrent tracing layer, for the WebUI's per-torrent Logs tab.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     net::IpAddr,
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
@@ -14,6 +17,8 @@ use std::{
 
 use parking_lot::Mutex;
 use serde::Serialize;
+
+use crate::session::TorrentId;
 
 /// Entries kept per ring; the oldest are dropped first.
 pub const DEFAULT_CAPACITY: usize = 1000;
@@ -168,6 +173,75 @@ pub fn global() -> &'static LogRing {
     RING.get_or_init(|| LogRing::new(DEFAULT_CAPACITY))
 }
 
+/// Entries kept per torrent; the oldest are dropped first.
+pub const TORRENT_LOG_CAPACITY: usize = 1000;
+
+/// One log line captured for a torrent. Shaped like a line of the
+/// `/stream_logs` JSON stream, plus an `id` to poll from.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TorrentLogEntry {
+    pub id: u64,
+    /// RFC 3339, UTC.
+    pub timestamp: String,
+    /// `TRACE`, `DEBUG`, `INFO`, `WARN` or `ERROR`.
+    pub level: String,
+    pub target: String,
+    /// The event's fields; the text is under `message`.
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    /// The enclosing spans, root first: each span's fields plus its `name`.
+    pub spans: Vec<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Bounded log history per torrent.
+pub struct TorrentLogs {
+    torrents: Mutex<HashMap<TorrentId, Ring<TorrentLogEntry>>>,
+    capacity: usize,
+}
+
+impl TorrentLogs {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            torrents: Mutex::new(HashMap::new()),
+            capacity,
+        }
+    }
+
+    /// Append an entry; `make` gets the entry's id.
+    pub fn push(&self, torrent: TorrentId, make: impl FnOnce(u64) -> TorrentLogEntry) {
+        self.torrents
+            .lock()
+            .entry(torrent)
+            .or_insert_with(|| Ring::new(self.capacity))
+            .push(make);
+    }
+
+    /// Entries of `torrent` newer than `after` (all when `None`).
+    pub fn since(&self, torrent: TorrentId, after: Option<u64>) -> Vec<TorrentLogEntry> {
+        self.torrents
+            .lock()
+            .get(&torrent)
+            .map(|ring| {
+                ring.entries
+                    .iter()
+                    .filter(|e| after.is_none_or(|after| e.id > after))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Forget a torrent's history (it was removed, or its id is reused).
+    pub fn remove(&self, torrent: TorrentId) {
+        self.torrents.lock().remove(&torrent);
+    }
+}
+
+/// The process-wide per-torrent rings fed by the tracing subscriber.
+pub fn torrent_logs() -> &'static TorrentLogs {
+    static LOGS: OnceLock<TorrentLogs> = OnceLock::new();
+    LOGS.get_or_init(|| TorrentLogs::new(TORRENT_LOG_CAPACITY))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +290,35 @@ mod tests {
         assert_eq!(peers[0].id, 0);
         assert_eq!(peers[0].ip, "10.0.0.1");
         assert!(peers[0].blocked);
+    }
+
+    fn entry(id: u64, message: &str) -> TorrentLogEntry {
+        let mut fields = serde_json::Map::new();
+        fields.insert("message".into(), message.into());
+        TorrentLogEntry {
+            id,
+            timestamp: String::new(),
+            level: "INFO".into(),
+            target: "t".into(),
+            fields,
+            spans: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn torrent_rings_are_bounded_and_separate() {
+        let logs = TorrentLogs::new(2);
+        for i in 0..3 {
+            logs.push(1, |id| entry(id, &format!("a{i}")));
+        }
+        logs.push(2, |id| entry(id, "b"));
+        let one = logs.since(1, None);
+        assert_eq!(one.iter().map(|e| e.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(one[0].fields["message"], "a1");
+        assert_eq!(logs.since(1, Some(1)).len(), 1);
+        assert_eq!(logs.since(2, None).len(), 1);
+        assert!(logs.since(3, None).is_empty());
+        logs.remove(1);
+        assert!(logs.since(1, None).is_empty());
     }
 }
