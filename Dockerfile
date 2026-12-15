@@ -10,15 +10,27 @@ WORKDIR /src/
 
 ENV OPENSSL_STATIC=1
 
+# cargo-auditable embeds the dependency tree in the binary (.dep-v0 section) so
+# Trivy and secscan can report Rust crate CVEs for /bin/rtbit (WI-5589).
+ARG CARGO_AUDITABLE_VERSION=0.7.8
+RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
+    --mount=type=cache,target=/usr/local/cargo/registry/index \
+    cargo install cargo-auditable --version "${CARGO_AUDITABLE_VERSION}" --locked
+
 RUN --mount=type=cache,target=/usr/local/cargo/git/db \
     --mount=type=cache,target=/usr/local/cargo/registry/cache \
     --mount=type=cache,target=/usr/local/cargo/registry/index \
-    cargo build --profile release-github && \
+    cargo auditable build --profile release-github && \
     cp target/release-github/rtbit /bin/rtbit
 
 # ---
 
-FROM lscr.io/linuxserver/baseimage-alpine:3.21
+# Alpine 3.24, pinned by multi-arch index digest (linuxserver build dc54c405-ls22,
+# 2026-12-13). 3.21 is end of life (WI-5589). Bump the tag and digest together.
+FROM lscr.io/linuxserver/baseimage-alpine:3.24@sha256:50c6db7f3c8b72324a111b25134c00aef9ffb446409ca9583d693b477b9a0c3f
+
+# Pick up security fixes published after the base image was built.
+RUN apk upgrade --no-cache
 
 LABEL org.opencontainers.image.source="https://github.com/TheDancingDeveloper-org/rustTorrent"
 LABEL org.opencontainers.image.url="https://github.com/TheDancingDeveloper-org/rustTorrent"
