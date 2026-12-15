@@ -26,3 +26,14 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  - package-ecosystem: docker
+    directories:
+      - "/"
+      - "/benchv2"
+      - "/benchv2/seeder"
+      - "/website"
+    schedule:
+      interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
