@@ -26,7 +26,7 @@ jobs:
     # Fork pull requests must not reach self-hosted runners. Every other job
     # needs this one, so skipping it here skips the whole fork run.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ci-small
+    runs-on: [self-hosted, ci-small]
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
       rust_full: ${{ steps.classify.outputs.rust_full }}
@@ -208,7 +208,7 @@ jobs:
   webui:
     needs: changes
     if: needs.changes.outputs.webui == 'true'
-    runs-on: [rust-unpriv]
+    runs-on: [self-hosted, rust-unpriv]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -263,7 +263,7 @@ jobs:
   website:
     needs: changes
     if: needs.changes.outputs.website == 'true'
-    runs-on: ci-small
+    runs-on: [self-hosted, ci-small]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: ci/tasks/website-check
