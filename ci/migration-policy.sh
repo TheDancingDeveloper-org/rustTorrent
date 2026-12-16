@@ -56,8 +56,9 @@ for path in sorted(pathlib.Path('.github/workflows').glob('*.y*ml')):
         if not re.match(r'^\s*runs-on\s*:', line, re.I):
             continue
         selected = values(number)
-        if not any(value.lower() == 'self-hosted' for value in selected):
-            print(f'{path}:{number + 1}: runner selection is not explicitly self-hosted', file=sys.stderr)
+        approved = {'self-hosted', 'ci-small', 'rust-unpriv', 'rust-heavy'}
+        if not any(value.lower() in approved for value in selected):
+            print(f'{path}:{number + 1}: runner selection is not explicitly self-hosted or an approved ARC scale-set name', file=sys.stderr)
             failed = True
         if any('${{' in value for value in selected):
             print(f'{path}:{number + 1}: dynamic runner selection requires explicit review', file=sys.stderr)
