@@ -74,5 +74,5 @@ signal-hook.workspace = true
 futures.workspace = true
 tempfile.workspace = true
 rtbit-client = { path = "../rtbit-client" }
-sha1 = "0.10"
-sha2 = "0.10"
+sha1 = "0.11"
+sha2 = "0.11"
