@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   resolve:
-    runs-on: [self-hosted, linux]
+    runs-on: ci-small
     outputs:
       beta_tag: ${{ steps.v.outputs.beta_tag }}
       stable_tag: ${{ steps.v.outputs.stable_tag }}
@@ -103,7 +103,7 @@ jobs:
     needs: [resolve, promote-image]
     permissions:
       contents: write
-    runs-on: [self-hosted, linux]
+    runs-on: ci-small
     env:
       STABLE: ${{ needs.resolve.outputs.stable_tag }}
       SHA: ${{ needs.resolve.outputs.sha }}
