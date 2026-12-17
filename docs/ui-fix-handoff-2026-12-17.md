@@ -115,8 +115,8 @@ Two cross-package edits need care:
   button on a coarse pointer (P1-4).
 - Re-take the screenshot set with `AUDIT_CAPTURE_DIR=… npx playwright test
   audit-capture` into `design/audits/<date>/`, and write the verification
-  doc. This audit has no capture of its own (the pod could not launch a
-  browser), so compare against `design/audits/2026-10-20/`.
+  doc. Compare against `design/audits/2026-12-17/`, the capture before these
+  fixes. Add mock log data so the `06-logs` views show log lines (P1-3).
 
 ## For every package
 
