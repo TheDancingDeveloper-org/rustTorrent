@@ -1,4 +1,4 @@
-FROM alpine:3.23
+FROM alpine:3.24
 RUN apk add --no-cache transmission-daemon curl
 RUN mkdir -p /config /data/testdata /data/torrents
 COPY settings.json /config/settings.json
