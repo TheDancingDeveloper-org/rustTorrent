@@ -10,8 +10,6 @@ name: Compat nightly
 # The in-process replay of the same fixtures runs per-PR with the unit tests.
 
 on:
-  schedule:
-    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       rtbit_image:

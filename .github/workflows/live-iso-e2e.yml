@@ -8,8 +8,6 @@ name: Live ISO E2E
 # RTBIT_E2E_LIVE_ISOS is unset.
 
 on:
-  schedule:
-    - cron: '43 4 * * *'
   workflow_dispatch:
     inputs:
       full:
