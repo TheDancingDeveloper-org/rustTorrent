@@ -1670,10 +1670,9 @@ async fn tag_endpoints_drive_backend_tags() {
                 tag: Some(tag),
                 ..Default::default()
             };
-            let response =
-                h_torrents_info(axum::extract::State(state), axum::extract::Query(query))
-                    .await
-                    .into_response();
+            let response = h_torrents_info(axum::extract::State(state), super::QbitParams(query))
+                .await
+                .into_response();
             let body = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .unwrap();
@@ -2069,7 +2068,7 @@ async fn torrentcreator_failed_task_and_unknown_ids() {
 
     let file = h_torrentcreator_torrent_file(
         axum::extract::State(state.clone()),
-        axum::extract::Query(RequiredTaskIdQuery {
+        super::QbitParams(RequiredTaskIdQuery {
             task_id: id.clone(),
         }),
     )
@@ -2077,7 +2076,7 @@ async fn torrentcreator_failed_task_and_unknown_ids() {
     assert_eq!(file.status(), StatusCode::CONFLICT);
     let unknown = h_torrentcreator_torrent_file(
         axum::extract::State(state.clone()),
-        axum::extract::Query(RequiredTaskIdQuery {
+        super::QbitParams(RequiredTaskIdQuery {
             task_id: "nope".into(),
         }),
     )
@@ -2279,7 +2278,7 @@ async fn free_space_at_path_answers_only_under_download_roots() {
         async move {
             h_app_get_free_space_at_path(
                 axum::extract::State(state),
-                axum::extract::Query(FreeSpaceQuery { path }),
+                super::QbitParams(FreeSpaceQuery { path }),
             )
             .await
         }
@@ -3171,4 +3170,202 @@ fn add_extras_parse_every_field() {
     assert_eq!(extras.download_path.as_deref(), Some("/dl"));
     assert_eq!(extras.use_download_path, Some(true));
     assert_eq!(extras.cookie.as_deref(), Some("uid=1"));
+}
+
+/// Send one request through the compat router and return its status and body.
+async fn route_request(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    form: Option<&str>,
+    sid: Option<&str>,
+) -> (StatusCode, Bytes) {
+    let mut request = http::Request::builder().method(method).uri(uri);
+    if form.is_some() {
+        request = request.header("content-type", "application/x-www-form-urlencoded");
+    }
+    if let Some(sid) = sid {
+        request = request.header(http::header::COOKIE, format!("SID={sid}"));
+    }
+    let request = request
+        .body(axum::body::Body::from(form.unwrap_or_default().to_owned()))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, body)
+}
+
+fn info_hashes(body: &[u8]) -> Vec<String> {
+    let list: Vec<serde_json::Value> = serde_json::from_slice(body).unwrap();
+    list.iter()
+        .map(|t| t["hash"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Some clients (cross-seed 6.13.7) send every call as a POST with the
+/// parameters in a form body. Each read endpoint must answer such a POST
+/// exactly as it answers the matching GET with a query string.
+#[tokio::test]
+async fn read_endpoints_accept_post_with_form_params() {
+    let (state, session, output) = qbit_state().await;
+    let a = add_paused_torrent(&session, &output, 0x31).await;
+    let b = add_paused_torrent(&session, &output, 0x32).await;
+    let (ha, hb) = (a.info_hash().as_string(), b.info_hash().as_string());
+    let router = super::make_qbit_router(state.api_state.clone());
+
+    let (status, _) = route_request(
+        &router,
+        "POST",
+        "/torrents/createCategory",
+        Some("category=tv&savePath="),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = route_request(
+        &router,
+        "POST",
+        "/torrents/setCategory",
+        Some(&format!("hashes={hb}&category=tv")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Endpoints whose whole body is stable between two calls.
+    let exact = [
+        ("/app/version", String::new()),
+        ("/app/webapiVersion", String::new()),
+        ("/app/buildInfo", String::new()),
+        ("/app/preferences", String::new()),
+        ("/app/defaultSavePath", String::new()),
+        ("/torrents/categories", String::new()),
+        ("/torrents/tags", String::new()),
+        ("/torrents/files", format!("hash={ha}")),
+        ("/torrents/trackers", format!("hash={ha}")),
+        ("/torrents/webseeds", format!("hash={ha}")),
+        ("/torrents/pieceStates", format!("hash={ha}")),
+    ];
+    for (path, params) in &exact {
+        let (get_status, get_body) =
+            route_request(&router, "GET", &format!("{path}?{params}"), None, None).await;
+        let (post_status, post_body) =
+            route_request(&router, "POST", path, Some(params), None).await;
+        assert_eq!(get_status, StatusCode::OK, "GET {path}");
+        assert_eq!(post_status, StatusCode::OK, "POST {path}");
+        assert_eq!(post_body, get_body, "POST {path} differs from GET");
+    }
+
+    // torrents/info: the form parameters must filter just like the query.
+    for (params, expected) in [
+        (String::new(), vec![ha.clone(), hb.clone()]),
+        (format!("hashes={ha}"), vec![ha.clone()]),
+        ("category=tv".to_owned(), vec![hb.clone()]),
+        ("filter=stopped&category=tv".to_owned(), vec![hb.clone()]),
+        ("filter=downloading".to_owned(), vec![]),
+    ] {
+        let (get_status, get_body) = route_request(
+            &router,
+            "GET",
+            &format!("/torrents/info?{params}"),
+            None,
+            None,
+        )
+        .await;
+        let (post_status, post_body) =
+            route_request(&router, "POST", "/torrents/info", Some(&params), None).await;
+        assert_eq!(get_status, StatusCode::OK, "GET info?{params}");
+        assert_eq!(post_status, StatusCode::OK, "POST info {params}");
+        let mut get_hashes = info_hashes(&get_body);
+        let mut post_hashes = info_hashes(&post_body);
+        get_hashes.sort();
+        post_hashes.sort();
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(get_hashes, expected, "GET info?{params}");
+        assert_eq!(post_hashes, expected, "POST info {params}");
+    }
+
+    // Remaining reads answer a POST too (their bodies carry timestamps or ids).
+    for (path, params) in [
+        ("/torrents/properties", format!("hash={ha}")),
+        ("/transfer/info", String::new()),
+        ("/sync/maindata", "rid=0".to_owned()),
+        ("/sync/torrentPeers", format!("hash={ha}&rid=0")),
+        ("/torrents/count", String::new()),
+    ] {
+        let (status, _) = route_request(&router, "POST", path, Some(&params), None).await;
+        assert_eq!(status, StatusCode::OK, "POST {path}");
+    }
+
+    // A missing required parameter is still a 400 on POST, as on GET, and a
+    // form field overrides the same key in the query string.
+    let (status, _) = route_request(&router, "POST", "/torrents/files", Some(""), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = route_request(
+        &router,
+        "POST",
+        "/torrents/info?hashes=0000000000000000000000000000000000000000",
+        Some(&format!("hashes={ha}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info_hashes(&body), vec![ha.clone()]);
+}
+
+/// A POST to a read endpoint goes through the same SID-cookie check as a GET.
+#[tokio::test]
+async fn read_endpoint_post_still_requires_a_session() {
+    let (_state, session, _output) = qbit_state().await;
+    let api = Api::new(
+        session,
+        None,
+        #[cfg(feature = "tracing-subscriber-utils")]
+        None,
+    );
+    let router = super::make_qbit_router(Arc::new(HttpApi::new(
+        api,
+        Some(HttpApiOptions {
+            basic_auth: Some(("admin".into(), "secret".into())),
+            ..Default::default()
+        }),
+    )));
+
+    for path in ["/app/version", "/app/preferences", "/torrents/info"] {
+        for method in ["GET", "POST"] {
+            let (status, body) =
+                route_request(&router, method, path, Some("filter=all"), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+            assert_eq!(&body[..], b"Not authenticated", "{method} {path}");
+        }
+        let (status, _) =
+            route_request(&router, "POST", path, Some("filter=all"), Some("bogus")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "POST {path} with a bad SID");
+    }
+
+    // With a valid session the same POST succeeds.
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(axum::body::Body::from("username=admin&password=secret"))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response.headers()[http::header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let sid = cookie
+        .split(';')
+        .next()
+        .and_then(|c| c.strip_prefix("SID="))
+        .unwrap();
+    let (status, body) = route_request(&router, "POST", "/app/version", None, Some(sid)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.starts_with(b"v"), "{body:?}");
 }

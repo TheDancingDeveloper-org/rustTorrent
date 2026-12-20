@@ -43,7 +43,7 @@ pub(super) struct SyncQuery {
 /// it (see `qbit_sync`).
 pub(super) async fn h_sync_maindata(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<SyncQuery>,
+    QbitParams(query): QbitParams<SyncQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let now = now_unix();
@@ -168,7 +168,7 @@ pub(super) struct SyncPeersQuery {
 /// (no GeoIP database) and is reported empty.
 pub(super) async fn h_sync_torrent_peers(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<SyncPeersQuery>,
+    QbitParams(query): QbitParams<SyncPeersQuery>,
 ) -> Response {
     let api = &state.api_state.api;
     let Ok(idx) = TorrentIdOrHash::parse(&query.hash) else {

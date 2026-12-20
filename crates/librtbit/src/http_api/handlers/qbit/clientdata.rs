@@ -92,7 +92,7 @@ pub(super) struct ClientDataLoadQuery {
 
 pub(super) async fn h_clientdata_load(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<ClientDataLoadQuery>,
+    QbitParams(query): QbitParams<ClientDataLoadQuery>,
 ) -> Response {
     let keys: Vec<String> = match query.keys.as_deref() {
         None | Some("") => Vec::new(),

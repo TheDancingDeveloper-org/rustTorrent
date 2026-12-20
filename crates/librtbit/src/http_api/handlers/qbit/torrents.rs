@@ -322,7 +322,7 @@ pub(super) fn apply_offset_limit<T>(
 
 pub(super) async fn h_torrents_info(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<TorrentsInfoQuery>,
+    QbitParams(query): QbitParams<TorrentsInfoQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let now = now_unix();
@@ -467,7 +467,7 @@ pub(super) fn torrent_file_metadata(torrent_bytes: &[u8]) -> TorrentFileMetadata
 
 pub(super) async fn h_torrents_properties(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashQuery>,
+    QbitParams(query): QbitParams<HashQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let idx = match TorrentIdOrHash::parse(&query.hash) {
@@ -603,7 +603,7 @@ pub(super) async fn h_torrents_properties(
 
 pub(super) async fn h_torrents_files(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashQuery>,
+    QbitParams(query): QbitParams<HashQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let idx = match TorrentIdOrHash::parse(&query.hash) {
@@ -740,7 +740,7 @@ pub(super) fn qbit_tracker_info(t: tracker_comms::TrackerStatus) -> QbitTrackerI
 
 pub(super) async fn h_torrents_trackers(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashQuery>,
+    QbitParams(query): QbitParams<HashQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let idx = match TorrentIdOrHash::parse(&query.hash) {
@@ -762,7 +762,7 @@ pub(super) async fn h_torrents_trackers(
 
 pub(super) async fn h_torrents_piece_states(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashQuery>,
+    QbitParams(query): QbitParams<HashQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let idx = match TorrentIdOrHash::parse(&query.hash) {
@@ -778,7 +778,7 @@ pub(super) async fn h_torrents_piece_states(
 
 pub(super) async fn h_torrents_piece_availability(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashQuery>,
+    QbitParams(query): QbitParams<HashQuery>,
 ) -> impl IntoResponse {
     let idx = match TorrentIdOrHash::parse(&query.hash) {
         Ok(idx) => idx,
@@ -792,7 +792,7 @@ pub(super) async fn h_torrents_piece_availability(
 
 pub(super) async fn h_torrents_piece_hashes(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashQuery>,
+    QbitParams(query): QbitParams<HashQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let idx = match TorrentIdOrHash::parse(&query.hash) {
@@ -838,7 +838,7 @@ pub(super) async fn h_torrents_count(State(state): State<Arc<QbitState>>) -> imp
 /// `torrents/export` — return the raw `.torrent` file bytes for one torrent.
 pub(super) async fn h_torrents_export(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashQuery>,
+    QbitParams(query): QbitParams<HashQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let idx = match TorrentIdOrHash::parse(&query.hash) {
@@ -863,7 +863,7 @@ pub(super) struct QbitWebSeed {
 
 pub(super) async fn h_torrents_webseeds(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashQuery>,
+    QbitParams(query): QbitParams<HashQuery>,
 ) -> impl IntoResponse {
     let api = &state.api_state.api;
     let idx = match TorrentIdOrHash::parse(&query.hash) {

@@ -373,7 +373,7 @@ pub(super) struct OptionalTaskIdQuery {
 
 pub(super) async fn h_torrentcreator_status(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<OptionalTaskIdQuery>,
+    QbitParams(query): QbitParams<OptionalTaskIdQuery>,
 ) -> axum::response::Response {
     if !query.task_id.is_empty() {
         return match state.creator.get(&query.task_id) {
@@ -400,7 +400,7 @@ pub(super) struct RequiredTaskIdQuery {
 
 pub(super) async fn h_torrentcreator_torrent_file(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<RequiredTaskIdQuery>,
+    QbitParams(query): QbitParams<RequiredTaskIdQuery>,
 ) -> axum::response::Response {
     if query.task_id.is_empty() {
         return qbit_error(StatusCode::BAD_REQUEST, "taskID is required");
