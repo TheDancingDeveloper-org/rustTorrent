@@ -255,6 +255,7 @@ pub async fn read_capped(mut response: Response, max_bytes: usize) -> anyhow::Re
 }
 
 /// [`fetch_bytes`] with extra request headers; see [`get_with_headers`].
+#[cfg(feature = "rss")]
 pub async fn fetch_bytes_with_headers(
     url: &str,
     headers: &[(String, String)],
@@ -277,6 +278,7 @@ pub async fn fetch_bytes(url: &str, limits: &FetchLimits) -> anyhow::Result<Vec<
 }
 
 /// [`fetch_bytes`] sending `cookie` as the `Cookie` header to the URL's host.
+#[cfg(any(feature = "http-api", test))]
 pub async fn fetch_bytes_with_cookie(
     url: &str,
     limits: &FetchLimits,

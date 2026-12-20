@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -155,6 +155,7 @@ pub(crate) fn clean_list(items: Vec<String>) -> Vec<String> {
 }
 
 /// Validate a list from the API. Errors name the first bad entry.
+#[cfg(feature = "http-api")]
 pub fn validate_excluded_names(items: Vec<String>) -> anyhow::Result<Vec<String>> {
     let items = clean_list(items);
     if items.len() > MAX_LIST_ENTRIES {
@@ -167,7 +168,10 @@ pub fn validate_excluded_names(items: Vec<String>) -> anyhow::Result<Vec<String>
 }
 
 /// Validate a tracker list from the API: each entry must be an http(s) or udp URL.
+#[cfg(any(feature = "http-api", test))]
 pub fn validate_auto_trackers(items: Vec<String>) -> anyhow::Result<Vec<String>> {
+    use anyhow::Context;
+
     let items = clean_list(items);
     if items.len() > MAX_LIST_ENTRIES {
         bail!("at most {MAX_LIST_ENTRIES} trackers");

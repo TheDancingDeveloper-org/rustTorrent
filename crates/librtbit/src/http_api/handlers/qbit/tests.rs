@@ -3369,3 +3369,72 @@ async fn read_endpoint_post_still_requires_a_session() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.starts_with(b"v"), "{body:?}");
 }
+
+/// Edge cases of a POST to a read endpoint: how the body is read, the body
+/// cap, and the cross-origin check.
+#[tokio::test]
+async fn read_endpoint_post_body_handling() {
+    let (state, session, output) = qbit_state().await;
+    let a = add_paused_torrent(&session, &output, 0x41).await;
+    let _b = add_paused_torrent(&session, &output, 0x42).await;
+    let ha = a.info_hash().as_string();
+    let router = super::make_qbit_router(state.api_state.clone());
+    let post = |content_type: Option<&str>, origin: Option<&str>, body: Vec<u8>| {
+        let mut request = http::Request::builder()
+            .method("POST")
+            .uri("/torrents/info")
+            .header(http::header::HOST, "10.0.0.2:3030");
+        if let Some(content_type) = content_type {
+            request = request.header(http::header::CONTENT_TYPE, content_type);
+        }
+        if let Some(origin) = origin {
+            request = request.header(http::header::ORIGIN, origin);
+        }
+        let request = request.body(axum::body::Body::from(body)).unwrap();
+        let router = router.clone();
+        async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, body)
+        }
+    };
+
+    // A body with no content type is read as a form.
+    let (status, body) = post(None, None, format!("hashes={ha}").into_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info_hashes(&body), vec![ha.clone()]);
+
+    // A JSON body is not a form: it is ignored and no filter applies.
+    let json = format!(r#"{{"hashes":"{ha}"}}"#).into_bytes();
+    let (status, body) = post(Some("application/json"), None, json).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info_hashes(&body).len(), 2);
+
+    // The content type's parameters and case don't matter.
+    let (status, body) = post(
+        Some("Application/X-WWW-Form-Urlencoded; charset=UTF-8"),
+        None,
+        format!("hashes={ha}").into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info_hashes(&body), vec![ha.clone()]);
+
+    // A body over the 1 MiB cap is refused.
+    let mut big = format!("hashes={ha}&pad=").into_bytes();
+    big.resize((1 << 20) + 1, b'a');
+    let (status, _) = post(Some("application/x-www-form-urlencoded"), None, big).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // A cross-origin POST to a read route is refused like one to a write route.
+    let (status, _) = post(
+        Some("application/x-www-form-urlencoded"),
+        Some("https://evil.example"),
+        format!("hashes={ha}").into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
