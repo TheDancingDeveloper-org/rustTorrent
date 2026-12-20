@@ -28,7 +28,7 @@ pub(super) struct NetworkInterfaceQuery {
 }
 
 pub(super) async fn h_app_network_interface_address_list(
-    Query(query): Query<NetworkInterfaceQuery>,
+    QbitParams(query): QbitParams<NetworkInterfaceQuery>,
 ) -> axum::response::Response {
     let interfaces = match NetworkInterface::show() {
         Ok(interfaces) => interfaces,
@@ -125,7 +125,7 @@ pub(super) struct FreeSpaceQuery {
 /// 400, so the endpoint cannot probe the rest of the filesystem.
 pub(super) async fn h_app_get_free_space_at_path(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<FreeSpaceQuery>,
+    QbitParams(query): QbitParams<FreeSpaceQuery>,
 ) -> axum::response::Response {
     let api = &state.api_state.api;
     let path = std::path::Path::new(&query.path);

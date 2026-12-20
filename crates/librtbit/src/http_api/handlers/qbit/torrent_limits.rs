@@ -71,7 +71,7 @@ pub(super) fn parse_torrent_limit(limit: i64) -> Option<NonZeroU32> {
 
 pub(super) async fn h_torrents_download_limit(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashesQuery>,
+    QbitParams(query): QbitParams<HashesQuery>,
 ) -> impl IntoResponse {
     let map = torrent_limit_map(&state.api_state.api, &query.hashes, |c| c.download_bps);
     axum::Json(map)
@@ -79,7 +79,7 @@ pub(super) async fn h_torrents_download_limit(
 
 pub(super) async fn h_torrents_upload_limit(
     State(state): State<Arc<QbitState>>,
-    Query(query): Query<HashesQuery>,
+    QbitParams(query): QbitParams<HashesQuery>,
 ) -> impl IntoResponse {
     let map = torrent_limit_map(&state.api_state.api, &query.hashes, |c| c.upload_bps);
     axum::Json(map)

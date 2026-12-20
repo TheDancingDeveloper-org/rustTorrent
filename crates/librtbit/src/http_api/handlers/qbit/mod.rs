@@ -582,6 +582,90 @@ fn queue_limits_update(
 }
 
 // ---------------------------------------------------------------------------
+// Read endpoints: GET with a query string, or POST with a form body
+// ---------------------------------------------------------------------------
+
+/// Parameters of a read endpoint, taken from the query string and, on a POST,
+/// from an `application/x-www-form-urlencoded` body as well.
+///
+/// The upstream WebUI API accepts POST on every endpoint, and some clients
+/// (cross-seed, for one) send every call as a POST with the parameters in a
+/// form body. On a GET this behaves exactly like `Query<T>`. On a POST the body
+/// fields are merged over the query string (a key in the body wins) and then
+/// deserialized the same way, so the handler sees the same value either way.
+pub(super) struct QbitParams<T>(pub(super) T);
+
+impl<T, S> axum::extract::FromRequest<S> for QbitParams<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if request.method() != Method::POST {
+            let (mut parts, _body) = request.into_parts();
+            let Query(params) =
+                <Query<T> as axum::extract::FromRequestParts<S>>::from_request_parts(
+                    &mut parts, state,
+                )
+                .await
+                .map_err(IntoResponse::into_response)?;
+            return Ok(Self(params));
+        }
+
+        let mut pairs: Vec<(String, String)> =
+            url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+                .into_owned()
+                .collect();
+        if post_body_is_form(request.headers()) {
+            let body = Bytes::from_request(request, state)
+                .await
+                .map_err(IntoResponse::into_response)?;
+            let body_pairs: Vec<(String, String)> =
+                url::form_urlencoded::parse(&body).into_owned().collect();
+            pairs.retain(|(key, _)| !body_pairs.iter().any(|(body_key, _)| body_key == key));
+            pairs.extend(body_pairs);
+        }
+
+        let merged = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&pairs)
+            .finish();
+        let uri: http::Uri = format!("/?{merged}")
+            .parse()
+            .map_err(|_| qbit_error(StatusCode::BAD_REQUEST, "invalid parameters"))?;
+        let Query(params) = Query::<T>::try_from_uri(&uri).map_err(IntoResponse::into_response)?;
+        Ok(Self(params))
+    }
+}
+
+/// Whether a POST body carries urlencoded form fields. A body with no
+/// content type is read as a form too, as the upstream server does; any other
+/// type (multipart, JSON) is left alone and only the query string is used.
+fn post_body_is_form(headers: &HeaderMap) -> bool {
+    match headers.get(http::header::CONTENT_TYPE) {
+        None => true,
+        Some(value) => value.to_str().is_ok_and(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        }),
+    }
+}
+
+/// Route a read endpoint on both GET and POST, as the upstream API does.
+fn read<H, T>(handler: H) -> axum::routing::MethodRouter<Arc<QbitState>>
+where
+    H: axum::handler::Handler<T, Arc<QbitState>>,
+    T: 'static,
+{
+    get(handler.clone()).post(handler)
+}
+
+// ---------------------------------------------------------------------------
 // Router construction
 // ---------------------------------------------------------------------------
 
@@ -624,34 +708,34 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
 
     // App info endpoints
     let app_router = Router::new()
-        .route("/version", get(h_app_version))
-        .route("/webapiVersion", get(h_app_webapi_version))
-        .route("/buildInfo", get(h_app_build_info))
-        .route("/defaultSavePath", get(h_app_default_save_path))
-        .route("/getFreeSpaceAtPath", get(h_app_get_free_space_at_path))
-        .route("/networkInterfaceList", get(h_app_network_interface_list))
+        .route("/version", read(h_app_version))
+        .route("/webapiVersion", read(h_app_webapi_version))
+        .route("/buildInfo", read(h_app_build_info))
+        .route("/defaultSavePath", read(h_app_default_save_path))
+        .route("/getFreeSpaceAtPath", read(h_app_get_free_space_at_path))
+        .route("/networkInterfaceList", read(h_app_network_interface_list))
         .route(
             "/networkInterfaceAddressList",
-            get(h_app_network_interface_address_list),
+            read(h_app_network_interface_address_list),
         )
-        .route("/preferences", get(h_app_preferences))
+        .route("/preferences", read(h_app_preferences))
         .route("/setPreferences", post(h_app_set_preferences))
         .route("/shutdown", post(h_app_shutdown));
 
     // Torrent endpoints
     let torrents_router = Router::new()
-        .route("/info", get(h_torrents_info))
-        .route("/count", get(h_torrents_count))
-        .route("/properties", get(h_torrents_properties))
-        .route("/files", get(h_torrents_files))
-        .route("/trackers", get(h_torrents_trackers))
-        .route("/webseeds", get(h_torrents_webseeds))
-        .route("/export", get(h_torrents_export))
+        .route("/info", read(h_torrents_info))
+        .route("/count", read(h_torrents_count))
+        .route("/properties", read(h_torrents_properties))
+        .route("/files", read(h_torrents_files))
+        .route("/trackers", read(h_torrents_trackers))
+        .route("/webseeds", read(h_torrents_webseeds))
+        .route("/export", read(h_torrents_export))
         .route("/fetchMetadata", post(h_torrents_fetch_metadata))
         .route("/parseMetadata", post(h_torrents_parse_metadata))
-        .route("/pieceAvailability", get(h_torrents_piece_availability))
-        .route("/pieceStates", get(h_torrents_piece_states))
-        .route("/pieceHashes", get(h_torrents_piece_hashes))
+        .route("/pieceAvailability", read(h_torrents_piece_availability))
+        .route("/pieceStates", read(h_torrents_piece_states))
+        .route("/pieceHashes", read(h_torrents_piece_hashes))
         .route("/add", post(h_torrents_add))
         .route("/pause", post(h_torrents_pause))
         .route("/resume", post(h_torrents_resume))
@@ -684,8 +768,8 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
         .route("/editTracker", post(h_torrents_edit_tracker))
         .route("/addPeers", post(h_torrents_add_peers))
         .route("/filePrio", post(h_torrents_file_prio))
-        .route("/downloadLimit", get(h_torrents_download_limit))
-        .route("/uploadLimit", get(h_torrents_upload_limit))
+        .route("/downloadLimit", read(h_torrents_download_limit))
+        .route("/uploadLimit", read(h_torrents_upload_limit))
         .route("/setDownloadLimit", post(h_torrents_set_download_limit))
         .route("/setUploadLimit", post(h_torrents_set_upload_limit))
         .route("/setShareLimits", post(h_torrents_set_share_limits))
@@ -696,28 +780,28 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
         .route("/setComment", post(h_torrents_set_comment))
         .route("/setAutoManagement", post(h_torrents_set_auto_management))
         .route("/setSuperSeeding", post(h_torrents_set_super_seeding))
-        .route("/tags", get(h_torrents_tags))
+        .route("/tags", read(h_torrents_tags))
         .route("/createTags", post(h_torrents_create_tags))
         .route("/deleteTags", post(h_torrents_delete_tags))
         .route("/addTags", post(h_torrents_add_tags))
         .route("/removeTags", post(h_torrents_remove_tags))
         .route("/setTags", post(h_torrents_set_tags))
         .route("/renameTag", post(h_torrents_rename_tag))
-        .route("/categories", get(h_categories))
+        .route("/categories", read(h_categories))
         .route("/createCategory", post(h_create_category))
         .route("/editCategory", post(h_edit_category))
         .route("/removeCategories", post(h_remove_categories));
 
     // Transfer info + session speed limits
     let transfer_router = Router::new()
-        .route("/info", get(h_transfer_info))
-        .route("/downloadLimit", get(h_transfer_download_limit))
-        .route("/uploadLimit", get(h_transfer_upload_limit))
+        .route("/info", read(h_transfer_info))
+        .route("/downloadLimit", read(h_transfer_download_limit))
+        .route("/uploadLimit", read(h_transfer_upload_limit))
         .route("/setDownloadLimit", post(h_transfer_set_download_limit))
         .route("/setUploadLimit", post(h_transfer_set_upload_limit))
-        .route("/getSpeedLimits", get(h_transfer_get_speed_limits))
+        .route("/getSpeedLimits", read(h_transfer_get_speed_limits))
         .route("/setSpeedLimits", post(h_transfer_set_speed_limits))
-        .route("/speedLimitsMode", get(h_transfer_speed_limits_mode))
+        .route("/speedLimitsMode", read(h_transfer_speed_limits_mode))
         .route(
             "/toggleSpeedLimitsMode",
             post(h_transfer_toggle_speed_limits_mode),
@@ -731,25 +815,25 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
         .route("/banPeers", post(h_transfer_ban_peers));
 
     let log_router = Router::new()
-        .route("/main", get(h_log_main))
-        .route("/peers", get(h_log_peers));
+        .route("/main", read(h_log_main))
+        .route("/peers", read(h_log_peers));
 
     // Sync (main polling endpoint). Must stay nested inside protected_router so
     // it runs behind the SID-cookie auth layer.
     let sync_router = Router::new()
-        .route("/maindata", get(h_sync_maindata))
-        .route("/torrentPeers", get(h_sync_torrent_peers));
+        .route("/maindata", read(h_sync_maindata))
+        .route("/torrentPeers", read(h_sync_torrent_peers));
 
     // Torrent creator task API (also behind the auth layer).
     let torrentcreator_router = Router::new()
         .route("/addTask", post(h_torrentcreator_add_task))
-        .route("/status", get(h_torrentcreator_status))
-        .route("/torrentFile", get(h_torrentcreator_torrent_file))
+        .route("/status", read(h_torrentcreator_status))
+        .route("/torrentFile", read(h_torrentcreator_torrent_file))
         .route("/deleteTask", post(h_torrentcreator_delete_task));
 
     // WebUI client-state key/value store.
     let clientdata_router = Router::new()
-        .route("/load", get(h_clientdata_load))
+        .route("/load", read(h_clientdata_load))
         .route("/store", post(h_clientdata_store));
 
     let protected_router = Router::new()

@@ -39,7 +39,7 @@ pub(super) fn after_id(last_known_id: i64) -> Option<u64> {
     u64::try_from(last_known_id).ok()
 }
 
-pub(super) async fn h_log_main(Query(q): Query<LogMainQuery>) -> Response {
+pub(super) async fn h_log_main(QbitParams(q): QbitParams<LogMainQuery>) -> Response {
     use crate::log_ring::LogSeverity;
     let entries = crate::log_ring::global().main_since(after_id(q.last_known_id), |s| match s {
         LogSeverity::Normal => q.normal,
@@ -50,7 +50,7 @@ pub(super) async fn h_log_main(Query(q): Query<LogMainQuery>) -> Response {
     axum::Json(entries).into_response()
 }
 
-pub(super) async fn h_log_peers(Query(q): Query<LogPeersQuery>) -> Response {
+pub(super) async fn h_log_peers(QbitParams(q): QbitParams<LogPeersQuery>) -> Response {
     axum::Json(crate::log_ring::global().peers_since(after_id(q.last_known_id))).into_response()
 }
 
