@@ -9,6 +9,10 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+### Fixed
+
+- The WebUI API v2 compat layer accepts POST on every read endpoint (such as `app/version`, `app/preferences`, `torrents/info`, `torrents/files` and `torrents/trackers`), reading parameters from a urlencoded form body as well as the query string, so cross-seed 6.13.7 no longer gets 405 and can see and inject torrents.
+
 ## [0.2.0-beta.8] - 2026-12-15
 
 ### Added
