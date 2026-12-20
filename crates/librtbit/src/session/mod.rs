@@ -8,10 +8,16 @@ pub(crate) mod rebind;
 pub(crate) mod scheduler;
 mod types;
 
-pub use downloads_opts::{
-    DownloadsSettings, WatchFileAction, WatchFolder, validate_auto_trackers,
-    validate_excluded_names,
-};
+pub use downloads_opts::DownloadsSettings;
+// Watch folders are configured over the HTTP API; the watcher also needs the
+// after-add action.
+#[cfg(any(feature = "watch", test))]
+pub use downloads_opts::WatchFileAction;
+#[cfg(any(feature = "http-api", feature = "watch", test))]
+pub use downloads_opts::WatchFolder;
+// The list validators back the HTTP API's settings endpoints.
+#[cfg(feature = "http-api")]
+pub use downloads_opts::{validate_auto_trackers, validate_excluded_names};
 pub use on_complete::{CompletedTorrent, EventDetails, HookAction, OnCompleteHook, TorrentEvent};
 pub use rebind::{BindLinkState, BindStatus, InterfaceInfo, list_interfaces};
 pub(crate) use scheduler::PolicyFlags;

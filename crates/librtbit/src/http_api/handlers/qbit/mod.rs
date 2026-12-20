@@ -5,7 +5,7 @@
 //! pretending to be qBittorrent.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     num::{NonZeroU16, NonZeroU32},
     path::Path,
     path::PathBuf,
@@ -595,6 +595,10 @@ fn queue_limits_update(
 /// deserialized the same way, so the handler sees the same value either way.
 pub(super) struct QbitParams<T>(pub(super) T);
 
+/// Cap on a read endpoint's POST body: its form fields are a few short
+/// parameters, so anything near this size is not a real request.
+const READ_PARAMS_BODY_LIMIT: usize = 1 << 20;
+
 impl<T, S> axum::extract::FromRequest<S> for QbitParams<T>
 where
     T: serde::de::DeserializeOwned,
@@ -619,12 +623,13 @@ where
                 .into_owned()
                 .collect();
         if post_body_is_form(request.headers()) {
-            let body = Bytes::from_request(request, state)
+            let body = axum::body::to_bytes(request.into_body(), READ_PARAMS_BODY_LIMIT)
                 .await
-                .map_err(IntoResponse::into_response)?;
+                .map_err(|_| qbit_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"))?;
             let body_pairs: Vec<(String, String)> =
                 url::form_urlencoded::parse(&body).into_owned().collect();
-            pairs.retain(|(key, _)| !body_pairs.iter().any(|(body_key, _)| body_key == key));
+            let body_keys: HashSet<&str> = body_pairs.iter().map(|(key, _)| key.as_str()).collect();
+            pairs.retain(|(key, _)| !body_keys.contains(key.as_str()));
             pairs.extend(body_pairs);
         }
 
