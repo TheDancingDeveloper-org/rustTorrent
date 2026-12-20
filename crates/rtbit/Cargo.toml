@@ -1,6 +1,6 @@
 [package]
 name = "rtbit"
-version = "0.2.0-beta.8"
+version = "0.2.0-beta.9"
 authors = ["AusAgentSmith <admin@rusttorrent.dev>"]
 edition = "2024"
 rust-version.workspace = true
