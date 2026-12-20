@@ -33,7 +33,7 @@ parking_lot = "0.13"
 tokio-util = "0.7"
 librqbit-dualstack-sockets = "0.7"
 backon = "1.6"
-itertools = "0.15"
+itertools = "0.16"
 serde_with = "3"
 
 [dev-dependencies]
