@@ -377,6 +377,18 @@ impl Session {
         if let Some(old) = self.watch_cancels.lock().insert(folder.id, token.clone()) {
             old.cancel();
         }
+        if self.is_restoring() {
+            // Its adds would be refused until the saved torrents are back.
+            let session = self.clone();
+            let folder = folder.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = token.cancelled() => {}
+                    _ = session.wait_restored() => session.spawn_watch_folder(folder, token.clone()),
+                }
+            });
+            return;
+        }
         self.spawn_watch_folder(folder.clone(), token);
     }
 
