@@ -9,6 +9,10 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+### Fixed
+
+- `rtbit server` binds its HTTP API as soon as the session is set up, and adds the saved torrents back in the background, instead of only after every saved torrent was restored (14 minutes on a 443-torrent library on a hard disk). Until the restore ends the torrent list is partial, queue and share limits are not applied, adding a torrent fails with a "still restoring" error, and watch folders are not started.
+
 ## [0.2.0-beta.9] - 2026-12-20
 
 ### Fixed

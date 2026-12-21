@@ -357,6 +357,18 @@ pub struct SessionOptions {
     /// changes it at runtime.
     pub force_tracker_interval: Option<Duration>,
 
+    /// Return from `Session::new_with_opts` before the saved torrents are added
+    /// back, and restore them in the background. Lets a server bind its API
+    /// right away on a large library instead of after the whole restore.
+    /// While [`Session::is_restoring`] is true the torrent list is partial,
+    /// the policy and persist schedulers have not started (so queue and share
+    /// limits are not applied), and adding a torrent fails.
+    pub defer_restore: bool,
+
+    /// Test hook: the restore waits for a permit before it starts.
+    #[cfg(test)]
+    pub(crate) restore_gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+
     /// Enable fastresume, to restore state quickly after restart.
     pub fastresume: bool,
 
