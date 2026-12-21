@@ -1390,11 +1390,18 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                     session.set_on_complete_hook(hook);
                 }
 
-                // Saved watch folders start here; the startup flag is added to
-                // the saved list (runtime CRUD: /session/watch_folders).
-                session
-                    .start_watch_folders(start_opts.watch_folder.as_deref().map(Path::new))
-                    .await;
+                // Saved watch folders start once the saved torrents are back, so a
+                // watched file cannot race the restore (adds fail until then). The
+                // startup flag is added to the saved list (runtime CRUD:
+                // /session/watch_folders).
+                {
+                    let session = session.clone();
+                    let seed = start_opts.watch_folder.as_deref().map(PathBuf::from);
+                    tokio::spawn(async move {
+                        session.wait_restored().await;
+                        session.start_watch_folders(seed.as_deref()).await;
+                    });
+                }
 
                 let http_api_fut = start_http_api(
                     cancel,
