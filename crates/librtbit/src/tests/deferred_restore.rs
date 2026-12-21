@@ -124,22 +124,40 @@ async fn deferred_restore_returns_first_then_restores_everything() -> anyhow::Re
     let gate = Arc::new(Semaphore::new(0));
     let s = gated_session(out.path(), persist.path(), true, Some(gate.clone())).await?;
     assert!(s.is_restoring());
-    assert_eq!(present(&s, &ids), 0, "nothing is restored before the gate opens");
-    assert!(!s.schedulers_started.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(
+        present(&s, &ids),
+        0,
+        "nothing is restored before the gate opens"
+    );
+    assert!(
+        !s.schedulers_started
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
 
     let err = add_n(&s, out.path(), 1).await.unwrap_err();
     assert!(
         format!("{err:#}").contains("still restoring"),
         "unexpected error: {err:#}"
     );
-    assert_eq!(s.with_torrents(|it| it.count()), 0, "the refused add left nothing");
+    assert_eq!(
+        s.with_torrents(|it| it.count()),
+        0,
+        "the refused add left nothing"
+    );
 
     gate.add_permits(1);
     timeout(Duration::from_secs(30), s.wait_restored()).await?;
     assert!(!s.is_restoring());
-    assert_eq!(present(&s, &ids), ids.len(), "every saved torrent came back");
+    assert_eq!(
+        present(&s, &ids),
+        ids.len(),
+        "every saved torrent came back"
+    );
     assert_eq!(s.with_torrents(|it| it.count()), ids.len(), "no duplicates");
-    assert!(s.schedulers_started.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(
+        s.schedulers_started
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
 
     // Adds work again once the restore is over.
     add_n(&s, out.path(), 1).await?;
@@ -161,7 +179,10 @@ async fn failed_restore_still_finishes_startup() -> anyhow::Result<()> {
     assert!(s.is_restoring());
     gate.close(); // the restore task's acquire now fails
     timeout(Duration::from_secs(30), s.wait_restored()).await?;
-    assert!(s.schedulers_started.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(
+        s.schedulers_started
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
     s.stop().await;
     Ok(())
 }
