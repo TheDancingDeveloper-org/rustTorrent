@@ -122,7 +122,12 @@ async fn deferred_restore_returns_first_then_restores_everything() -> anyhow::Re
     let ids = saved_library(out.path(), persist.path(), 4).await?;
 
     let gate = Arc::new(Semaphore::new(0));
-    let s = gated_session(out.path(), persist.path(), true, Some(gate.clone())).await?;
+    let s = timeout(
+        Duration::from_secs(10),
+        gated_session(out.path(), persist.path(), true, Some(gate.clone())),
+    )
+    .await
+    .context("session creation must not wait for the restore")??;
     assert!(s.is_restoring());
     assert_eq!(
         present(&s, &ids),
@@ -175,7 +180,12 @@ async fn failed_restore_still_finishes_startup() -> anyhow::Result<()> {
     saved_library(out.path(), persist.path(), 2).await?;
 
     let gate = Arc::new(Semaphore::new(0));
-    let s = gated_session(out.path(), persist.path(), true, Some(gate.clone())).await?;
+    let s = timeout(
+        Duration::from_secs(10),
+        gated_session(out.path(), persist.path(), true, Some(gate.clone())),
+    )
+    .await
+    .context("session creation must not wait for the restore")??;
     assert!(s.is_restoring());
     gate.close(); // the restore task's acquire now fails
     timeout(Duration::from_secs(30), s.wait_restored()).await?;
