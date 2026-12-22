@@ -1,0 +1,45 @@
+apiVersion: batch/v1
+kind: Job
+metadata: {name: rt-preflight, namespace: <NAMESPACE>}
+spec:
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 4500
+  backoffLimit: 0
+  template:
+    metadata: {labels: {app: rt-bench}}
+    spec:
+      restartPolicy: Never
+      nodeSelector: {<NODE_LABEL>: <NODE_VALUE>}
+      tolerations: []
+      containers:
+      - name: bench
+        image: alpine:3
+        command: [sh, -ec]
+        args:
+        - |
+          mkdir -p /tmp/db; cp -a /m/db/. /tmp/db/
+          /out/rtbit-candidate diagnose missing --persistence-location /tmp/db/com.rtbit.session --output json > /tmp/missing.json 2>/tmp/err.txt; echo "exit=$?"
+          echo "bytes=$(wc -c < /tmp/missing.json)"; head -c 300 /tmp/err.txt | cut -c1-200
+          echo "entries(torrent|file mentions):"; grep -o '"missing[a-z_]*"\|"wrong[a-z_]*"\|"expected[a-z_]*"' /tmp/missing.json | sort | uniq -c
+          head -c 120 /tmp/missing.json | tr -d '\n' | sed 's/"[^"]*"/"..."/g'; echo
+        resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "4", memory: 6Gi}}
+        volumeMounts:
+        - {name: h, mountPath: /h}
+        - {name: out, mountPath: /out}
+        - {name: run, mountPath: /run}
+        - {name: db, mountPath: /m/db, readOnly: true}
+        - {name: cache, mountPath: /m/cache, readOnly: true}
+        - {name: dl, mountPath: /rtbit_downloads, readOnly: true}
+        - {name: comp, mountPath: /rtbit_completed, readOnly: true}
+        - {name: qbt, mountPath: /qbtdownloads, readOnly: true}
+        - {name: seed, mountPath: /seeding, readOnly: true}
+      volumes:
+      - {name: h, configMap: {name: rt-bench-harness, defaultMode: 493}}
+      - {name: out, persistentVolumeClaim: {claimName: rt-bench-out}}
+      - {name: run, emptyDir: {sizeLimit: 3Gi}}
+      - {name: db, hostPath: {path: <HOST_SESSION_DB_DIR>, type: Directory}}
+      - {name: cache, hostPath: {path: <HOST_CACHE_DIR>, type: Directory}}
+      - {name: dl, hostPath: {path: <HOST_DOWNLOADS_DIR>, type: Directory}}
+      - {name: comp, hostPath: {path: <HOST_COMPLETED_DIR>, type: Directory}}
+      - {name: qbt, hostPath: {path: <HOST_PAYLOAD_DIR_1>, type: Directory}}
+      - {name: seed, hostPath: {path: <HOST_PAYLOAD_DIR_2>, type: Directory}}

@@ -1,0 +1,44 @@
+apiVersion: batch/v1
+kind: Job
+metadata: {name: rt-bench-rw, namespace: <NAMESPACE>}
+spec:
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 4500
+  backoffLimit: 0
+  template:
+    metadata: {labels: {app: rt-bench}}
+    spec:
+      restartPolicy: Never
+      nodeSelector: {<NODE_LABEL>: <NODE_VALUE>}
+      tolerations: []
+      containers:
+      - name: bench
+        image: alpine:3
+        command: [sh, -ec]
+        args:
+        - |
+          cp /h/harness.sh /tmp/h.sh; chmod +x /tmp/h.sh
+          RUN_SECS=${RUN_SECS:-900} /tmp/h.sh baseline /out/rtbit-baseline
+          RUN_SECS=${RUN_SECS:-900} /tmp/h.sh candidate /out/rtbit-candidate
+        env: [{name: RUN_SECS, value: "1200"}, {name: RO, value: "false"}]
+        resources: {requests: {cpu: 250m, memory: 512Mi}, limits: {cpu: "4", memory: 6Gi}}
+        volumeMounts:
+        - {name: h, mountPath: /h}
+        - {name: out, mountPath: /out}
+        - {name: run, mountPath: /run}
+        - {name: db, mountPath: /m/db, readOnly: true}
+        - {name: cache, mountPath: /m/cache, readOnly: true}
+        - {name: dl, mountPath: /rtbit_downloads}
+        - {name: comp, mountPath: /rtbit_completed}
+        - {name: qbt, mountPath: /qbtdownloads}
+        - {name: seed, mountPath: /seeding}
+      volumes:
+      - {name: h, configMap: {name: rt-bench-harness, defaultMode: 493}}
+      - {name: out, persistentVolumeClaim: {claimName: rt-bench-out}}
+      - {name: run, emptyDir: {sizeLimit: 3Gi}}
+      - {name: db, hostPath: {path: <HOST_SESSION_DB_DIR>, type: Directory}}
+      - {name: cache, hostPath: {path: <HOST_CACHE_DIR>, type: Directory}}
+      - {name: dl, hostPath: {path: <HOST_DOWNLOADS_DIR>, type: Directory}}
+      - {name: comp, hostPath: {path: <HOST_COMPLETED_DIR>, type: Directory}}
+      - {name: qbt, hostPath: {path: <HOST_PAYLOAD_DIR_1>, type: Directory}}
+      - {name: seed, hostPath: {path: <HOST_PAYLOAD_DIR_2>, type: Directory}}

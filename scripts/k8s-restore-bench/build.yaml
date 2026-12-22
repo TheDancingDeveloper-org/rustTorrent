@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: rt-bench-out, namespace: <NAMESPACE>}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: rt-build, namespace: <NAMESPACE>}
+spec:
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: 7200
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: {<NODE_LABEL>: <NODE_VALUE>}
+      tolerations: []
+      containers:
+      - name: build
+        image: rust:1.100-alpine
+        command: [sh, -ec]
+        args:
+        - |
+          apk add --no-cache clang lld npm pkgconf musl-dev openssl-dev openssl-libs-static git curl >/dev/null
+          export OPENSSL_STATIC=1 CARGO_TARGET_DIR=/work/target CARGO_BUILD_JOBS=6
+          git config --global user.email bench@invalid; git config --global user.name bench
+          git clone -q https://github.com/TheDancingDeveloper-org/rustTorrent /work/src
+          cd /work/src
+          git checkout -q v0.2.0-beta.9; echo "baseline $(git rev-parse --short HEAD)"
+          nice cargo build --profile release-github -p rtbit 2>&1 | tail -3
+          cp /work/target/release-github/rtbit /out/rtbit-baseline
+          git checkout -q main
+          git fetch -q origin pull/399/head:pr399 pull/400/head:pr400
+          echo "CHANGELOG.md merge=union" >> .git/info/attributes; git merge -q --no-edit pr399; git merge -q --no-edit pr400
+          echo "candidate $(git rev-parse --short HEAD) (main+399@$(git rev-parse --short pr399)+400@$(git rev-parse --short pr400))"
+          nice cargo build --profile release-github -p rtbit 2>&1 | tail -3
+          cp /work/target/release-github/rtbit /out/rtbit-candidate
+          ls -la /out
+        resources: {requests: {cpu: 500m, memory: 1Gi}, limits: {cpu: "6", memory: 14Gi}}
+        volumeMounts: [{name: out, mountPath: /out}, {name: work, mountPath: /work}]
+      volumes:
+      - {name: out, persistentVolumeClaim: {claimName: rt-bench-out}}
+      - {name: work, emptyDir: {sizeLimit: 12Gi}}

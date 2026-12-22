@@ -1,0 +1,6 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: rt-bench-deny-all, namespace: <NAMESPACE>}
+spec:
+  podSelector: {matchLabels: {app: rt-bench}}
+  policyTypes: [Ingress, Egress]
