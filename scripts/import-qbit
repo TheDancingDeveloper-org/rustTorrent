@@ -8,7 +8,10 @@ With `--apply` it:
   1. creates any categories the backup uses that rustTorrent lacks,
   2. adds each torrent STOPPED with the same save path, category and tags,
      skipping info-hashes rustTorrent already has,
-  3. optionally (`--recheck`) rechecks the added torrents in throttled batches.
+  3. restores each torrent's trackers from the `trackers` field of its
+     `.fastresume` (magnet-resolved torrents keep their announce URLs only
+     there) with `/torrents/addTrackers`; skip with `--no-trackers`,
+  4. optionally (`--recheck`) rechecks the added torrents in throttled batches.
 
 The tool only reads the backup and talks HTTP; it never opens, moves or writes
 payload files. Credentials come from the environment
@@ -82,6 +85,32 @@ def text(v):
     return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
 
 
+TRACKER_SCHEMES = ("http://", "https://", "udp://")
+
+
+def parse_trackers(value):
+    """Flatten a `.fastresume` `trackers` value into a de-duplicated URL list.
+
+    Tolerates a flat list of byte strings, a list of tier lists, and a single
+    comma/newline separated byte string. Entries that are not http/https/udp
+    URLs are dropped.
+    """
+    urls = []
+
+    def walk(v):
+        if isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, bytes):
+            for piece in v.decode("utf-8", "replace").replace(",", "\n").splitlines():
+                piece = piece.strip()
+                if piece.lower().startswith(TRACKER_SCHEMES) and piece not in urls:
+                    urls.append(piece)
+
+    walk(value)
+    return urls
+
+
 # --- backup reading ----------------------------------------------------------
 
 def read_backup(bt_dir):
@@ -113,6 +142,7 @@ def read_backup(bt_dir):
                 "stopped_in_source": bool(fr.get(b"paused", 0) or fr.get(b"stopped", 0)),
                 "ratio_limit": fr.get(b"qBt-ratioLimit"),
                 "seeding_time_limit": fr.get(b"qBt-seedingTimeLimit"),
+                "trackers": parse_trackers(fr.get(b"trackers")),
                 "torrent_path": tor_path,
             })
         except (OSError, ValueError, IndexError, KeyError) as e:
@@ -207,8 +237,10 @@ def plan(entries, existing_hashes, existing_categories):
     return sorted(wanted - existing_categories)
 
 
-def apply(client, entries, missing_categories, recheck, batch_size, batch_delay, log):
-    results = {"categories_created": [], "added": [], "failed": [], "rechecked": 0}
+def apply(client, entries, missing_categories, recheck, batch_size, batch_delay, log,
+          restore_trackers=True):
+    results = {"categories_created": [], "added": [], "failed": [], "rechecked": 0,
+               "trackers_restored": 0, "tracker_failures": []}
     for cat in missing_categories:
         client.post_form("/torrents/createCategory", {"category": cat})
         results["categories_created"].append(cat)
@@ -229,6 +261,15 @@ def apply(client, entries, missing_categories, recheck, batch_size, batch_delay,
             log(f"added {e['hash']} {e['name']}")
         except (ApiError, OSError) as err:
             results["failed"].append({"hash": e["hash"], "error": str(err)})
+            continue
+        if restore_trackers and e["trackers"]:
+            try:
+                client.post_form("/torrents/addTrackers",
+                                 {"hash": e["hash"], "urls": "\n".join(e["trackers"])})
+                results["trackers_restored"] += 1
+            except ApiError as err:
+                # URLs can carry passkeys: report the hash only, never the URLs.
+                results["tracker_failures"].append({"hash": e["hash"], "error": str(err)})
     if recheck and results["added"]:
         added = results["added"]
         for i in range(0, len(added), batch_size):
@@ -252,6 +293,8 @@ def summarise(entries, errors, missing_categories):
         "save_path_roots": dict(collections.Counter(
             "/".join(e["save_path"].rstrip("/").split("/")[:2]) or "(empty)" for e in entries)),
         "stopped_in_source": sum(e["stopped_in_source"] for e in entries),
+        "with_trackers_in_fastresume": sum(1 for e in entries if e["trackers"]),
+        "trackers_in_fastresume": sum(len(e["trackers"]) for e in entries),
         "tagged": sum(1 for e in entries if e["tags"]),
         "with_custom_limits": sum(
             1 for e in entries
@@ -271,6 +314,8 @@ def main(argv=None):
     p.add_argument("--apply", action="store_true",
                    help="actually create categories and add torrents (default: dry run)")
     p.add_argument("--dry-run", action="store_true", help="explicit dry run (the default)")
+    p.add_argument("--no-trackers", action="store_true",
+                   help="do not restore trackers from .fastresume")
     p.add_argument("--recheck", action="store_true", help="recheck added torrents in batches")
     p.add_argument("--recheck-batch", type=int, default=10)
     p.add_argument("--recheck-delay", type=float, default=30.0,
@@ -303,16 +348,20 @@ def main(argv=None):
                   **summarise(entries, errors, missing)}
         if args.apply:
             report["result"] = apply(client, entries, missing, args.recheck,
-                                     args.recheck_batch, args.recheck_delay, log)
+                                     args.recheck_batch, args.recheck_delay, log,
+                                     restore_trackers=not args.no_trackers)
     except ApiError as e:
         log(f"error: {e}")
         return 2
     if args.details:
-        report["torrents"] = [{k: v for k, v in e.items() if k != "torrent_path"}
-                              for e in entries]
+        report["torrents"] = [
+            {**{k: v for k, v in e.items() if k not in ("torrent_path", "trackers")},
+             "tracker_count": len(e["trackers"])}
+            for e in entries]
     print(json.dumps(report, indent=1, default=str))
     failed = report.get("result", {}).get("failed")
-    return 1 if failed else 0
+    tracker_failed = report.get("result", {}).get("tracker_failures")
+    return 1 if failed or tracker_failed else 0
 
 
 if __name__ == "__main__":

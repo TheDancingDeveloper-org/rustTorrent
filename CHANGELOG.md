@@ -14,6 +14,7 @@ upgrade notes in each release describe what to back up and check.
 - Desktop app: in the "Remove torrent?" prompt, Enter no longer removes the torrent (and its
   files, if ticked) while Cancel is focused or before you have chosen a button, and Space on a
   prompt button no longer pauses the torrent behind it.
+- `scripts/import-qbit` restores each torrent's trackers from its `.fastresume` (`--no-trackers` to skip), so migrated magnet-resolved torrents no longer arrive trackerless; the migration guide now says which extra-tracker settings are not migrated and how to set `auto_trackers` (#401).
 
 ## [0.2.0-beta.9] - 2026-12-20
 

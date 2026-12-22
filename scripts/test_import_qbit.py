@@ -50,6 +50,7 @@ class FakeApi:
         self.password = password
         self.calls = []
         self.adds = []
+        self.tracker_posts = []
 
     def serve(self):
         api = self
@@ -97,6 +98,9 @@ class FakeApi:
                     api.categories.add(urllib.parse.parse_qs(body.decode())["category"][0])
                 elif path == "/api/v2/torrents/add":
                     api.adds.append(self._multipart(body))
+                elif path == "/api/v2/torrents/addTrackers":
+                    form = urllib.parse.parse_qs(body.decode())
+                    api.tracker_posts.append((form["hash"][0], form["urls"][0].split("\n")))
                 elif path == "/api/v2/torrents/recheck":
                     api.calls[-1] = ("POST", path, urllib.parse.parse_qs(body.decode())["hashes"][0])
                 else:
@@ -132,8 +136,15 @@ class ImportTests(unittest.TestCase):
             with open(os.path.join(self.bt, h + ".torrent"), "wb") as f:
                 f.write(data)
             with open(os.path.join(self.bt, h + ".fastresume"), "wb") as f:
-                f.write(benc({"qBt-savePath": save, "qBt-category": cat, "qBt-tags": tags,
-                              "paused": 0, "qBt-ratioLimit": -2000}))
+                fr = {"qBt-savePath": save, "qBt-category": cat, "qBt-tags": tags,
+                      "paused": 0, "qBt-ratioLimit": -2000}
+                if name == "alpha":
+                    fr["trackers"] = [[b"https://t1.example/announce?pk=SECRET",
+                                       b"udp://t2.example:80/announce"],
+                                      [b"https://t1.example/announce?pk=SECRET"]]
+                elif name == "beta":
+                    fr["trackers"] = [b"http://t3.example/a", b"ftp://nope", b"garbage"]
+                f.write(benc(fr))
         with open(os.path.join(self.bt, "0" * 40 + ".fastresume"), "wb") as f:
             f.write(benc({"qBt-savePath": "/x"}))  # orphan: no .torrent
 
@@ -198,6 +209,42 @@ class ImportTests(unittest.TestCase):
                          self.hashes["alpha"])
         gamma = by_path[b"/qbtdownloads"]
         self.assertNotIn("category", gamma)
+
+    def test_apply_restores_trackers_from_fastresume(self):
+        self.api = FakeApi()
+        url = self.api.serve()
+        code, rep = self.run_tool(self.bt, "--url", url, "--apply")
+        self.assertEqual(code, 0)
+        posts = dict(self.api.tracker_posts)
+        self.assertEqual(posts[self.hashes["alpha"]],
+                         ["https://t1.example/announce?pk=SECRET",
+                          "udp://t2.example:80/announce"])
+        self.assertEqual(posts[self.hashes["beta"]], ["http://t3.example/a"])
+        # a torrent with no fastresume trackers triggers no call
+        self.assertNotIn(self.hashes["gamma"], posts)
+        self.assertEqual(rep["result"]["trackers_restored"], 2)
+
+    def test_no_trackers_flag(self):
+        self.api = FakeApi()
+        url = self.api.serve()
+        code, _ = self.run_tool(self.bt, "--url", url, "--apply", "--no-trackers")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.api.tracker_posts, [])
+
+    def test_dry_run_reports_tracker_counts_without_urls(self):
+        code, rep = self.run_tool(self.bt, "--offline", "--details")
+        self.assertEqual(code, 0)
+        self.assertEqual(rep["with_trackers_in_fastresume"], 2)
+        self.assertEqual(rep["trackers_in_fastresume"], 3)
+        self.assertNotIn("SECRET", json.dumps(rep))
+
+    def test_parse_trackers_shapes(self):
+        self.assertEqual(iq.parse_trackers([b"http://a/x", [b"udp://b:1/x"]]),
+                         ["http://a/x", "udp://b:1/x"])
+        self.assertEqual(iq.parse_trackers(b"http://a/x,https://b/y\nhttp://a/x"),
+                         ["http://a/x", "https://b/y"])
+        self.assertEqual(iq.parse_trackers(None), [])
+        self.assertEqual(iq.parse_trackers([b"magnet:?x", 5]), [])
 
     def test_rerun_is_idempotent(self):
         self.api = FakeApi()
