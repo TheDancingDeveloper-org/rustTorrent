@@ -8,14 +8,29 @@ It reads each `<hash>.torrent` and `<hash>.fastresume` pair, then:
 
 1. creates any categories the backup uses that rustTorrent does not have yet;
 2. adds each torrent **stopped**, with the same save path, category and tags;
-3. skips info-hashes rustTorrent already has, so a re-run is safe;
-4. with `--recheck`, queues a recheck for the added torrents in throttled
+3. restores each torrent's trackers from the `trackers` field of its
+   `.fastresume` through `/torrents/addTrackers` (qBittorrent keeps the
+   announce URLs of magnet-resolved torrents only there, so without this they
+   arrive with no trackers); `--no-trackers` skips it;
+4. skips info-hashes rustTorrent already has, so a re-run is safe;
+5. with `--recheck`, queues a recheck for the added torrents in throttled
    batches (`--recheck-batch`, default 10, every `--recheck-delay` seconds,
    default 30).
 
 The tool never opens, moves or writes payload files. rustTorrent must see the
 payload at the same paths qBittorrent used (for example, mount the same
 `/qbtdownloads` volume into the rustTorrent container).
+
+Tracker URLs often embed a passkey, so the report only counts them
+(`with_trackers_in_fastresume`, `trackers_in_fastresume`, `tracker_count` with
+`--details`) and never prints them.
+
+qBittorrent's extra-tracker settings are not migrated: `Session\AdditionalTrackers`
+(a static list), `Session\AdditionalTrackersURL` (a dynamic list such as
+newtrackon) and `MergeTrackersEnabled`. rustTorrent has only a static list,
+`auto_trackers`, applied to new public torrents. To carry the static list over,
+set it by hand under Settings, or `POST /session/downloads` with
+`{"auto_trackers": ["udp://...", ...]}`. There is no dynamic-list equivalent.
 
 Ratio and seeding-time limits are not migrated; the report counts how many
 torrents had custom limits so you can set them by hand.
