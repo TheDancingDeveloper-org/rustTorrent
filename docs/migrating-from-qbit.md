@@ -25,12 +25,15 @@ Tracker URLs often embed a passkey, so the report only counts them
 (`with_trackers_in_fastresume`, `trackers_in_fastresume`, `tracker_count` with
 `--details`) and never prints them.
 
-qBittorrent's extra-tracker settings are not migrated: `Session\AdditionalTrackers`
-(a static list), `Session\AdditionalTrackersURL` (a dynamic list such as
-newtrackon) and `MergeTrackersEnabled`. rustTorrent has only a static list,
-`auto_trackers`, applied to new public torrents. To carry the static list over,
-set it by hand under Settings, or `POST /session/downloads` with
-`{"auto_trackers": ["udp://...", ...]}`. There is no dynamic-list equivalent.
+qBittorrent's static `Session\AdditionalTrackers` list can be carried over with
+`--qbit-conf PATH`, a copy of `qBittorrent.conf`. With `--apply` the importer
+merges it into rustTorrent's `auto_trackers` (the setting applied to new public
+torrents): existing entries are kept and only missing URLs are appended, so it
+never replaces a list you set. It is skipped when `Session\AddTrackersEnabled`
+is false, and the report shows counts only. This call uses the native API, so
+it needs the same username and password (HTTP Basic). Not migrated:
+`Session\AdditionalTrackersURL` (a dynamic list such as newtrackon, which
+rustTorrent cannot fetch) and `MergeTrackersEnabled`.
 
 Ratio and seeding-time limits are not migrated; the report counts how many
 torrents had custom limits so you can set them by hand.

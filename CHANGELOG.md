@@ -12,6 +12,7 @@ upgrade notes in each release describe what to back up and check.
 ### Fixed
 
 - `scripts/import-qbit` restores each torrent's trackers from its `.fastresume` (`--no-trackers` to skip), so migrated magnet-resolved torrents no longer arrive trackerless; the migration guide now says which extra-tracker settings are not migrated and how to set `auto_trackers` (#401).
+- `scripts/import-qbit --qbit-conf` merges qBittorrent's static additional-trackers list into `auto_trackers` (#401).
 
 ## [0.2.0-beta.9] - 2026-12-20
 
