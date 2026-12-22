@@ -51,6 +51,8 @@ class FakeApi:
         self.calls = []
         self.adds = []
         self.tracker_posts = []
+        self.auto_trackers = []
+        self.downloads_posts = []
 
     def serve(self):
         api = self
@@ -76,6 +78,11 @@ class FakeApi:
                 api.calls.append(("GET", path))
                 if not self._authed():
                     return self._send(403, "Forbidden")
+                if path == "/session/downloads":
+                    if not self.headers.get("Authorization", "").startswith("Basic "):
+                        return self._send(401, "no basic auth")
+                    return self._send(200, json.dumps({"incomplete_file_suffix": True,
+                                                       "auto_trackers": api.auto_trackers}))
                 if path == "/api/v2/torrents/info":
                     return self._send(200, json.dumps([{"hash": h} for h in api.hashes]))
                 if path == "/api/v2/torrents/categories":
@@ -87,6 +94,13 @@ class FakeApi:
                 path = self.path
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 api.calls.append(("POST", path))
+                if path == "/session/downloads":
+                    if not self.headers.get("Authorization", "").startswith("Basic "):
+                        return self._send(401, "no basic auth")
+                    payload = json.loads(body)
+                    api.downloads_posts.append(payload)
+                    api.auto_trackers = payload["auto_trackers"]
+                    return self._send(200, "{}")
                 if path == "/api/v2/auth/login":
                     form = urllib.parse.parse_qs(body.decode())
                     if form.get("password") == [api.password]:
@@ -245,6 +259,49 @@ class ImportTests(unittest.TestCase):
                          ["http://a/x", "https://b/y"])
         self.assertEqual(iq.parse_trackers(None), [])
         self.assertEqual(iq.parse_trackers([b"magnet:?x", 5]), [])
+
+    def write_conf(self, body):
+        path = os.path.join(self.tmp.name, "qBittorrent.conf")
+        with open(path, "w") as f:
+            f.write(body)
+        return path
+
+    CONF = ('[BitTorrent]\nSession\\AddTrackersEnabled=true\n'
+            'Session\\AdditionalTrackers="udp://x.example:1/a\\nhttps://y.example/a\\nbogus"\n')
+
+    def test_read_additional_trackers(self):
+        urls, enabled = iq.read_additional_trackers(self.write_conf(self.CONF))
+        self.assertEqual(urls, ["udp://x.example:1/a", "https://y.example/a"])
+        self.assertTrue(enabled)
+        _, enabled = iq.read_additional_trackers(self.write_conf(
+            self.CONF.replace("Enabled=true", "Enabled=false")))
+        self.assertFalse(enabled)
+
+    def test_qbit_conf_merges_auto_trackers(self):
+        self.api = FakeApi(password="pw")
+        self.api.auto_trackers = ["https://y.example/a", "http://keep.example/a"]
+        url = self.api.serve()
+        conf = self.write_conf(self.CONF)
+        code, rep = self.run_tool(self.bt, "--url", url, "--apply", "--qbit-conf", conf,
+                                  env={"RUSTTORRENT_USERNAME": "admin",
+                                       "RUSTTORRENT_PASSWORD": "pw"})
+        self.assertEqual(code, 0)
+        self.assertEqual(self.api.auto_trackers,
+                         ["https://y.example/a", "http://keep.example/a", "udp://x.example:1/a"])
+        self.assertEqual(self.api.downloads_posts[0]["incomplete_file_suffix"], True)
+        self.assertEqual(rep["result"]["auto_trackers"], {"before": 2, "after": 3})
+        self.assertNotIn("example", json.dumps(rep))
+
+    def test_qbit_conf_dry_run_and_disabled_do_not_post(self):
+        self.api = FakeApi()
+        url = self.api.serve()
+        conf = self.write_conf(self.CONF)
+        code, rep = self.run_tool(self.bt, "--url", url, "--qbit-conf", conf)
+        self.assertEqual(code, 0)
+        self.assertEqual(rep["qbit_conf"], {"additional_trackers": 2, "enabled_in_source": True})
+        off = self.write_conf(self.CONF.replace("Enabled=true", "Enabled=false"))
+        self.run_tool(self.bt, "--url", url, "--apply", "--qbit-conf", off)
+        self.assertEqual(self.api.downloads_posts, [])
 
     def test_rerun_is_idempotent(self):
         self.api = FakeApi()
