@@ -829,3 +829,91 @@ async fn recheck_progress_rises_monotonically() -> anyhow::Result<()> {
     assert_eq!(last, handle.stats().total_bytes);
     Ok(())
 }
+
+/// `auto_trackers` (set through `/session/downloads`, which calls
+/// `set_auto_trackers` then `persist_session_settings`) is persisted and
+/// applied to the next public torrent, but not to one added earlier.
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_trackers_persist_and_apply_to_next_public_torrent() -> anyhow::Result<()> {
+    let payload_a = TempDir::with_prefix("rtbit_auto_trackers_a")?;
+    std::fs::write(payload_a.path().join("a.bin"), vec![0x11; 32 * 1024])?;
+    let payload_b = TempDir::with_prefix("rtbit_auto_trackers_b")?;
+    std::fs::write(payload_b.path().join("b.bin"), vec![0x22; 32 * 1024])?;
+    let torrent_a = create_single_file_torrent(payload_a.path()).await?;
+    let torrent_b = create_single_file_torrent(payload_b.path()).await?;
+
+    let persistence_dir = TempDir::with_prefix("rtbit_auto_trackers_session")?;
+    let new_session = || {
+        Session::new_with_opts(
+            persistence_dir.path().to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                default_storage_factory: Some(FilesystemStorageFactory::read_only().boxed()),
+                persistence: Some(SessionPersistenceConfig::Json {
+                    folder: Some(persistence_dir.path().to_owned()),
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let add = |session: std::sync::Arc<Session>, bytes: Vec<u8>, dir: String| async move {
+        let handle = session
+            .add_torrent(
+                AddTorrent::from_bytes(bytes),
+                Some(AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    output_folder: Some(dir),
+                    ..Default::default()
+                }),
+            )
+            .await?
+            .into_handle()
+            .context("expected a torrent handle")?;
+        timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
+        anyhow::Ok(handle)
+    };
+
+    let session = new_session().await?;
+    assert!(session.auto_trackers().is_empty());
+    let before = add(
+        session.clone(),
+        torrent_a,
+        payload_a.path().to_string_lossy().into_owned(),
+    )
+    .await?;
+    assert!(before.shared().trackers.read().is_empty());
+
+    let tracker = "udp://tracker.example.test:6969/announce".to_string();
+    session.set_auto_trackers(vec![tracker.clone()]);
+    session.persist_session_settings().await?;
+
+    let after = add(
+        session.clone(),
+        torrent_b,
+        payload_b.path().to_string_lossy().into_owned(),
+    )
+    .await?;
+    assert!(
+        after
+            .shared()
+            .trackers
+            .read()
+            .iter()
+            .any(|u| u.as_str() == tracker),
+        "new public torrent should carry the auto tracker"
+    );
+    assert!(
+        before.shared().trackers.read().is_empty(),
+        "an existing torrent is not changed"
+    );
+
+    drop(before);
+    drop(after);
+    drop(session);
+    let restarted = new_session().await?;
+    assert_eq!(restarted.auto_trackers(), vec![tracker]);
+    Ok(())
+}
