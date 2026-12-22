@@ -11,7 +11,10 @@ With `--apply` it:
   3. restores each torrent's trackers from the `trackers` field of its
      `.fastresume` (magnet-resolved torrents keep their announce URLs only
      there) with `/torrents/addTrackers`; skip with `--no-trackers`,
-  4. optionally (`--recheck`) rechecks the added torrents in throttled batches.
+  4. with `--qbit-conf PATH` (a copy of qBittorrent.conf) also merges the static
+     `Session\\AdditionalTrackers` list into rustTorrent's `auto_trackers`
+     (existing entries are kept; dynamic `AdditionalTrackersURL` is not migrated),
+  5. optionally (`--recheck`) rechecks the added torrents in throttled batches.
 
 The tool only reads the backup and talks HTTP; it never opens, moves or writes
 payload files. Credentials come from the environment
@@ -20,6 +23,7 @@ payload files. Credentials come from the environment
 Standard library only. See docs/migrating-from-qbit.md.
 """
 import argparse
+import base64
 import collections
 import hashlib
 import http.cookiejar
@@ -111,6 +115,32 @@ def parse_trackers(value):
     return urls
 
 
+def read_additional_trackers(conf_path):
+    """Return (urls, enabled) from a qBittorrent.conf `Session\\AdditionalTrackers`.
+
+    The value is a quoted string whose entries are separated by a literal `\\n`
+    escape (or a real newline). `enabled` is False only when
+    `Session\\AddTrackersEnabled` is explicitly false.
+    """
+    raw, enabled = "", True
+    with open(conf_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            key, sep, val = line.rstrip("\r\n").partition("=")
+            if not sep:
+                continue
+            key = key.strip()
+            if key.endswith("Session\\AdditionalTrackers"):
+                raw = val.strip().strip('"')
+            elif key.endswith("Session\\AddTrackersEnabled"):
+                enabled = val.strip().lower() not in ("false", "0")
+    return parse_trackers(raw.replace("\\n", "\n").encode()), enabled
+
+
+def merge_trackers(existing, wanted):
+    """`existing` first, then any `wanted` URL not already present."""
+    return list(existing) + [u for u in wanted if u not in existing]
+
+
 # --- backup reading ----------------------------------------------------------
 
 def read_backup(bt_dir):
@@ -158,7 +188,9 @@ class ApiError(Exception):
 
 class Client:
     def __init__(self, base_url, timeout=30):
-        self.base = base_url.rstrip("/") + "/api/v2"
+        self.root = base_url.rstrip("/")
+        self.base = self.root + "/api/v2"
+        self.basic = None  # Authorization header for the native (non-qbit) API
         self.timeout = timeout
         self.opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -198,12 +230,37 @@ class Client:
                          {"Content-Type": f"multipart/form-data; boundary={boundary}"})
 
     def login(self, username, password):
+        self.basic = "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
         _, body = self.post_form("/auth/login", {"username": username, "password": password})
         if body.strip() != b"Ok.":
             raise ApiError("login rejected")
 
     def hashes(self):
         return {t["hash"].lower() for t in self.get_json("/torrents/info") or []}
+
+    def _native(self, method, path, body=None):
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        if self.basic:
+            headers["Authorization"] = self.basic
+        req = urllib.request.Request(self.root + path, data=body, method=method,
+                                     headers=headers)
+        try:
+            with self.opener.open(req, timeout=self.timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            raise ApiError(f"{method} {path}: HTTP {e.code} {e.read()[:200]!r}") from None
+        except urllib.error.URLError as e:
+            raise ApiError(f"{method} {path}: {e.reason}") from None
+
+    def get_downloads(self):
+        return json.loads(self._native("GET", "/session/downloads") or b"{}")
+
+    def set_auto_trackers(self, current, trackers):
+        """POST the full list. The endpoint needs `incomplete_file_suffix`, so echo
+        the current value; every other field is left alone when absent."""
+        body = json.dumps({"incomplete_file_suffix": bool(current.get("incomplete_file_suffix")),
+                           "auto_trackers": trackers}).encode()
+        self._native("POST", "/session/downloads", body)
 
     def categories(self):
         return set((self.get_json("/torrents/categories") or {}).keys())
@@ -238,7 +295,7 @@ def plan(entries, existing_hashes, existing_categories):
 
 
 def apply(client, entries, missing_categories, recheck, batch_size, batch_delay, log,
-          restore_trackers=True):
+          restore_trackers=True, extra_trackers=None):
     results = {"categories_created": [], "added": [], "failed": [], "rechecked": 0,
                "trackers_restored": 0, "tracker_failures": []}
     for cat in missing_categories:
@@ -270,6 +327,17 @@ def apply(client, entries, missing_categories, recheck, batch_size, batch_delay,
             except ApiError as err:
                 # URLs can carry passkeys: report the hash only, never the URLs.
                 results["tracker_failures"].append({"hash": e["hash"], "error": str(err)})
+    if extra_trackers:
+        try:
+            current = client.get_downloads()
+            existing = current.get("auto_trackers") or []
+            merged = merge_trackers(existing, extra_trackers)
+            if merged != existing:
+                client.set_auto_trackers(current, merged)
+            # counts only: tracker URLs can embed passkeys
+            results["auto_trackers"] = {"before": len(existing), "after": len(merged)}
+        except ApiError as err:
+            results["auto_trackers_error"] = str(err)
     if recheck and results["added"]:
         added = results["added"]
         for i in range(0, len(added), batch_size):
@@ -316,6 +384,9 @@ def main(argv=None):
     p.add_argument("--dry-run", action="store_true", help="explicit dry run (the default)")
     p.add_argument("--no-trackers", action="store_true",
                    help="do not restore trackers from .fastresume")
+    p.add_argument("--qbit-conf", metavar="PATH",
+                   help="copy of qBittorrent.conf; with --apply, merge its "
+                        "Session\\AdditionalTrackers into rustTorrent auto_trackers")
     p.add_argument("--recheck", action="store_true", help="recheck added torrents in batches")
     p.add_argument("--recheck-batch", type=int, default=10)
     p.add_argument("--recheck-delay", type=float, default=30.0,
@@ -333,6 +404,15 @@ def main(argv=None):
         print(msg, file=sys.stderr)
 
     entries, errors = read_backup(args.bt_backup)
+    extra, conf_info = [], None
+    if args.qbit_conf:
+        try:
+            urls, enabled = read_additional_trackers(args.qbit_conf)
+        except OSError as e:
+            log(f"error: cannot read --qbit-conf: {e}")
+            return 2
+        extra = urls if enabled else []
+        conf_info = {"additional_trackers": len(urls), "enabled_in_source": enabled}
     try:
         if args.offline:
             hashes, cats = set(), set()
@@ -346,10 +426,13 @@ def main(argv=None):
         missing = plan(entries, hashes, cats)
         report = {"mode": "apply" if args.apply else "dry-run",
                   **summarise(entries, errors, missing)}
+        if conf_info:
+            report["qbit_conf"] = conf_info
         if args.apply:
             report["result"] = apply(client, entries, missing, args.recheck,
                                      args.recheck_batch, args.recheck_delay, log,
-                                     restore_trackers=not args.no_trackers)
+                                     restore_trackers=not args.no_trackers,
+                                     extra_trackers=extra)
     except ApiError as e:
         log(f"error: {e}")
         return 2
@@ -360,6 +443,8 @@ def main(argv=None):
             for e in entries]
     print(json.dumps(report, indent=1, default=str))
     failed = report.get("result", {}).get("failed")
+    if report.get("result", {}).get("auto_trackers_error"):
+        return 1
     tracker_failed = report.get("result", {}).get("tracker_failures")
     return 1 if failed or tracker_failed else 0
 
