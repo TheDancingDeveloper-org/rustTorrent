@@ -1218,6 +1218,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         concurrent_init_limit: Some(opts.concurrent_init_limit),
         recheck_read_mibps: opts.recheck_read_mibps,
         root_span: None,
+        defer_restore: false,
         fastresume: false,
         fastresume_validation_denom: None,
         cancellation_token: Some(cancel.clone()),
