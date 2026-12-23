@@ -193,7 +193,7 @@ impl TorrentStorage for FilesystemStorage {
         }
         #[cfg(windows)]
         f.try_mark_sparse()?;
-        set_len_if_different(&f.lock_read()?, len)?;
+        set_len_if_different(&*f.lock_read()?, len)?;
         Ok(())
     }
 
@@ -331,7 +331,10 @@ mod tests {
             .open(dir.path().join("f"))
             .unwrap();
         assert!(set_len_if_different(&f, 4096).unwrap(), "grow is a change");
-        assert!(!set_len_if_different(&f, 4096).unwrap(), "same length is a no-op");
+        assert!(
+            !set_len_if_different(&f, 4096).unwrap(),
+            "same length is a no-op"
+        );
         assert_eq!(f.metadata().unwrap().len(), 4096);
         assert!(set_len_if_different(&f, 100).unwrap(), "shrink is a change");
         assert_eq!(f.metadata().unwrap().len(), 100);
