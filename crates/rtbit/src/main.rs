@@ -1340,6 +1340,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                 }
 
                 http_api_opts.read_only = false;
+                sopts.defer_restore = true;
                 sopts.fastresume = start_opts.fastresume;
                 sopts.fastresume_validation_denom = start_opts.fastresume_validation_denom;
                 sopts.completed_folder = start_opts.completed_folder.as_deref().map(PathBuf::from);
