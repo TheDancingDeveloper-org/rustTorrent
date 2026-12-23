@@ -455,6 +455,14 @@ def summarise(entries, errors, missing_categories):
     }
 
 
+def exit_code(report):
+    """1 if anything that was asked for did not happen."""
+    result = report.get("result", {})
+    problems = ("failed", "fatal", "tracker_failures", "auto_trackers_error")
+    rejected = result.get("auto_trackers", {}).get("rejected")
+    return 1 if rejected or any(result.get(key) for key in problems) else 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("bt_backup", help="path to the BT_backup directory")
@@ -531,11 +539,7 @@ def main(argv=None):
              "tracker_count": len(e["trackers"])}
             for e in entries]
     print(json.dumps(report, indent=1, default=str))
-    failed = report.get("result", {}).get("failed")
-    if report.get("result", {}).get("auto_trackers_error") or report.get("result", {}).get("fatal"):
-        return 1
-    tracker_failed = report.get("result", {}).get("tracker_failures")
-    return 1 if failed or tracker_failed else 0
+    return exit_code(report)
 
 
 if __name__ == "__main__":
