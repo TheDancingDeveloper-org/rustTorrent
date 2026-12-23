@@ -88,7 +88,11 @@ jobs:
             --http-api-listen-addr 127.0.0.1:3391 --disable-dht \
             server start --persistence-location "$work/session" "$work/downloads" &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
+          # Wait for the server to finish its graceful shutdown before deleting its
+          # state: it keeps writing to the session folder until it exits, so an
+          # immediate `rm -rf` fails with "Directory not empty" and, under
+          # `set -e`, turns an otherwise passing smoke test into exit 1.
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$work" || true' EXIT
           code=000
           for _ in $(seq 1 60); do
             code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3391/web/ || true)"
