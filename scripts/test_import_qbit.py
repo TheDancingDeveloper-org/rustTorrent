@@ -454,6 +454,19 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(rep["status"], {"new": 3})
         self.assertNotIn("torrent_path", rep["torrents"][0])
 
+    def test_rejected_auto_trackers_fail_the_run(self):
+        class Refusing:
+            def get_downloads(self):
+                return {"auto_trackers": []}
+
+            def set_auto_trackers(self, current, trackers):
+                raise iq.ApiError("HTTP 500")
+
+        info = iq.merge_auto_trackers(Refusing(), ["http://a.example/announce"])
+        self.assertEqual(info["rejected"], 1)
+        self.assertEqual(iq.exit_code({"result": {"auto_trackers": info}}), 1)
+        self.assertEqual(iq.exit_code({"result": {}}), 0)
+
     def test_password_not_accepted_on_argv(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             iq.main([self.bt, "--password", "x"])
