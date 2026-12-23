@@ -29,6 +29,7 @@ import hashlib
 import http.cookiejar
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -89,29 +90,58 @@ def text(v):
     return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
 
 
-TRACKER_SCHEMES = ("http://", "https://", "udp://")
+TRACKER_SCHEMES = ("http", "https", "udp")
+MAX_TRACKER_LEN = 4096
+MAX_AUTO_TRACKERS = 256  # the server caps a list at this many entries
+_URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://[^\s]*", re.I)
+
+
+def scrub(msg):
+    """Hide anything URL-shaped (tracker URLs can carry passkeys)."""
+    return _URL_RE.sub("<url>", str(msg))
+
+
+def valid_tracker(url):
+    """http/https/udp URL with a host, no whitespace, at most 4096 bytes."""
+    if not url or len(url.encode("utf-8", "replace")) > MAX_TRACKER_LEN:
+        return False
+    if any(c.isspace() for c in url):
+        return False
+    try:
+        u = urllib.parse.urlsplit(url)
+        return u.scheme.lower() in TRACKER_SCHEMES and bool(u.hostname)
+    except ValueError:
+        return False
 
 
 def parse_trackers(value):
     """Flatten a `.fastresume` `trackers` value into a de-duplicated URL list.
 
     Tolerates a flat list of byte strings, a list of tier lists, and a single
-    comma/newline separated byte string. Entries that are not http/https/udp
-    URLs are dropped.
+    comma/newline separated byte string. Only that top-level single string is
+    split on commas (a comma can be part of a URL); list items are split on
+    newlines only. Entries that are not valid http/https/udp URLs are dropped.
     """
-    urls = []
+    urls, seen = [], set()
 
-    def walk(v):
+    def add(piece):
+        piece = piece.strip()
+        if piece not in seen and valid_tracker(piece):
+            seen.add(piece)
+            urls.append(piece)
+
+    def walk(v, top):
         if isinstance(v, list):
             for x in v:
-                walk(x)
+                walk(x, False)
         elif isinstance(v, bytes):
-            for piece in v.decode("utf-8", "replace").replace(",", "\n").splitlines():
-                piece = piece.strip()
-                if piece.lower().startswith(TRACKER_SCHEMES) and piece not in urls:
-                    urls.append(piece)
+            t = v.decode("utf-8", "replace")
+            if top:
+                t = t.replace(",", "\n")
+            for piece in t.splitlines():
+                add(piece)
 
-    walk(value)
+    walk(value, True)
     return urls
 
 
@@ -133,12 +163,19 @@ def read_additional_trackers(conf_path):
                 raw = val.strip().strip('"')
             elif key.endswith("Session\\AddTrackersEnabled"):
                 enabled = val.strip().lower() not in ("false", "0")
-    return parse_trackers(raw.replace("\\n", "\n").encode()), enabled
+    return parse_trackers([raw.replace("\\n", "\n").encode()]), enabled
 
 
-def merge_trackers(existing, wanted):
-    """`existing` first, then any `wanted` URL not already present."""
-    return list(existing) + [u for u in wanted if u not in existing]
+def merge_trackers(existing, wanted, cap=MAX_AUTO_TRACKERS):
+    """`existing` first, then `wanted` URLs not already present, up to `cap`."""
+    out, seen = list(existing), set(existing)
+    for u in wanted:
+        if len(out) >= cap:
+            break
+        if u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
 
 
 # --- backup reading ----------------------------------------------------------
@@ -175,8 +212,9 @@ def read_backup(bt_dir):
                 "trackers": parse_trackers(fr.get(b"trackers")),
                 "torrent_path": tor_path,
             })
-        except (OSError, ValueError, IndexError, KeyError) as e:
-            errors.append({"hash": stem, "error": repr(e)})
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop the run
+            # class name only: the message can embed raw file bytes
+            errors.append({"hash": stem, "error": type(e).__name__})
     return entries, errors
 
 
@@ -202,9 +240,9 @@ class Client:
             with self.opener.open(req, timeout=self.timeout) as resp:
                 return resp.status, resp.read()
         except urllib.error.HTTPError as e:
-            raise ApiError(f"{method} {path}: HTTP {e.code} {e.read()[:200]!r}") from None
+            raise ApiError(f"{method} {path}: HTTP {e.code}") from None
         except urllib.error.URLError as e:
-            raise ApiError(f"{method} {path}: {e.reason}") from None
+            raise ApiError(f"{method} {path}: {scrub(e.reason)}") from None
 
     def get_json(self, path):
         _, body = self._req("GET", path)
@@ -248,9 +286,9 @@ class Client:
             with self.opener.open(req, timeout=self.timeout) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
-            raise ApiError(f"{method} {path}: HTTP {e.code} {e.read()[:200]!r}") from None
+            raise ApiError(f"{method} {path}: HTTP {e.code}") from None
         except urllib.error.URLError as e:
-            raise ApiError(f"{method} {path}: {e.reason}") from None
+            raise ApiError(f"{method} {path}: {scrub(e.reason)}") from None
 
     def get_downloads(self):
         return json.loads(self._native("GET", "/session/downloads") or b"{}")
@@ -294,10 +332,60 @@ def plan(entries, existing_hashes, existing_categories):
     return sorted(wanted - existing_categories)
 
 
+def restore_torrent_trackers(client, info_hash, urls):
+    """addTrackers for one torrent; returns how many URLs the server rejected.
+
+    The server validates the batch atomically, so on a rejection retry one URL
+    at a time to keep the valid ones. Raises ApiError only if even that fails
+    for a reason other than a rejected URL (e.g. the torrent is gone).
+    """
+    try:
+        client.post_form("/torrents/addTrackers", {"hash": info_hash, "urls": "\n".join(urls)})
+        return 0
+    except ApiError:
+        if len(urls) == 1:
+            return 1
+    rejected = 0
+    for u in urls:
+        try:
+            client.post_form("/torrents/addTrackers", {"hash": info_hash, "urls": u})
+        except ApiError:
+            rejected += 1
+    if rejected == len(urls):
+        raise ApiError(f"POST /torrents/addTrackers: all {rejected} rejected")
+    return rejected
+
+
+def merge_auto_trackers(client, wanted):
+    """Merge `wanted` into the server's auto_trackers (counts only in the result)."""
+    current = client.get_downloads()
+    existing = current.get("auto_trackers") or []
+    merged = merge_trackers(existing, wanted)
+    kept = set(merged)
+    info = {"before": len(existing), "after": len(merged),
+            "capped": any(u not in kept for u in wanted)}
+    if merged != existing:
+        try:
+            client.set_auto_trackers(current, merged)
+        except ApiError:
+            # Atomic validation: find the entries the server refuses and drop them.
+            good = list(existing)
+            for u in merged[len(existing):]:
+                try:
+                    client.set_auto_trackers(current, good + [u])
+                    good.append(u)
+                except ApiError:
+                    info["rejected"] = info.get("rejected", 0) + 1
+            info["after"] = len(good)
+    return info
+
+
 def apply(client, entries, missing_categories, recheck, batch_size, batch_delay, log,
-          restore_trackers=True, extra_trackers=None):
-    results = {"categories_created": [], "added": [], "failed": [], "rechecked": 0,
-               "trackers_restored": 0, "tracker_failures": []}
+          restore_trackers=True, extra_trackers=None, results=None):
+    if results is None:
+        results = {}
+    results.update({"categories_created": [], "added": [], "failed": [], "rechecked": 0,
+                    "trackers_restored": 0, "tracker_failures": []})
     for cat in missing_categories:
         client.post_form("/torrents/createCategory", {"category": cat})
         results["categories_created"].append(cat)
@@ -317,27 +405,23 @@ def apply(client, entries, missing_categories, recheck, batch_size, batch_delay,
             results["added"].append(e["hash"])
             log(f"added {e['hash']} {e['name']}")
         except (ApiError, OSError) as err:
-            results["failed"].append({"hash": e["hash"], "error": str(err)})
+            results["failed"].append({"hash": e["hash"], "error": scrub(err)})
             continue
         if restore_trackers and e["trackers"]:
             try:
-                client.post_form("/torrents/addTrackers",
-                                 {"hash": e["hash"], "urls": "\n".join(e["trackers"])})
+                rejected = restore_torrent_trackers(client, e["hash"], e["trackers"])
                 results["trackers_restored"] += 1
-            except ApiError as err:
-                # URLs can carry passkeys: report the hash only, never the URLs.
-                results["tracker_failures"].append({"hash": e["hash"], "error": str(err)})
+                if rejected:
+                    results["tracker_failures"].append(
+                        {"hash": e["hash"], "error": f"{rejected} tracker(s) rejected"})
+            except (ApiError, OSError, ValueError) as err:
+                # URLs can carry passkeys: report the hash and a scrubbed error only.
+                results["tracker_failures"].append({"hash": e["hash"], "error": scrub(err)})
     if extra_trackers:
         try:
-            current = client.get_downloads()
-            existing = current.get("auto_trackers") or []
-            merged = merge_trackers(existing, extra_trackers)
-            if merged != existing:
-                client.set_auto_trackers(current, merged)
-            # counts only: tracker URLs can embed passkeys
-            results["auto_trackers"] = {"before": len(existing), "after": len(merged)}
-        except ApiError as err:
-            results["auto_trackers_error"] = str(err)
+            results["auto_trackers"] = merge_auto_trackers(client, extra_trackers)
+        except (ApiError, OSError, ValueError) as err:
+            results["auto_trackers_error"] = scrub(err)
     if recheck and results["added"]:
         added = results["added"]
         for i in range(0, len(added), batch_size):
@@ -429,12 +513,17 @@ def main(argv=None):
         if conf_info:
             report["qbit_conf"] = conf_info
         if args.apply:
-            report["result"] = apply(client, entries, missing, args.recheck,
-                                     args.recheck_batch, args.recheck_delay, log,
-                                     restore_trackers=not args.no_trackers,
-                                     extra_trackers=extra)
+            report["result"] = {}
+            try:
+                apply(client, entries, missing, args.recheck,
+                      args.recheck_batch, args.recheck_delay, log,
+                      restore_trackers=not args.no_trackers,
+                      extra_trackers=extra, results=report["result"])
+            except Exception as e:  # noqa: BLE001 - always print what was done so far
+                report["result"]["fatal"] = type(e).__name__
+                log(f"error: apply stopped: {type(e).__name__}")
     except ApiError as e:
-        log(f"error: {e}")
+        log(f"error: {scrub(e)}")
         return 2
     if args.details:
         report["torrents"] = [
@@ -443,7 +532,7 @@ def main(argv=None):
             for e in entries]
     print(json.dumps(report, indent=1, default=str))
     failed = report.get("result", {}).get("failed")
-    if report.get("result", {}).get("auto_trackers_error"):
+    if report.get("result", {}).get("auto_trackers_error") or report.get("result", {}).get("fatal"):
         return 1
     tracker_failed = report.get("result", {}).get("tracker_failures")
     return 1 if failed or tracker_failed else 0
