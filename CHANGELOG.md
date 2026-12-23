@@ -16,6 +16,7 @@ upgrade notes in each release describe what to back up and check.
   prompt button no longer pauses the torrent behind it.
 - `scripts/import-qbit` restores each torrent's trackers from its `.fastresume` (`--no-trackers` to skip), so migrated magnet-resolved torrents no longer arrive trackerless; the migration guide now says which extra-tracker settings are not migrated and how to set `auto_trackers` (#401).
 - `scripts/import-qbit --qbit-conf` merges qBittorrent's static additional-trackers list into `auto_trackers` (#401).
+
 ### Changed
 
 - Restoring a torrent no longer calls `set_len` on files that already have the expected length, which avoids a metadata write per file on Btrfs and other copy-on-write filesystems.
@@ -33,6 +34,7 @@ upgrade notes in each release describe what to back up and check.
 
 - API: `GET /torrents/{id}/logs` returns a torrent's own log (the last 1000 lines),
   with `?last_known_id=N` for newer lines only.
+
 
 ### Changed
 
@@ -86,6 +88,7 @@ upgrade notes in each release describe what to back up and check.
 - Native API: `min_free_disk_space` on `/session/queue` and `announce_port` on
   `/session/network`, readable and writable, applied at once and saved.
 
+
 ### Changed
 
 - API: `POST /rust_log` answers 400 for a filter that does not parse. It used to answer 200
@@ -106,6 +109,7 @@ upgrade notes in each release describe what to back up and check.
   top of every screen. Commands that do not apply are disabled, Add works from any
   screen, and the filter box moved into the toolbar.
 
+
 ### Changed
 
 - rtbit-fluent: the RSS screen's Add rule and Download buttons now sit in a compact,
@@ -123,6 +127,7 @@ upgrade notes in each release describe what to back up and check.
   controls, missing-payload diagnosis, and richer rtbit-fluent torrent and
   filter management.
 
+
 ### Changed
 
 - Rechecks now report progress, enforce concurrent and throughput limits, and
@@ -135,6 +140,7 @@ upgrade notes in each release describe what to back up and check.
 
 - Tracker and DHT retry backoff, low-disk protection, crash-safe state writes,
   and graceful shutdown behavior are now enforced across the daemon and UI.
+
 
 
 ### Changed
@@ -160,6 +166,7 @@ upgrade notes in each release describe what to back up and check.
   Windows: a `.deb` and a Windows executable are attached to the GitHub
   release. It stores credentials in the OS keychain on Linux only.
 
+
 ### Changed
 
 - The native GUI runs on fluent2-egui 0.4.2 and egui 0.37, and popups now
@@ -179,6 +186,7 @@ upgrade notes in each release describe what to back up and check.
   clobber one another.
 
 ## [0.2.0-beta.3] - 2026-10-29
+
 
 ### Changed
 
@@ -299,6 +307,7 @@ upgrade notes in each release describe what to back up and check.
 - Release verification now requires a valid keyless cosign signature over
   `SHA256SUMS` and every listed artefact before the release is published.
 
+
 ### Changed
 
 - WebUI API v2 compat coverage grew from 66 to 81 of 97 in-scope endpoints
@@ -385,6 +394,7 @@ upgrade notes in each release describe what to back up and check.
 
 ## [0.1.0-rc.2] - 2026-10-18
 
+
 ### Changed
 
 - Repository hygiene: restored the full `LICENSE` text; added `NOTICE`,
@@ -420,6 +430,7 @@ persistent session directory before upgrading.
   image (`:<tag>`, `:latest`, `:beta`), binaries, `.deb` and checksums. Every
   build also publishes an immutable `sha-<commit>` tag.
 
+
 ### Changed
 
 - Replaced the unmaintained `parse_duration` crate with `humantime`.
@@ -439,6 +450,7 @@ persistent session directory before upgrading.
 - Web UI **Force Recheck** context-menu action.
 - Tracker URLs can be added to existing torrents at runtime and persist across
   JSON and PostgreSQL session reloads.
+
 
 ### Changed
 
@@ -468,6 +480,7 @@ persistent session directory before upgrading.
   save paths, and configurable download and completed folders.
 - First-run username and password setup, access and refresh tokens, and logout.
 - Live demo generated from the current web UI source.
+
 
 ### Changed
 
