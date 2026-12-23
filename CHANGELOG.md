@@ -14,6 +14,9 @@ upgrade notes in each release describe what to back up and check.
 - Desktop app: in the "Remove torrent?" prompt, Enter no longer removes the torrent (and its
   files, if ticked) while Cancel is focused or before you have chosen a button, and Space on a
   prompt button no longer pauses the torrent behind it.
+### Changed
+
+- Restoring a torrent no longer calls `set_len` on files that already have the expected length, which avoids a metadata write per file on Btrfs and other copy-on-write filesystems.
 
 ## [0.2.0-beta.9] - 2026-12-20
 
