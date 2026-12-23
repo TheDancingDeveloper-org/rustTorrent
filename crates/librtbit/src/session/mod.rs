@@ -1052,7 +1052,13 @@ impl Session {
                         // errors, panics or is cancelled: what did come back
                         // should still be managed.
                         let guard = guard;
-                        guard.session.restore_persisted_torrents().await
+                        let res = guard.session.restore_persisted_torrents().await;
+                        if let Err(e) = &res {
+                            error!(
+                                "restoring the saved torrents failed: {e:#}. The session carries on WITHOUT the torrents not yet restored, and accepts adds: a torrent added now may duplicate a saved one. Restart to retry."
+                            );
+                        }
+                        res
                     },
                 );
             } else {
