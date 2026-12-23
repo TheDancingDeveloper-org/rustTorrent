@@ -193,7 +193,8 @@ impl TorrentStorage for FilesystemStorage {
         }
         #[cfg(windows)]
         f.try_mark_sparse()?;
-        Ok(f.lock_read()?.set_len(len)?)
+        set_len_if_different(&f.lock_read()?, len)?;
+        Ok(())
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
@@ -299,10 +300,53 @@ impl TorrentStorage for FilesystemStorage {
     }
 }
 
+/// Resize `file` to `len` bytes only when its current length differs.
+///
+/// On restore every file of every torrent goes through `ensure_file_length`;
+/// an unconditional `ftruncate` to the size the file already has still dirties
+/// inode metadata (mtime/ctime, a journal or CoW transaction on Btrfs), which
+/// adds up to thousands of small metadata writes on a rotational library.
+/// Returns whether the length was changed.
+fn set_len_if_different(file: &std::fs::File, len: u64) -> std::io::Result<bool> {
+    if file.metadata()?.len() == len {
+        return Ok(false);
+    }
+    file.set_len(len)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::TorrentStorage;
+
+    #[test]
+    fn set_len_if_different_skips_matching_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.path().join("f"))
+            .unwrap();
+        assert!(set_len_if_different(&f, 4096).unwrap(), "grow is a change");
+        assert!(!set_len_if_different(&f, 4096).unwrap(), "same length is a no-op");
+        assert_eq!(f.metadata().unwrap().len(), 4096);
+        assert!(set_len_if_different(&f, 100).unwrap(), "shrink is a change");
+        assert_eq!(f.metadata().unwrap().len(), 100);
+    }
+
+    #[test]
+    fn ensure_file_length_keeps_existing_data_at_same_length() {
+        let (storage, _dir) = make_test_storage(1);
+        storage.ensure_file_length(0, 64).unwrap();
+        storage.pwrite_all(0, 0, b"abc").unwrap();
+        storage.ensure_file_length(0, 64).unwrap();
+        let mut b = [0u8; 3];
+        storage.pread_exact(0, 0, &mut b).unwrap();
+        assert_eq!(&b, b"abc");
+    }
 
     /// Helper to create a FilesystemStorage with `n` real files in a temp directory.
     /// Returns (storage, tempdir) -- tempdir must be kept alive for the duration of the test.
