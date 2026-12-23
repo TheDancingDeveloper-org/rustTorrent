@@ -178,6 +178,10 @@ pub struct MainScreen {
     autofocused: bool,
     /// Set while the delete confirmation is on screen.
     delete_prompt: bool,
+    /// Holds focus while the remove prompt is open, so keys go to the prompt.
+    delete_focus: FocusHandle,
+    /// Whether focus has been moved for the current prompt state.
+    delete_focused: bool,
     /// Whether to also remove downloaded files on delete (safe default: `false`).
     delete_with_files: bool,
     sort: Option<(String, DataSortDirection)>,
@@ -275,6 +279,8 @@ impl MainScreen {
             focus: cx.focus_handle(),
             autofocused: false,
             delete_prompt: false,
+            delete_focus: cx.focus_handle(),
+            delete_focused: false,
             delete_with_files: false,
             sort,
             prefs,
@@ -2356,15 +2362,19 @@ impl MainScreen {
             );
         let keys = div()
             .id("delete-confirm-dialog")
-            .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
+            .track_focus(&self.delete_focus)
+            .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         screen.delete_prompt = false;
                         cx.notify();
                         cx.stop_propagation();
                     }
-                    "enter" => {
-                        confirm_delete_with_flag(screen, cx);
+                    // Cancel is the default: Enter removes only through the
+                    // focused Remove button, which handles the key itself.
+                    "enter" if screen.delete_focus.is_focused(window) => {
+                        screen.delete_prompt = false;
+                        cx.notify();
                         cx.stop_propagation();
                     }
                     _ => {}
@@ -2505,6 +2515,15 @@ impl Render for MainScreen {
         }
         self.ensure_polling(cx);
         self.apply_to_status(cx);
+        if self.delete_prompt != self.delete_focused {
+            self.delete_focused = self.delete_prompt;
+            let target = if self.delete_prompt {
+                &self.delete_focus
+            } else {
+                &self.focus
+            };
+            window.focus(target, cx);
+        }
         if self.menu.as_ref().is_some_and(|menu| !menu.read(cx).open) {
             self.menu = None;
         }
@@ -2533,8 +2552,9 @@ impl Render for MainScreen {
                             cx.notify();
                             cx.stop_propagation();
                         }
-                        "enter" => {
-                            confirm_delete_with_flag(screen, cx);
+                        // Focus outside the prompt: Enter must reach neither
+                        // the prompt nor the table behind it.
+                        "enter" if !screen.delete_focus.contains_focused(window, cx) => {
                             cx.stop_propagation();
                         }
                         _ => {}
@@ -2565,7 +2585,11 @@ impl Render for MainScreen {
                 screen.run(MainCommand::Delete, cx);
             }))
             .on_action(cx.listener(|screen, _: &TogglePause, _, cx| {
-                if screen.add.is_none() {
+                // Space presses a prompt button, not the torrent behind it.
+                if screen.delete_prompt {
+                    // Let the key reach the focused button.
+                    cx.propagate();
+                } else if screen.add.is_none() {
                     screen.toggle_pause(cx);
                 }
             }))
@@ -4271,27 +4295,93 @@ mod tests {
     }
 
     #[gpui::test]
-    fn delete_confirmation_escape_cancels_and_enter_confirms(cx: &mut TestAppContext) {
+    fn delete_prompt_escape_and_bare_enter_send_nothing(cx: &mut TestAppContext) {
+        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        screen.update(vcx, |s, cx| s.select_row("3", cx));
+        for key in ["escape", "enter"] {
+            vcx.simulate_keystrokes("delete");
+            vcx.run_until_parked();
+            screen.read_with(vcx, |s, _| assert!(s.delete_prompt));
+            vcx.simulate_keystrokes(key);
+            vcx.run_until_parked();
+            screen.read_with(vcx, |s, _| assert!(!s.delete_prompt, "{key} closes"));
+        }
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/forget"), 0);
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 0);
+    }
+
+    /// Open the prompt and Tab to a control: 1 is the files switch, 2 is
+    /// Cancel and 3 is Remove.
+    fn press_in_delete_prompt(
+        screen: &Entity<MainScreen>,
+        vcx: &mut gpui::VisualTestContext,
+        with_files: bool,
+        tabs: usize,
+        key: &'static str,
+    ) {
+        vcx.simulate_keystrokes("delete");
+        vcx.run_until_parked();
+        screen.update(vcx, |s, cx| {
+            s.delete_with_files = with_files;
+            cx.notify();
+        });
+        for _ in 0..tabs {
+            vcx.simulate_keystrokes("tab");
+            vcx.run_until_parked();
+        }
+        vcx.simulate_keystrokes(key);
+        // gpui clicks a focused element when the key is released.
+        vcx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            scan_code: None,
+        });
+        vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn enter_and_space_on_cancel_send_nothing(cx: &mut TestAppContext) {
+        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        cx_install_focus_keys(vcx);
+        screen.update(vcx, |s, cx| s.select_row("3", cx));
+        for with_files in [false, true] {
+            for key in ["enter", "space"] {
+                press_in_delete_prompt(&screen, vcx, with_files, 2, key);
+                screen.read_with(vcx, |s, _| assert!(!s.delete_prompt, "{key} closes"));
+            }
+        }
+        for route in ["forget", "delete", "pause", "start"] {
+            let route = format!("/torrents/3/{route}");
+            assert_eq!(posts_to(&runtime, &server, &route), 0, "{route}");
+        }
+    }
+
+    fn enter_on_remove_confirms(cx: &mut TestAppContext, with_files: bool, route: &str) {
         let (screen, vcx, runtime, server) = shortcut_screen(cx);
         runtime.block_on(
             Mock::given(method("POST"))
-                .and(path("/torrents/3/forget"))
+                .and(path(route))
                 .respond_with(ResponseTemplate::new(200))
                 .mount(&server),
         );
+        cx_install_focus_keys(vcx);
         screen.update(vcx, |s, cx| s.select_row("3", cx));
-        vcx.simulate_keystrokes("delete");
-        vcx.run_until_parked();
-        screen.read_with(vcx, |s, _| assert!(s.delete_prompt));
-        vcx.simulate_keystrokes("escape");
-        screen.read_with(vcx, |s, _| assert!(!s.delete_prompt));
-        assert_eq!(posts_to(&runtime, &server, "/torrents/3/forget"), 0);
-
-        vcx.simulate_keystrokes("delete");
-        vcx.run_until_parked();
-        vcx.simulate_keystrokes("enter");
+        press_in_delete_prompt(&screen, vcx, with_files, 3, "enter");
         drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
-        assert_eq!(posts_to(&runtime, &server, "/torrents/3/forget"), 1);
+        assert_eq!(posts_to(&runtime, &server, route), 1, "{route}");
+    }
+
+    #[gpui::test]
+    fn enter_on_remove_forgets_the_torrent(cx: &mut TestAppContext) {
+        enter_on_remove_confirms(cx, false, "/torrents/3/forget");
+    }
+
+    #[gpui::test]
+    fn enter_on_remove_deletes_the_files_too(cx: &mut TestAppContext) {
+        enter_on_remove_confirms(cx, true, "/torrents/3/delete");
+    }
+
+    fn cx_install_focus_keys(vcx: &mut gpui::VisualTestContext) {
+        vcx.update(|_, app| fluent_primitives::install_focus_keybindings(app));
     }
 
     #[gpui::test]

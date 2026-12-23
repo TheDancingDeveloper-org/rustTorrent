@@ -9,6 +9,12 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+### Fixed
+
+- Desktop app: in the "Remove torrent?" prompt, Enter no longer removes the torrent (and its
+  files, if ticked) while Cancel is focused or before you have chosen a button, and Space on a
+  prompt button no longer pauses the torrent behind it.
+
 ## [0.2.0-beta.9] - 2026-12-20
 
 ### Fixed
