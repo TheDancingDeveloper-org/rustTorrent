@@ -202,7 +202,7 @@ pub struct Session {
     #[cfg(test)]
     restore_gate: Option<Arc<tokio::sync::Semaphore>>,
     #[cfg(test)]
-    schedulers_started: std::sync::atomic::AtomicBool,
+    pub(crate) schedulers_started: std::sync::atomic::AtomicBool,
     trackers: HashSet<url::Url>,
 
     pub(crate) lsd: parking_lot::RwLock<Option<LocalServiceDiscovery>>,
