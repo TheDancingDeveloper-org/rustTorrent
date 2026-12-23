@@ -70,7 +70,8 @@ scripts/import-qbit /path/to/BT_backup --apply --recheck  # and verify data
 ```
 
 The exit code is 0 on success, 1 if any add failed (listed under
-`result.failed`), and 2 if rustTorrent could not be reached or rejected the
+`result.failed`), any tracker restore failed or the server refused an
+`auto_trackers` entry, and 2 if rustTorrent could not be reached or rejected the
 login. Start the torrents from the UI once the rechecks finish.
 
 ## Credentials
