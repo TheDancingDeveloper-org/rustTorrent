@@ -198,7 +198,7 @@ pub struct Session {
     /// and `stop` waits for it.
     persistence_deletes: tokio_util::task::TaskTracker,
     /// Saved torrents are still being added back (see `SessionOptions::defer_restore`).
-    restoring: AtomicBool,
+    restoring: std::sync::atomic::AtomicBool,
     trackers: HashSet<url::Url>,
 
     pub(crate) lsd: parking_lot::RwLock<Option<LocalServiceDiscovery>>,
@@ -915,7 +915,7 @@ impl Session {
             let session = Arc::new(Self {
                 persistence,
                 persistence_deletes: tokio_util::task::TaskTracker::new(),
-                restoring: AtomicBool::new(false),
+                restoring: std::sync::atomic::AtomicBool::new(false),
                 bitv_factory,
                 peer_id,
                 net,
