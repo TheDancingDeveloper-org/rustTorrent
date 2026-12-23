@@ -5,7 +5,8 @@ use std::{path::Path, sync::Arc};
 
 use anyhow::Context;
 use tempfile::TempDir;
-use tokio::time::{Duration, Instant, sleep};
+use tokio::sync::Semaphore;
+use tokio::time::{Duration, timeout};
 
 use crate::{
     AddTorrent, AddTorrentOptions, CreateTorrentOptions, Session, SessionOptions,
@@ -21,6 +22,15 @@ async fn session(
     persist: &Path,
     defer_restore: bool,
 ) -> anyhow::Result<Arc<Session>> {
+    gated_session(output, persist, defer_restore, None).await
+}
+
+async fn gated_session(
+    output: &Path,
+    persist: &Path,
+    defer_restore: bool,
+    restore_gate: Option<Arc<Semaphore>>,
+) -> anyhow::Result<Arc<Session>> {
     Session::new_with_opts(
         output.to_owned(),
         SessionOptions {
@@ -28,6 +38,7 @@ async fn session(
             disable_dht_persistence: true,
             disable_local_service_discovery: true,
             defer_restore,
+            restore_gate,
             persistence: Some(SessionPersistenceConfig::Json {
                 folder: Some(persist.to_owned()),
             }),
@@ -71,44 +82,86 @@ async fn add_n(session: &Arc<Session>, out: &Path, n: usize) -> anyhow::Result<V
     Ok(ids)
 }
 
-/// A deferred session returns at once, reports `is_restoring` while the saved
-/// torrents come back, and ends with every one of them restored. Without the
-/// option a session is never in the restoring state.
+fn present(s: &Session, ids: &[usize]) -> usize {
+    ids.iter()
+        .filter(|id| s.get(TorrentIdOrHash::Id(**id)).is_some())
+        .count()
+}
+
+async fn saved_library(out: &Path, persist: &Path, n: usize) -> anyhow::Result<Vec<usize>> {
+    let first = session(out, persist, false).await?;
+    let ids = add_n(&first, out, n).await?;
+    first.stop().await;
+    Ok(ids)
+}
+
+/// Without the option the restore is done when the constructor returns.
+#[tokio::test(flavor = "multi_thread")]
+async fn eager_restore_is_finished_on_return() -> anyhow::Result<()> {
+    setup_test_logging();
+    let out = TempDir::with_prefix("deferred_out")?;
+    let persist = TempDir::with_prefix("deferred_state")?;
+    let ids = saved_library(out.path(), persist.path(), 4).await?;
+
+    let eager = session(out.path(), persist.path(), false).await?;
+    assert!(!eager.is_restoring());
+    assert_eq!(present(&eager, &ids), ids.len());
+    eager.stop().await;
+    Ok(())
+}
+
+/// The constructor returns while the restore is held back: nothing is restored
+/// yet, the schedulers have not started, and an API add is refused (it could
+/// duplicate a saved torrent that is not back yet). Releasing the restore brings
+/// every torrent back and starts the schedulers.
 #[tokio::test(flavor = "multi_thread")]
 async fn deferred_restore_returns_first_then_restores_everything() -> anyhow::Result<()> {
     setup_test_logging();
     let out = TempDir::with_prefix("deferred_out")?;
     let persist = TempDir::with_prefix("deferred_state")?;
+    let ids = saved_library(out.path(), persist.path(), 4).await?;
 
-    let first = session(out.path(), persist.path(), false).await?;
-    let ids = add_n(&first, out.path(), 8).await?;
-    first.stop().await;
-    drop(first);
+    let gate = Arc::new(Semaphore::new(0));
+    let s = gated_session(out.path(), persist.path(), true, Some(gate.clone())).await?;
+    assert!(s.is_restoring());
+    assert_eq!(present(&s, &ids), 0, "nothing is restored before the gate opens");
+    assert!(!s.schedulers_started.load(std::sync::atomic::Ordering::Relaxed));
 
-    // Default: the restore is finished when the constructor returns.
-    let eager = session(out.path(), persist.path(), false).await?;
-    assert!(!eager.is_restoring());
-    for id in &ids {
-        assert!(eager.get(TorrentIdOrHash::Id(*id)).is_some());
-    }
-    eager.stop().await;
-    drop(eager);
-
-    // Deferred: either still restoring, or (if it won the race) all there.
-    let deferred = session(out.path(), persist.path(), true).await?;
-    let all_present = |s: &Session| ids.iter().all(|id| s.get(TorrentIdOrHash::Id(*id)).is_some());
+    let err = add_n(&s, out.path(), 1).await.unwrap_err();
     assert!(
-        deferred.is_restoring() || all_present(&deferred),
-        "a deferred session is restoring until every saved torrent is back"
+        format!("{err:#}").contains("still restoring"),
+        "unexpected error: {err:#}"
     );
+    assert_eq!(s.with_torrents(|it| it.count()), 0, "the refused add left nothing");
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while deferred.is_restoring() {
-        assert!(Instant::now() < deadline, "restore did not finish");
-        sleep(Duration::from_millis(20)).await;
-    }
-    assert!(all_present(&deferred), "every saved torrent was restored");
+    gate.add_permits(1);
+    timeout(Duration::from_secs(30), s.wait_restored()).await?;
+    assert!(!s.is_restoring());
+    assert_eq!(present(&s, &ids), ids.len(), "every saved torrent came back");
+    assert_eq!(s.with_torrents(|it| it.count()), ids.len(), "no duplicates");
+    assert!(s.schedulers_started.load(std::sync::atomic::Ordering::Relaxed));
 
-    deferred.stop().await;
+    // Adds work again once the restore is over.
+    add_n(&s, out.path(), 1).await?;
+    s.stop().await;
+    Ok(())
+}
+
+/// A restore that ends in an error still finishes the startup: the schedulers
+/// start and adds are accepted again.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_restore_still_finishes_startup() -> anyhow::Result<()> {
+    setup_test_logging();
+    let out = TempDir::with_prefix("deferred_out")?;
+    let persist = TempDir::with_prefix("deferred_state")?;
+    saved_library(out.path(), persist.path(), 2).await?;
+
+    let gate = Arc::new(Semaphore::new(0));
+    let s = gated_session(out.path(), persist.path(), true, Some(gate.clone())).await?;
+    assert!(s.is_restoring());
+    gate.close(); // the restore task's acquire now fails
+    timeout(Duration::from_secs(30), s.wait_restored()).await?;
+    assert!(s.schedulers_started.load(std::sync::atomic::Ordering::Relaxed));
+    s.stop().await;
     Ok(())
 }
