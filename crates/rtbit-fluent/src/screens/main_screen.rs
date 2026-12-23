@@ -182,6 +182,8 @@ pub struct MainScreen {
     delete_focus: FocusHandle,
     /// Whether focus has been moved for the current prompt state.
     delete_focused: bool,
+    /// What held focus before the prompt opened, to give it back.
+    delete_return: Option<FocusHandle>,
     /// Whether to also remove downloaded files on delete (safe default: `false`).
     delete_with_files: bool,
     sort: Option<(String, DataSortDirection)>,
@@ -281,6 +283,7 @@ impl MainScreen {
             delete_prompt: false,
             delete_focus: cx.focus_handle(),
             delete_focused: false,
+            delete_return: None,
             delete_with_files: false,
             sort,
             prefs,
@@ -2518,11 +2521,16 @@ impl Render for MainScreen {
         if self.delete_prompt != self.delete_focused {
             self.delete_focused = self.delete_prompt;
             let target = if self.delete_prompt {
-                &self.delete_focus
+                self.delete_return = window.focused(cx);
+                self.delete_focus.clone()
             } else {
-                &self.focus
+                // A context menu that opened the prompt is gone by now.
+                self.delete_return
+                    .take()
+                    .filter(|previous| previous.is_rendered(window))
+                    .unwrap_or_else(|| self.focus.clone())
             };
-            window.focus(target, cx);
+            window.focus(&target, cx);
         }
         if self.menu.as_ref().is_some_and(|menu| !menu.read(cx).open) {
             self.menu = None;
@@ -4308,6 +4316,26 @@ mod tests {
         }
         assert_eq!(posts_to(&runtime, &server, "/torrents/3/forget"), 0);
         assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 0);
+    }
+
+    #[gpui::test]
+    fn closing_the_delete_prompt_returns_focus(cx: &mut TestAppContext) {
+        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        cx_install_focus_keys(vcx);
+        screen.update(vcx, |s, cx| s.select_row("3", cx));
+        vcx.run_until_parked();
+        // The first Tab stop inside the screen.
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        let before = vcx.update(|window, cx| window.focused(cx)).expect("focus");
+        let root = screen.read_with(vcx, |s, _| s.focus.clone());
+        assert!(before != root, "Tab must move off the screen root");
+        screen.update(vcx, |s, cx| s.run(MainCommand::Delete, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, _| assert!(!before.is_focused(window)));
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        vcx.update(|window, _| assert!(before.is_focused(window)));
     }
 
     /// Open the prompt and Tab to a control: 1 is the files switch, 2 is
