@@ -23,7 +23,13 @@ payload at the same paths qBittorrent used (for example, mount the same
 
 Tracker URLs often embed a passkey, so the report only counts them
 (`with_trackers_in_fastresume`, `trackers_in_fastresume`, `tracker_count` with
-`--details`) and never prints them.
+`--details`). The tool also never prints server error bodies or backup-file
+contents: API errors show the HTTP status only, anything URL-shaped is replaced
+with `<url>`, and unreadable backup files are reported by exception class.
+Entries without a host, with whitespace, or over 4096 bytes are dropped. If the
+server rejects a URL the others in the batch are still applied, and the failure
+is counted (`result.tracker_failures`, exit code 1). A failed tracker restore is
+not retried on a re-run, because torrents that are already present are skipped.
 
 qBittorrent's static `Session\AdditionalTrackers` list can be carried over with
 `--qbit-conf PATH`, a copy of `qBittorrent.conf`. With `--apply` the importer
@@ -31,7 +37,7 @@ merges it into rustTorrent's `auto_trackers` (the setting applied to new public
 torrents): existing entries are kept and only missing URLs are appended, so it
 never replaces a list you set. It is skipped when `Session\AddTrackersEnabled`
 is false, and the report shows counts only. This call uses the native API, so
-it needs the same username and password (HTTP Basic). Not migrated:
+it needs the same username and password (HTTP Basic). The merged list is capped at 256 entries, the server limit. `--no-trackers` skips only the per-torrent restore; `--qbit-conf` still merges. Not migrated:
 `Session\AdditionalTrackersURL` (a dynamic list such as newtrackon, which
 rustTorrent cannot fetch) and `MergeTrackersEnabled`.
 

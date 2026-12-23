@@ -53,6 +53,8 @@ class FakeApi:
         self.tracker_posts = []
         self.auto_trackers = []
         self.downloads_posts = []
+        self.reject = None  # substring: URLs containing it get a 400 echoing the URL
+        self.bad_downloads_json = False
 
     def serve(self):
         api = self
@@ -81,6 +83,8 @@ class FakeApi:
                 if path == "/session/downloads":
                     if not self.headers.get("Authorization", "").startswith("Basic "):
                         return self._send(401, "no basic auth")
+                    if api.bad_downloads_json:
+                        return self._send(200, "<html>not json")
                     return self._send(200, json.dumps({"incomplete_file_suffix": True,
                                                        "auto_trackers": api.auto_trackers}))
                 if path == "/api/v2/torrents/info":
@@ -98,6 +102,9 @@ class FakeApi:
                     if not self.headers.get("Authorization", "").startswith("Basic "):
                         return self._send(401, "no basic auth")
                     payload = json.loads(body)
+                    for u in payload["auto_trackers"]:
+                        if api.reject and api.reject in u:
+                            return self._send(400, f'invalid tracker URL "{u}"')
                     api.downloads_posts.append(payload)
                     api.auto_trackers = payload["auto_trackers"]
                     return self._send(200, "{}")
@@ -114,6 +121,9 @@ class FakeApi:
                     api.adds.append(self._multipart(body))
                 elif path == "/api/v2/torrents/addTrackers":
                     form = urllib.parse.parse_qs(body.decode())
+                    for u in form["urls"][0].split("\n"):
+                        if api.reject and api.reject in u:
+                            return self._send(400, f'invalid tracker URL "{u}"')
                     api.tracker_posts.append((form["hash"][0], form["urls"][0].split("\n")))
                 elif path == "/api/v2/torrents/recheck":
                     api.calls[-1] = ("POST", path, urllib.parse.parse_qs(body.decode())["hashes"][0])
@@ -289,7 +299,7 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(self.api.auto_trackers,
                          ["https://y.example/a", "http://keep.example/a", "udp://x.example:1/a"])
         self.assertEqual(self.api.downloads_posts[0]["incomplete_file_suffix"], True)
-        self.assertEqual(rep["result"]["auto_trackers"], {"before": 2, "after": 3})
+        self.assertEqual(rep["result"]["auto_trackers"], {"before": 2, "after": 3, "capped": False})
         self.assertNotIn("example", json.dumps(rep))
 
     def test_qbit_conf_dry_run_and_disabled_do_not_post(self):
@@ -302,6 +312,102 @@ class ImportTests(unittest.TestCase):
         off = self.write_conf(self.CONF.replace("Enabled=true", "Enabled=false"))
         self.run_tool(self.bt, "--url", url, "--apply", "--qbit-conf", off)
         self.assertEqual(self.api.downloads_posts, [])
+
+    # --- review fixes ---------------------------------------------------
+
+    def test_error_bodies_and_urls_never_reach_the_report(self):
+        # B1: the server echoes a rejected URL (with passkey) in its 400 body.
+        self.api = FakeApi(password="pw")
+        self.api.reject = "SECRET"
+        url = self.api.serve()
+        conf = self.write_conf('Session\\AdditionalTrackers="https://z.example/a?pk=SECRET"\n')
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            os.environ["RUSTTORRENT_USERNAME"], os.environ["RUSTTORRENT_PASSWORD"] = "a", "pw"
+            try:
+                code = iq.main([self.bt, "--url", url, "--apply", "--qbit-conf", conf])
+            finally:
+                del os.environ["RUSTTORRENT_USERNAME"], os.environ["RUSTTORRENT_PASSWORD"]
+        self.assertNotIn("SECRET", out.getvalue() + err.getvalue())
+        rep = json.loads(out.getvalue())
+        self.assertEqual(code, 1)  # alpha has a SECRET tracker too, rejected and counted
+        self.assertEqual(rep["result"]["auto_trackers"]["rejected"], 1)
+        self.assertEqual(self.api.downloads_posts, [])
+
+    def test_alpha_tracker_rejection_keeps_valid_urls_and_hides_url(self):
+        self.api = FakeApi()
+        self.api.reject = "SECRET"
+        url = self.api.serve()
+        code, rep = self.run_tool(self.bt, "--url", url, "--apply")
+        posts = dict(self.api.tracker_posts)
+        # alpha's batch has one SECRET url: retried one by one, the good one lands
+        self.assertEqual(posts[self.hashes["alpha"]], ["udp://t2.example:80/announce"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("SECRET", json.dumps(rep))
+
+    def test_scrub_hides_urls(self):
+        self.assertEqual(iq.scrub('HTTP 400 invalid tracker URL "http://h/a?pk=S"'),
+                         'HTTP 400 invalid tracker URL "<url>')
+        self.assertNotIn("S", iq.scrub("udp://x:1/y?pk=S").replace("<url>", ""))
+
+    def test_invalid_entries_are_dropped_not_fatal(self):
+        # B2
+        long_url = b"http://h.example/" + b"a" * 5000
+        got = iq.parse_trackers([b"http://", b"https:///x", b"udp://:80/x", long_url,
+                                 b"http://has space/x", b"http://ok.example/a"])
+        self.assertEqual(got, ["http://ok.example/a"])
+
+    def test_merge_is_capped_and_deduped(self):
+        existing = [f"http://e{i}.example/a" for i in range(250)]
+        wanted = [f"http://w{i}.example/a" for i in range(20)] + [existing[0]]
+        merged = iq.merge_trackers(existing, wanted)
+        self.assertEqual(len(merged), 256)
+        self.assertEqual(merged[:250], existing)
+        self.assertEqual(len(set(merged)), 256)
+
+    def test_comma_inside_url_is_kept(self):
+        # R1
+        self.assertEqual(iq.parse_trackers([b"http://t/announce?a=1,2"]),
+                         ["http://t/announce?a=1,2"])
+        self.assertEqual(iq.parse_trackers(b"http://a/x,http://b/y?q=1,2"),
+                         ["http://a/x", "http://b/y?q=1"])  # top-level string splits on commas
+        urls, _ = iq.read_additional_trackers(self.write_conf(
+            'Session\\AdditionalTrackers="http://t/a?x=1,2\\nudp://u:1/a"\n'))
+        self.assertEqual(urls, ["http://t/a?x=1,2", "udp://u:1/a"])
+
+    def test_bad_downloads_json_still_prints_report(self):
+        # R2: ValueError from a non-JSON body must not crash after torrents were added
+        self.api = FakeApi(password="pw")
+        self.api.bad_downloads_json = True
+        url = self.api.serve()
+        conf = self.write_conf(self.CONF)
+        code, rep = self.run_tool(self.bt, "--url", url, "--apply", "--qbit-conf", conf,
+                                  env={"RUSTTORRENT_USERNAME": "a", "RUSTTORRENT_PASSWORD": "pw"})
+        self.assertEqual(code, 1)
+        self.assertEqual(len(rep["result"]["added"]), 3)
+        self.assertIn("auto_trackers_error", rep["result"])
+
+    def test_unexpected_exception_still_prints_report(self):
+        self.api = FakeApi()
+        url = self.api.serve()
+        orig = iq.restore_torrent_trackers
+        iq.restore_torrent_trackers = lambda *a, **k: 1 / 0
+        try:
+            code, rep = self.run_tool(self.bt, "--url", url, "--apply")
+        finally:
+            iq.restore_torrent_trackers = orig
+        self.assertEqual(code, 1)
+        self.assertTrue(rep["result"]["tracker_failures"] or rep["result"].get("fatal"))
+
+    def test_bad_backup_file_reports_class_name_only(self):
+        with open(os.path.join(self.bt, "1" * 40 + ".fastresume"), "wb") as f:
+            f.write(b"diSECRETBYTESee")
+        with open(os.path.join(self.bt, "1" * 40 + ".torrent"), "wb") as f:
+            f.write(b"junk")
+        _, rep = self.run_tool(self.bt, "--offline")
+        text = json.dumps(rep)
+        self.assertNotIn("SECRETBYTES", text)
+        self.assertNotIn("junk", text)
 
     def test_rerun_is_idempotent(self):
         self.api = FakeApi()
