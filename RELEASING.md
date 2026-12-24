@@ -20,6 +20,10 @@ Pre-release tags are flagged as GitHub pre-releases. A pre-release tag publishes
 only `:<tag>` and `:beta` for the image, and a GitHub pre-release with binaries.
 The download host's `latest` link moves only for stable tags.
 
+Leave the pre-release flag set on a pre-release, including when editing its
+notes. Until the first stable release exists, GitHub has no "latest" release, so
+link to the releases page instead of `releases/latest`.
+
 ## Beta soak and promotion
 
 Ship a stable release only after a pre-release has soaked:

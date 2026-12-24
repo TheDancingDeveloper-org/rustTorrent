@@ -13,26 +13,20 @@ The current pre-release is `0.2.0-beta.10`.
 
 ## Branching model
 
-Promotion flow: **`dev` → `main` → cut release (`v*` tag) → prod.**
+Promotion flow: **pull request → `main` → cut release (`v*` tag).**
 
-- **`dev`** is the integration branch. Feature/dependency PRs target `dev`.
-  Pushing `dev` runs CI and publishes the preview image
-  `ghcr.io/thedancingdeveloper-org/rusttorrent:dev` (+ immutable `sha-<commit>`).
-- **`main`** is the promoted, pre-release branch. Promote `dev → main` by PR.
-  Pushing `main` runs CI and publishes `…:staging` (+ `sha-<commit>`) and
-  deploys the website. `main` is protected and its version stays at the current
-  pre-release until a release is cut.
+- **`main`** is the only long-lived branch. Pushing `main` runs CI, publishes
+  `ghcr.io/thedancingdeveloper-org/rusttorrent:staging` (+ immutable
+  `sha-<commit>`) and, for website changes, deploys the website.
 - **`v*` tag** (cut from `main`) is the release lever. A pre-release tag
   (`-alpha`/`-beta`/`-rc`) publishes the image as `…:<tag>` and `…:beta` and a
   GitHub pre-release. A stable tag publishes `…:<tag>` and `…:latest`. Both
-  publish the binaries (+ `.deb`) to the download host and the GitHub release (+ `sha-<commit>`).
+  publish the binaries (+ `.deb`) to the download host and the GitHub release.
   The soak-then-promote flow is in [RELEASING.md](../RELEASING.md).
 
 Nothing auto-deploys the running prod service from these workflows; publication
 is to GHCR + the download host, and the deployment platform (Komodo) pulls the
-tag it is configured for. A deployment that previously tracked `…:dev` for
-"latest main" must repoint to `…:staging`, since `…:dev` now follows the `dev`
-branch.
+tag it is configured for.
 
 ## CI Flow
 
@@ -41,8 +35,8 @@ Pushes and tags run the workflows under `.github/workflows/`.
 The Rust workflow builds the workspace from this repository. The library crates
 live under `crates/` and are built in place; no sibling checkouts are needed.
 
-`dev` branch pushes publish the GHCR image as `dev`; `main` branch pushes
-publish it as `staging`; both add an immutable `sha-<commit>` tag.
+`main` branch pushes publish the GHCR image as `staging` and add an immutable
+`sha-<commit>` tag.
 
 Release tags build:
 

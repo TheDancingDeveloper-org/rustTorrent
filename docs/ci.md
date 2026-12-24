@@ -11,14 +11,14 @@ and run it all again.
 |---|---|---|
 | `pull_request` | only the areas the diff touches (below) | full |
 | `merge_group` (the queue) | **everything** | full |
-| `push` to `main`/`dev` | everything | full |
+| `push` to `main` | everything | full |
 
 Only `pull_request` narrows. A `merge_group` entry, a push and a manual run all
 take the full workspace (`rust_full=true`), and the five required contexts are
 the same on every event.
 
 Container-backed compat checks (the real-qBittorrent differential harness and
-the Sonarr end-to-end smoke) run nightly in `compat-nightly.yml`, not per PR.
+the Sonarr end-to-end smoke) run on demand in `compat-nightly.yml`, not per PR.
 See [TESTING.md](TESTING.md#webui-api-v2-compatibility-client-replay-and-differential-testing).
 
 ### Path scoping on a pull request
@@ -140,11 +140,9 @@ secrets. It runs:
 
 - on a pull request that touches `.github/workflows/release*.yml`,
   `packaging/**`, `scripts/publish.sh` or `systemd/**`;
-- nightly at 03:17 UTC against `main`, so breakage no PR touched still
-  surfaces before a release;
-- on manual dispatch.
+- on manual dispatch. There is no schedule.
 
-If a nightly or manually dispatched dry run fails, the workflow opens the
+If a manually dispatched dry run fails, the workflow opens the
 `[CI] Release dry run is failing` tracking issue, or comments with the latest
 failed run when that issue is already open. Pull-request failures remain on the
 pull request and do not create tracking issues.

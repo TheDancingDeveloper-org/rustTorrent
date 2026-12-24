@@ -3,7 +3,7 @@ name: Live ISO E2E
 # Real-world end-to-end tests against the public BitTorrent swarm, using the
 # Debian netinst ISO torrent (crates/rtbit/tests/api_e2e/test_live_iso.rs).
 # They need internet and real peers, so they never gate a PR or the merge
-# queue: they run nightly and on demand. Deterministic API E2E tests stay in
+# queue: they run on demand. Deterministic API E2E tests stay in
 # ci.yml's merge-queue lane; there the live tests skip themselves because
 # RTBIT_E2E_LIVE_ISOS is unset.
 
@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       torrent_url:
-        description: Override the .torrent URL (default: current Debian amd64 netinst)
+        description: 'Override the .torrent URL (default: current Debian amd64 netinst)'
         default: ''
 
 permissions:
