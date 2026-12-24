@@ -9,6 +9,8 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+## [0.2.0-beta.10] - 2026-12-24
+
 ### Fixed
 
 - Desktop app: in the "Remove torrent?" prompt, Enter no longer removes the torrent (and its
