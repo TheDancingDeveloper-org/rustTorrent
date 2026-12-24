@@ -9,6 +9,10 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+### Fixed
+
+- Per-torrent download and upload speeds and ETA are averaged over 5 seconds again instead of about half a second, so they no longer jump between refreshes (#413).
+
 ## [0.2.0-beta.10] - 2026-12-24
 
 ### Fixed
