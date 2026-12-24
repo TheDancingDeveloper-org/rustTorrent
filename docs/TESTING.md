@@ -126,7 +126,7 @@ RTBIT_E2E_LIVE_ISOS=1 cargo nextest run -p rtbit --test api_e2e --run-ignored on
 Set `RTBIT_E2E_LIVE_FULL=1` to download the whole ISO (~800 MB) and check its
 SHA-256 against Debian's `SHA256SUMS`. `RTBIT_E2E_LIVE_TORRENT_URL`,
 `RTBIT_E2E_LIVE_SHA256SUMS_URL` and `RTBIT_E2E_LIVE_TIMEOUT_SECS` (default
-300) override the defaults. CI runs them nightly and on demand in
+300) override the defaults. CI runs them on demand in
 `.github/workflows/live-iso-e2e.yml`; it is never a required check.
 
 ## WebUI API v2 compatibility: client replay and differential testing
@@ -149,7 +149,7 @@ A divergence from upstream that is not fixed yet is recorded on the step as
 `known_gap` (`{status, note}`). The replay asserts the current behaviour, so the
 test fails when the gap is fixed until the entry is removed.
 
-**Differential harness (nightly).** `scripts/qbit-diff/run.sh` starts a real
+**Differential harness (on demand).** `scripts/qbit-diff/run.sh` starts a real
 qBittorrent container (auth bypassed, DHT/LSD/PeX/queueing off) next to a
 rustTorrent image, replays the fixtures against both in lockstep, and writes a
 Markdown report. Status codes must match. Every JSON field the reference returns
@@ -163,7 +163,7 @@ RTBIT_IMAGE=ghcr.io/thedancingdeveloper-org/rusttorrent:staging \
   scripts/qbit-diff/run.sh qbit-diff-report.md --report-only
 ```
 
-**Sonarr end to end (nightly).** `tests/sonarr-e2e/run.sh` brings up Sonarr
+**Sonarr end to end (on demand).** `tests/sonarr-e2e/run.sh` brings up Sonarr
 and rustTorrent. Through Sonarr's API it configures rustTorrent as a
 qBittorrent download client, runs Sonarr's own connection test, saves the
 client, and checks Sonarr's health reports no download-client problem.
@@ -176,8 +176,8 @@ never crosses the wire where MSE is used. It needs docker and runs in
 `.github/workflows/mse-interop.yml` on `merge_group` and `workflow_dispatch`
 only. See `tests/mse-interop/README.md`.
 
-Both container checks run in `.github/workflows/compat-nightly.yml` (nightly
-and on dispatch, against `:staging` by default). The diff job reports without
+Both container checks run in `.github/workflows/compat-nightly.yml` (on
+dispatch, against `:staging` by default). The diff job reports without
 failing until the known gaps are closed. Dispatch it with `strict_diff` to gate
 on a clean diff. Each driver runs in a container on the compose network, so it
 also works where the docker daemon does not share the caller's network.

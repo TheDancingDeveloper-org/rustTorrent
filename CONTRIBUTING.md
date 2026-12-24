@@ -5,9 +5,8 @@ that your contribution is licensed under the same terms.
 
 ## Branches and releases
 
-- Changes land through graft, not by pushing a branch and opening a pull
-  request. See [How changes land](#how-changes-land). There is no integration or
-  long-lived release branch.
+- `main` is the only long-lived branch. Work on a short-lived branch and open a
+  pull request against `main`. See [How changes land](#how-changes-land).
 - A pull request lands through the merge queue, which runs the full suite on
   the exact tree `main` will become. Do not rebase a queued PR by hand.
 - A `v*` tag cut from `main` is a release. It publishes the binaries, `.deb`
@@ -54,10 +53,9 @@ Playwright browser suite, and the deterministic mock tracker used by the tests.
 
 ## How changes land
 
-Changes land through graft, batched. Workers `g land` on the project's graft
-line. Oversight cuts one batch PR (`graft repo batch cut <repo> --line <line>`)
-and merges it with `land-pr --method rebase`. When a backlog of work is under
-way, all of it goes into a single batch PR.
+Open a pull request against `main`, one change per pull request, and enqueue it
+with `gh pr merge --auto --rebase`. Keep it in draft while it waits for feedback
+or a fix.
 
 - **Required checks.** A pull request must pass five checks: `policy`, `rust`,
   `webui`, `gui-e2e` and `runner-policy / runner-policy`. They are small on
@@ -78,7 +76,7 @@ way, all of it goes into a single batch PR.
 - **Release changes get a dry run.**
   [.github/workflows/release-dry-run.yml](.github/workflows/release-dry-run.yml)
   builds the release artefacts without publishing, signing or creating a
-  release, on PRs that touch release tooling and nightly on `main`. A release
+  release, on PRs that touch release tooling and on manual dispatch. A release
   tag should not be the first time the packaging path runs.
 
 ## Reporting security issues
