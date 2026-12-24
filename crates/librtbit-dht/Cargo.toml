@@ -1,6 +1,6 @@
 [package]
 name = "swarmforge-dht"
-version = "0.2.0-beta.9"
+version = "0.2.0-beta.10"
 edition = "2024"
 rust-version.workspace = true
 description = "Kademlia DHT implementation for the rtbit BitTorrent client"
