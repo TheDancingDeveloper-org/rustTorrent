@@ -42,14 +42,20 @@ PEER_BT_PORT = {"qbit": 6881, "transmission": 51413}
 # (0 prefer, 1 require); Transmission `encryption` (1 preferred, 2 required).
 TRANSMISSION_ENC = {"prefer": 1, "required": 2}
 
-# With both sides in prefer or required and both sides able to do MSE, the
-# handshake is always encrypted, so the plaintext marker must never appear.
+# With both sides in required, or rtbit dialling a peer in prefer, the handshake
+# is encrypted and the plaintext marker must never appear. The exception is
+# libtorrent in prefer mode: it dials a new peer in plaintext first, so rtbit may
+# receive an unencrypted connection from it (see plaintext_allowed).
 CELLS = [
     (peer, direction, enc)
     for peer in ("qbit", "transmission")
     for direction in ("leech", "seed")
     for enc in ("prefer", "required")
 ]
+
+
+def plaintext_allowed(peer, enc):
+    return peer == "qbit" and enc == "prefer"
 
 
 def make_torrent(directory, name):
@@ -295,7 +301,9 @@ def cell(peer_name, direction, enc):
         problems.append("rtbit has no successful outgoing uTP connection")
     m = s["mse"]
     mse_ok = m["mse_out_ok"] if direction == "leech" else m["mse_in_ok"]
-    if mse_ok < 1:
+    # An inbound libtorrent connection in prefer mode need not be encrypted;
+    # rtbit's own outgoing one (leech) still must be.
+    if mse_ok < 1 and not (direction == "seed" and plaintext_allowed(peer_name, enc)):
         problems.append(f"no MSE handshake completed in the expected direction (mse {json.dumps(m)})")
     if m["mse_out_fallback"]:
         problems.append(f"mse_out_fallback={m['mse_out_fallback']}: a peer in {enc} mode was reached in plaintext")
@@ -331,6 +339,9 @@ def check_pcap(cell_json, pcap):
     if len(raw) < mse.PAYLOAD_SIZE // 2:
         mse.fail(f"{label}: capture holds {len(raw)} bytes, less than half the payload, so it proves nothing")
     n = raw.count(mse.PLAIN_MARK)
+    if plaintext_allowed(res["peer"], res["mse_mode"]):
+        print(f"ok   {label}: {n} plaintext handshake(s) allowed, {len(raw)} bytes captured")
+        return
     if n:
         mse.fail(f'{label}: "BitTorrent protocol" appears {n} time(s) on the wire')
     print(f'ok   {label}: wire encrypted, {len(raw)} bytes captured')

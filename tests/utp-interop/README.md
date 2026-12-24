@@ -29,7 +29,9 @@ Asserted per cell:
    outgoing uTP connect when leeching; `mse_out_ok` (leech) or `mse_in_ok`
    (seed) at least 1; `mse_out_fallback` 0; when seeding, uploaded bytes at
    least the payload.
-3. The pcap: `BitTorrent protocol` never on the wire, no TCP SYN-ACK on a
+3. The pcap: `BitTorrent protocol` never on the wire (except `qbit` in `prefer`:
+   libtorrent dials a new peer in plaintext first, so `mse_in_ok` is not required
+   there either), no TCP SYN-ACK on a
    BitTorrent port (4240, 6881, 51413), at least 100 UDP packets on them.
 
 `interop.py` imports the bencode, payload and qBittorrent helpers from
