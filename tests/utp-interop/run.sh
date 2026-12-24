@@ -122,9 +122,12 @@ CONF
   "seed-queue-enabled": false
 }
 JSON
-      docker run --detach --name "$peer" --network "$net" \
-        -e PUID="$uid" -e PGID="$gid" -e PEERPORT=51413 \
-        -v "$c/peer-config:/config" -v "$c/peer-dl:/downloads" "$TRANSMISSION_IMAGE" >/dev/null
+      # Run a copy of the daemon: a host with an AppArmor profile for
+      # /usr/bin/transmission-daemon (Ubuntu) applies it by path inside a
+      # privileged Docker-in-Docker too, and it denies reading /config.
+      docker run --detach --name "$peer" --network "$net" --user "$uid:$gid" \
+        -v "$c/peer-config:/config" -v "$c/peer-dl:/downloads" --entrypoint /bin/sh "$TRANSMISSION_IMAGE" \
+        -c 'cp /usr/bin/transmission-daemon /tmp/td && exec /tmp/td --foreground --config-dir /config' >/dev/null
       ;;
     *) echo "unknown peer $p" >&2; return 1 ;;
   esac
