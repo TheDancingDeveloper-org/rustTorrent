@@ -86,8 +86,9 @@ for ext in WixToolset.UI.wixext WixToolset.Firewall.wixext; do
   if command -v unzip >/dev/null; then
     unzip -q "$dest/feed/$id.$WIX_VERSION.nupkg" "wixext5/$ext.dll" -d "$dest/unpack"
   else
-    # Windows' own bsdtar reads zip archives.
-    (cd "$dest/unpack" && tar.exe -xf "$(winpath "$dest/feed/$id.$WIX_VERSION.nupkg")" "wixext5/$ext.dll")
+    # Windows' own bsdtar reads zip archives. Name it in full: Git Bash's GNU tar
+    # comes first on PATH. Git for Windows 2.56 no longer ships unzip.
+    (cd "$dest/unpack" && "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(winpath "$dest/feed/$id.$WIX_VERSION.nupkg")" "wixext5/$ext.dll")
   fi
   cp "$dest/unpack/wixext5/$ext.dll" "$dest/ext/"
   test -s "$dest/ext/$ext.dll"
