@@ -5,8 +5,6 @@ name: CI
 # (merge_group), pushes and manual runs run everything. Skipped jobs report
 # success, so a required check never stays pending. See docs/ci.md.
 on:
-  push:
-    branches: [main, dev]
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -111,11 +109,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: [self-hosted, linux, rust-heavy]
-    env:
-      # Restore the cache on every run, but only save it from the queue and
-      # manual runs. A PR run is untrusted input; letting it write the shared
-      # key would let one PR evict or poison what everyone else restores.
-      RUST_CACHE_SAVE_IF: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # rtbit-fluent builds gpui, whose Linux dependencies (fontconfig via
@@ -155,10 +148,10 @@ jobs:
             args+=(-p "$pkg")
           done
           printf 'full=false\nargs=%s\n' "${args[*]}" >>"$GITHUB_OUTPUT"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci
-          save-if: ${{ env.RUST_CACHE_SAVE_IF }}
+      # Rust compilation caching is handled by kache (RUSTC_WRAPPER=kache) on the
+      # self-hosted runners via in-cluster Garage S3; Swatinem/rust-cache is
+      # omitted because transferring the ~3.3 GB target/ tarball over WAN took
+      # ~20 min per job and timed out on Azure SAS expiry.
       - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: cargo-nextest
