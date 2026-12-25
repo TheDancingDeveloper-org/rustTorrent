@@ -1,5 +1,8 @@
 import { expect, Route, test } from "@playwright/test";
 
+// Headless Chromium hides scroll bars by default; these bugs are about them
+test.use({ launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
+
 test("the torrent list and its header share one scroll container", async ({
   page,
 }) => {
@@ -23,7 +26,21 @@ test("the torrent list and its header share one scroll container", async ({
   // Keyboard moves must not leave the focused row under the sticky header
   await grid.locator("[data-row-index='0']").click();
   await page.keyboard.press("End");
+  // ... nor under the horizontal scroll bar at the bottom
+  const hiddenBelow = () =>
+    page.evaluate(() => {
+      const row = document.activeElement!;
+      let box = row.parentElement!;
+      while (getComputedStyle(box).overflowY !== "auto")
+        box = box.parentElement!;
+      const visibleBottom = box.getBoundingClientRect().top + box.clientHeight;
+      return row.getBoundingClientRect().bottom - visibleBottom;
+    });
   await expect(page.locator("[role='row']:focus")).toBeInViewport();
+  await expect.poll(hiddenBelow).toBeLessThan(3);
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 20; i++) await page.keyboard.press("ArrowDown");
+  await expect.poll(hiddenBelow).toBeLessThan(3);
   await page.keyboard.press("Home");
   await expect(page.locator("[data-row-index='0']:focus")).toBeVisible();
   await expect
