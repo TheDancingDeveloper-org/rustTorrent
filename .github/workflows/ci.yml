@@ -26,7 +26,7 @@ jobs:
     # Fork pull requests must not reach self-hosted runners. Every other job
     # needs this one, so skipping it here skips the whole fork run.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux]
+    runs-on: [ci-small]
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
       rust_full: ${{ steps.classify.outputs.rust_full }}
@@ -98,7 +98,7 @@ jobs:
   # seconds and touch no network, so they run on every event.
   scripts:
     needs: changes
-    runs-on: [self-hosted, linux]
+    runs-on: [ci-small]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: bash scripts/check-repo-hygiene.sh
@@ -263,7 +263,7 @@ jobs:
   website:
     needs: changes
     if: needs.changes.outputs.website == 'true'
-    runs-on: [self-hosted, linux]
+    runs-on: [ci-small]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: ci/tasks/website-check
