@@ -464,6 +464,16 @@ export const TorrentTable: React.FC<TorrentTableProps> = ({
       // The sticky header covers the top of the scroll container, so a row
       // under it is not in view
       const header = gridRef.current?.querySelector("thead")?.offsetHeight ?? 0;
+      // A horizontal scroll bar covers the bottom of it, which Virtuoso
+      // counts as visible
+      const bar = scrollParent
+        ? scrollParent.offsetHeight - scrollParent.clientHeight
+        : 0;
+      // Virtuoso stops short of the end by the bar's height, so go there directly
+      if (scrollParent && index === ids.length - 1) {
+        scrollParent.scrollTop = scrollParent.scrollHeight;
+        return;
+      }
       virtuosoRef.current?.scrollIntoView({
         index,
         calculateViewLocation: ({
@@ -475,8 +485,8 @@ export const TorrentTable: React.FC<TorrentTableProps> = ({
         }) => {
           if (itemTop < viewportTop + header)
             return { ...locationParams, align: "start", offset: -header };
-          if (itemBottom > viewportBottom)
-            return { ...locationParams, align: "end" };
+          if (itemBottom > viewportBottom - bar)
+            return { ...locationParams, align: "end", offset: bar };
           return null;
         },
       });
