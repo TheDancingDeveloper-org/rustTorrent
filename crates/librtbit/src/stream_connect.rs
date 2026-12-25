@@ -469,6 +469,24 @@ impl StreamConnector {
         &self,
         addr: SocketAddr,
     ) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
+        self.connect_with(addr, self.enable_tcp).await
+    }
+
+    /// Like [`Self::connect`] but never dials TCP, for retrying a peer whose
+    /// TCP connection turned out to lead nowhere. A proxy, when set, is still
+    /// used.
+    pub(crate) async fn connect_without_tcp(
+        &self,
+        addr: SocketAddr,
+    ) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
+        self.connect_with(addr, false).await
+    }
+
+    async fn connect_with(
+        &self,
+        addr: SocketAddr,
+        enable_tcp: bool,
+    ) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
         if addr.port() == 0 {
             return Err(Error::Anyhow(anyhow::anyhow!(
                 "invalid peer address (port 0): {addr}"
@@ -513,7 +531,7 @@ impl StreamConnector {
         // Try to connect over TCP first. If in 1 second we haven't connected, try uTP also (if configured).
         // Whoever connects first wins.
         let tcp_connect = async {
-            if !self.enable_tcp {
+            if !enable_tcp {
                 return Ok(None);
             }
             let conn = self.tcp_connect(addr).await?;
@@ -531,7 +549,7 @@ impl StreamConnector {
             };
 
             // Give TCP priority as it's more mature and simpler.
-            if self.enable_tcp {
+            if enable_tcp {
                 // wait until either 1 second has passed or TCP failed.
                 tokio::select! {
                     _ = tcp_failed_notify.notified() => {},

@@ -11,6 +11,7 @@ upgrade notes in each release describe what to back up and check.
 
 ### Fixed
 
+- With TCP and uTP both enabled, a peer whose TCP connection never completes a handshake is now retried over uTP. Networks that accept every TCP connection (some VPN exits) no longer stop outgoing uTP from being used.
 - Settings: inputs have visible borders and line up in one column with the checkboxes and values, long tabs use two columns on wide screens so they no longer scroll at 1366×768 and larger, and fields no longer sit against the right edge.
 - The torrent list no longer shows two scroll bars on top of each other, and its header now scrolls with the rows.
 - Adding a torrent with many files scrolls the file list inside the dialog, so the dialog's buttons stay on screen.

@@ -116,6 +116,159 @@ pub(crate) async fn with_timeout<T>(
     fut.await
 }
 
+/// An outgoing connection that has exchanged BitTorrent handshakes.
+struct Established {
+    ckind: ConnectionKind,
+    read: BoxAsyncReadVectored,
+    write: BoxAsyncWrite,
+    read_buf: ReadBuf,
+    write_buf: Box<[u8; MAX_MSG_LEN]>,
+    handshake: Handshake,
+}
+
+/// Connect to a peer and exchange handshakes.
+///
+/// Some networks (split-TCP VPN exits, for one) complete a TCP connection to an
+/// address where nothing is listening. TCP then always wins the connect race
+/// and uTP is never tried, so a TCP connection that yields no handshake is
+/// retried once without TCP.
+async fn establish_outgoing(
+    connector: &StreamConnector,
+    addr: SocketAddr,
+    info_hash: Id20,
+    peer_id: Id20,
+    connect_timeout: Duration,
+    rwtimeout: Duration,
+) -> Result<Established> {
+    // Read once, so a failed TCP attempt that marks the peer as not speaking
+    // MSE doesn't also downgrade the retry.
+    let plan = connector.mse().outgoing_plan(addr);
+    let attempt = async |without_tcp: bool, kind: &mut Option<ConnectionKind>| {
+        use tokio::io::AsyncWriteExt;
+
+        let (ckind, mut read, mut write) = connect_maybe_encrypted(
+            connector,
+            addr,
+            info_hash,
+            plan,
+            without_tcp,
+            kind,
+            connect_timeout,
+            rwtimeout,
+        )
+        .await?;
+
+        let mut write_buf = Box::new([0u8; MAX_MSG_LEN]);
+        let hsz = Handshake::new(info_hash, peer_id).serialize_unchecked_len(&mut *write_buf);
+        with_timeout(
+            "writing",
+            rwtimeout,
+            write
+                .write_all(&write_buf[..hsz])
+                .map_err(Error::WriteHandshake),
+        )
+        .await?;
+
+        let mut read_buf = ReadBuf::new();
+        let handshake = read_buf.read_handshake(&mut read, rwtimeout).await?;
+        if handshake.info_hash != info_hash {
+            return Err(Error::WrongInfoHash);
+        }
+        if handshake.peer_id == peer_id {
+            return Err(Error::ConnectingToOurselves);
+        }
+        Ok(Established {
+            ckind,
+            read,
+            write,
+            read_buf,
+            write_buf,
+            handshake,
+        })
+    };
+
+    let mut first_kind = None;
+    let err = match attempt(false, &mut first_kind).await {
+        Ok(est) => return Ok(est),
+        Err(e) => e,
+    };
+    let retry = matches!(first_kind, Some(ConnectionKind::Tcp))
+        && matches!(connector.peer_transport(), Some(crate::PeerTransport::Both))
+        && !matches!(err, Error::WrongInfoHash | Error::ConnectingToOurselves);
+    if !retry {
+        return Err(err);
+    }
+    debug!("no handshake over TCP, retrying over uTP: {err:#}");
+    // The TCP error stays the reported one if uTP gets nowhere either.
+    attempt(true, &mut None).await.map_err(|_| err)
+}
+
+/// Connect, then run the MSE handshake when `plan` asks for it. In Prefer mode
+/// a failed handshake is retried once in plaintext on a fresh connection and
+/// the peer is remembered (see [`crate::mse_stream::MSE_UNSUPPORTED_TTL`]).
+/// Every failure here is an ordinary connect error, never a ban. `kind` is set
+/// as soon as a connection is up, even if the handshake then fails.
+#[allow(clippy::too_many_arguments)]
+async fn connect_maybe_encrypted(
+    connector: &StreamConnector,
+    addr: SocketAddr,
+    info_hash: Id20,
+    plan: OutgoingPlan,
+    without_tcp: bool,
+    kind: &mut Option<ConnectionKind>,
+    connect_timeout: Duration,
+    rwtimeout: Duration,
+) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
+    let mse = connector.mse();
+    let connect = async || {
+        with_timeout("connecting", connect_timeout, async {
+            if without_tcp {
+                connector.connect_without_tcp(addr).await
+            } else {
+                connector.connect(addr).await
+            }
+        })
+        .await
+    };
+    let (provide, fallback) = match plan {
+        OutgoingPlan::Plaintext => {
+            let conn = connect().await?;
+            *kind = Some(conn.0);
+            return Ok(conn);
+        }
+        OutgoingPlan::Mse { provide, fallback } => (provide, fallback),
+    };
+
+    let (ckind, mut read, mut write) = connect().await?;
+    *kind = Some(ckind);
+    let res = with_timeout(
+        "MSE handshake",
+        rwtimeout,
+        mse_stream::initiate(&mut read, &mut write, info_hash.0, provide)
+            .map_err(|e| Error::Anyhow(anyhow::Error::new(e).context("MSE handshake"))),
+    )
+    .await;
+    match res {
+        Ok(est) => {
+            mse.counters.mse_out_ok(1);
+            trace!(method = ?est.method, "outgoing MSE handshake done");
+            let (read, write) = mse_stream::wrap(read, write, est);
+            Ok((ckind, read, write))
+        }
+        Err(e) if fallback => {
+            debug!("MSE handshake failed, retrying in plaintext: {e:#}");
+            mse.counters.mse_out_fallback(1);
+            mse.mark_unsupported(addr);
+            drop((read, write));
+            connect().await
+        }
+        Err(e) => {
+            mse.counters.mse_fail(1);
+            Err(e)
+        }
+    }
+}
+
 struct ManagePeerArgs {
     handshake_supports_extended: bool,
     handshake_supports_dht: bool,
@@ -210,64 +363,11 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         .await
     }
 
-    /// Connect, then run the MSE handshake when the encryption mode asks for
-    /// it. In Prefer mode a failed handshake is retried once in plaintext on a
-    /// fresh connection and the peer is remembered (see
-    /// [`crate::mse_stream::MSE_UNSUPPORTED_TTL`]). Every failure here is an
-    /// ordinary connect error, never a ban.
-    async fn connect_maybe_encrypted(
-        &self,
-        connect_timeout: Duration,
-        rwtimeout: Duration,
-    ) -> Result<(ConnectionKind, BoxAsyncReadVectored, BoxAsyncWrite)> {
-        let mse = self.connector.mse();
-        let connect = || {
-            with_timeout(
-                "connecting",
-                connect_timeout,
-                self.connector.connect(self.addr),
-            )
-        };
-        let (provide, fallback) = match mse.outgoing_plan(self.addr) {
-            OutgoingPlan::Plaintext => return connect().await,
-            OutgoingPlan::Mse { provide, fallback } => (provide, fallback),
-        };
-
-        let (ckind, mut read, mut write) = connect().await?;
-        let res = with_timeout(
-            "MSE handshake",
-            rwtimeout,
-            mse_stream::initiate(&mut read, &mut write, self.info_hash.0, provide)
-                .map_err(|e| Error::Anyhow(anyhow::Error::new(e).context("MSE handshake"))),
-        )
-        .await;
-        match res {
-            Ok(est) => {
-                mse.counters.mse_out_ok(1);
-                trace!(method = ?est.method, "outgoing MSE handshake done");
-                let (read, write) = mse_stream::wrap(read, write, est);
-                Ok((ckind, read, write))
-            }
-            Err(e) if fallback => {
-                debug!("MSE handshake failed, retrying in plaintext: {e:#}");
-                mse.counters.mse_out_fallback(1);
-                mse.mark_unsupported(self.addr);
-                drop((read, write));
-                connect().await
-            }
-            Err(e) => {
-                mse.counters.mse_fail(1);
-                Err(e)
-            }
-        }
-    }
-
     pub async fn manage_peer_outgoing(
         &self,
         outgoing_chan: tokio::sync::mpsc::UnboundedReceiver<WriterRequest>,
         have_broadcast: tokio::sync::broadcast::Receiver<ValidPieceIndex>,
     ) -> Result<()> {
-        use tokio::io::AsyncWriteExt;
         let rwtimeout = self
             .options
             .read_write_timeout
@@ -279,27 +379,26 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             .unwrap_or_else(|| Duration::from_secs(10));
 
         let now = Instant::now();
-        let (ckind, mut read, mut write) = self
-            .connect_maybe_encrypted(connect_timeout, rwtimeout)
-            .await?;
+        let Established {
+            ckind,
+            read,
+            write,
+            read_buf,
+            write_buf,
+            handshake: h,
+        } = establish_outgoing(
+            &self.connector,
+            self.addr,
+            self.info_hash,
+            self.peer_id,
+            connect_timeout,
+            rwtimeout,
+        )
+        .await?;
 
         async move {
             self.handler.on_connected(now.elapsed());
 
-            let mut write_buf = Box::new([0u8; MAX_MSG_LEN]);
-            let handshake = Handshake::new(self.info_hash, self.peer_id);
-            let hsz = handshake.serialize_unchecked_len(&mut *write_buf);
-            with_timeout(
-                "writing",
-                rwtimeout,
-                write
-                    .write_all(&write_buf[..hsz])
-                    .map_err(Error::WriteHandshake),
-            )
-            .await?;
-
-            let mut read_buf = ReadBuf::new();
-            let h = read_buf.read_handshake(&mut read, rwtimeout).await?;
             let handshake_supports_extended = h.supports_extended();
             let handshake_supports_dht = h.supports_dht();
             trace!(
@@ -307,13 +406,6 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 decoded_id=?try_decode_peer_id(h.peer_id),
                 "connected",
             );
-            if h.info_hash != self.info_hash {
-                return Err(Error::WrongInfoHash);
-            }
-
-            if h.peer_id == self.peer_id {
-                return Err(Error::ConnectingToOurselves);
-            }
 
             self.handler.on_handshake(h, ckind).map_err(Error::Anyhow)?;
 
@@ -750,5 +842,56 @@ mod tests {
         let json = serde_json::to_string(&opts).unwrap();
         let deserialized: PeerConnectionOptions = serde_json::from_str(&json).unwrap();
         assert_eq!(opts, deserialized);
+    }
+
+    /// A peer whose TCP port accepts and then says nothing is still reached
+    /// over uTP.
+    #[tokio::test]
+    async fn silent_tcp_connection_is_retried_over_utp() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = tcp.local_addr().unwrap();
+        let _silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                held.push(tcp.accept().await.unwrap().0);
+            }
+        });
+
+        let info_hash = Id20::new([1; 20]);
+        let peer = librqbit_utp::UtpSocketUdp::new_udp(addr).await.unwrap();
+        let _utp_peer = tokio::spawn(async move {
+            let (mut read, mut write) = peer.accept().await.unwrap().split();
+            let mut theirs = [0u8; 68];
+            read.read_exact(&mut theirs).await.unwrap();
+            let mut ours = [0u8; MAX_MSG_LEN];
+            let len = Handshake::new(info_hash, Id20::new([3; 20]))
+                .serialize_unchecked_len(&mut ours);
+            write.write_all(&ours[..len]).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let local = "127.0.0.1:0".parse().unwrap();
+        let connector = StreamConnector::new(crate::stream_connect::StreamConnectorArgs {
+            enable_tcp: true,
+            utp_socket: Some(librqbit_utp::UtpSocketUdp::new_udp(local).await.unwrap()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        connector.mse().set_mode(EncryptionMode::Disabled);
+
+        let est = establish_outgoing(
+            &connector,
+            addr,
+            info_hash,
+            Id20::new([2; 20]),
+            Duration::from_secs(5),
+            Duration::from_millis(500),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(est.ckind, ConnectionKind::Utp));
     }
 }
