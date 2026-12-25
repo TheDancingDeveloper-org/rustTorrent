@@ -127,12 +127,15 @@ export const FileSelectionModal = (props: {
           />
 
           <Fieldset>
-            <FileListInput
-              selectedFiles={selectedFiles}
-              setSelectedFiles={setSelectedFiles}
-              torrentDetails={listTorrentResponse.details}
-              torrentStats={null}
-            />
+            {/* Long file lists scroll here, so the dialog's buttons stay on screen */}
+            <div className="max-h-[50dvh] overflow-y-auto border border-divider rounded p-2">
+              <FileListInput
+                selectedFiles={selectedFiles}
+                setSelectedFiles={setSelectedFiles}
+                torrentDetails={listTorrentResponse.details}
+                torrentStats={null}
+              />
+            </div>
           </Fieldset>
 
           <FormCheckbox

@@ -58,7 +58,6 @@ const TABLE_SORT_COLUMNS = [
 export type TableSortColumn = (typeof TABLE_SORT_COLUMNS)[number];
 void TABLE_SORT_COLUMNS;
 
-
 const RESIZE_STEP_PX = 16;
 
 function getTableSortValue(
@@ -240,6 +239,8 @@ export const TorrentTable: React.FC<TorrentTableProps> = ({
   const gridRef = useRef<HTMLDivElement>(null);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const pendingRowFocus = useRef(false);
+  // The one scroll container: header and virtualized rows scroll together in it
+  const [scrollParent, setScrollParent] = useState<HTMLDivElement | null>(null);
 
   const setSortColumn = useCallback(
     (column: TableSortColumn) => {
@@ -460,7 +461,25 @@ export const TorrentTable: React.FC<TorrentTableProps> = ({
       pendingRowFocus.current = true;
       setActiveIndex(index);
       selectTorrent(ids[index]);
-      virtuosoRef.current?.scrollIntoView({ index });
+      // The sticky header covers the top of the scroll container, so a row
+      // under it is not in view
+      const header = gridRef.current?.querySelector("thead")?.offsetHeight ?? 0;
+      virtuosoRef.current?.scrollIntoView({
+        index,
+        calculateViewLocation: ({
+          itemTop,
+          itemBottom,
+          viewportTop,
+          viewportBottom,
+          locationParams,
+        }) => {
+          if (itemTop < viewportTop + header)
+            return { ...locationParams, align: "start", offset: -header };
+          if (itemBottom > viewportBottom)
+            return { ...locationParams, align: "end" };
+          return null;
+        },
+      });
     };
     const openMenuFromKeyboard = () => {
       e.preventDefault();
@@ -643,141 +662,146 @@ export const TorrentTable: React.FC<TorrentTableProps> = ({
 
   return (
     <>
-      <div
-        ref={gridRef}
-        role="grid"
-        aria-label="Torrents"
-        aria-rowcount={(filteredTorrents?.length ?? 0) + 1}
-        aria-colcount={visibleColumns.length}
-        onKeyDown={handleGridKeyDown}
-        className="flex flex-col h-full"
-        style={{ minWidth: tableMinWidth }}
-      >
-        {/* Header */}
-        <table className="w-full table-fixed" role="presentation">
-          <TableColGroup columns={visibleColumns} />
-          <thead className="bg-surface-raised text-sm" role="presentation">
-            <tr
-              role="row"
-              aria-rowindex={1}
-              className="border-b border-divider"
-              onContextMenu={handleHeaderContextMenu}
-            >
-              {visibleColumns.map((col) => {
-                if (col.id === "checkbox") {
+      <div ref={setScrollParent} className="h-full overflow-auto">
+        <div
+          ref={gridRef}
+          role="grid"
+          aria-label="Torrents"
+          aria-rowcount={(filteredTorrents?.length ?? 0) + 1}
+          aria-colcount={visibleColumns.length}
+          onKeyDown={handleGridKeyDown}
+          style={{ minWidth: tableMinWidth }}
+        >
+          {/* Header */}
+          <table
+            className="sticky top-0 z-10 w-full table-fixed"
+            role="presentation"
+          >
+            <TableColGroup columns={visibleColumns} />
+            <thead className="bg-surface-raised text-sm" role="presentation">
+              <tr
+                role="row"
+                aria-rowindex={1}
+                className="border-b border-divider"
+                onContextMenu={handleHeaderContextMenu}
+              >
+                {visibleColumns.map((col) => {
+                  if (col.id === "checkbox") {
+                    return (
+                      <th
+                        key="checkbox"
+                        role="columnheader"
+                        className="px-2 py-3 border-r border-divider/40"
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label="Select all torrents"
+                          checked={allSelected}
+                          ref={(el) => {
+                            if (el)
+                              el.indeterminate = someSelected && !allSelected;
+                          }}
+                          onChange={handleHeaderCheckbox}
+                          className="w-4 h-4 rounded border-divider-strong bg-surface text-primary focus:ring-primary"
+                        />
+                      </th>
+                    );
+                  }
+                  if (col.id === "status_icon") {
+                    return (
+                      <th
+                        key="status_icon"
+                        role="columnheader"
+                        className="px-1 py-3 border-r border-divider/40"
+                      >
+                        <span className="sr-only">Status</span>
+                      </th>
+                    );
+                  }
+
+                  const alignClass =
+                    col.align === "center"
+                      ? "text-center"
+                      : col.align === "right"
+                        ? "text-right"
+                        : "text-left";
+                  const justifyClass =
+                    col.align === "center"
+                      ? "justify-center"
+                      : col.align === "right"
+                        ? "justify-end"
+                        : "justify-start";
+                  const isSortable = col.sortable;
+                  const canResize = col.configurable;
+                  const ariaSort = !isSortable
+                    ? undefined
+                    : sortColumn !== col.id
+                      ? "none"
+                      : sortDirection === "asc"
+                        ? "ascending"
+                        : "descending";
+
                   return (
                     <th
-                      key="checkbox"
+                      key={col.id}
                       role="columnheader"
-                      className="px-2 py-3 border-r border-divider/40"
+                      aria-sort={ariaSort}
+                      className={`relative px-2 py-2 text-secondary select-none whitespace-nowrap border-r border-divider/40 ${alignClass}`}
                     >
-                      <input
-                        type="checkbox"
-                        aria-label="Select all torrents"
-                        checked={allSelected}
-                        ref={(el) => {
-                          if (el)
-                            el.indeterminate = someSelected && !allSelected;
-                        }}
-                        onChange={handleHeaderCheckbox}
-                        className="w-4 h-4 rounded border-divider-strong bg-surface text-primary focus:ring-primary"
-                      />
+                      {isSortable ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSort(col.id as TableSortColumn)}
+                          className={`flex w-full items-center gap-0.5 rounded focus-ring cursor-pointer hover:text-text ${justifyClass}`}
+                        >
+                          {col.label}
+                          <SortIcon
+                            column={col.id}
+                            sortColumn={sortColumn}
+                            sortDirection={sortDirection}
+                          />
+                        </button>
+                      ) : (
+                        col.label
+                      )}
+                      {canResize && (
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label={`Resize ${col.label} column`}
+                          tabIndex={0}
+                          className="group absolute right-0 top-0 bottom-0 w-[12px] translate-x-1/2 cursor-col-resize touch-none z-10 focus-ring"
+                          onPointerDown={(e) =>
+                            handleResizeStart(col.id as ColumnId, e)
+                          }
+                          onPointerCancel={() => setResizing(null)}
+                          onLostPointerCapture={() => setResizing(null)}
+                          onKeyDown={(e) =>
+                            handleResizeKey(col.id as ColumnId, e)
+                          }
+                        >
+                          {/* Visible 1.5px line; the 12px box above is the hit area */}
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-y-0 left-1/2 w-[1.5px] -translate-x-1/2 bg-transparent group-hover:bg-primary/40"
+                          />
+                        </div>
+                      )}
                     </th>
                   );
-                }
-                if (col.id === "status_icon") {
-                  return (
-                    <th
-                      key="status_icon"
-                      role="columnheader"
-                      className="px-1 py-3 border-r border-divider/40"
-                    >
-                      <span className="sr-only">Status</span>
-                    </th>
-                  );
-                }
-
-                const alignClass =
-                  col.align === "center"
-                    ? "text-center"
-                    : col.align === "right"
-                      ? "text-right"
-                      : "text-left";
-                const justifyClass =
-                  col.align === "center"
-                    ? "justify-center"
-                    : col.align === "right"
-                      ? "justify-end"
-                      : "justify-start";
-                const isSortable = col.sortable;
-                const canResize = col.configurable;
-                const ariaSort = !isSortable
-                  ? undefined
-                  : sortColumn !== col.id
-                    ? "none"
-                    : sortDirection === "asc"
-                      ? "ascending"
-                      : "descending";
-
-                return (
-                  <th
-                    key={col.id}
-                    role="columnheader"
-                    aria-sort={ariaSort}
-                    className={`relative px-2 py-2 text-secondary select-none whitespace-nowrap border-r border-divider/40 ${alignClass}`}
-                  >
-                    {isSortable ? (
-                      <button
-                        type="button"
-                        onClick={() => handleSort(col.id as TableSortColumn)}
-                        className={`flex w-full items-center gap-0.5 rounded focus-ring cursor-pointer hover:text-text ${justifyClass}`}
-                      >
-                        {col.label}
-                        <SortIcon
-                          column={col.id}
-                          sortColumn={sortColumn}
-                          sortDirection={sortDirection}
-                        />
-                      </button>
-                    ) : (
-                      col.label
-                    )}
-                    {canResize && (
-                      <div
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label={`Resize ${col.label} column`}
-                        tabIndex={0}
-                        className="group absolute right-0 top-0 bottom-0 w-[12px] translate-x-1/2 cursor-col-resize touch-none z-10 focus-ring"
-                        onPointerDown={(e) =>
-                          handleResizeStart(col.id as ColumnId, e)
-                        }
-                        onPointerCancel={() => setResizing(null)}
-                        onLostPointerCapture={() => setResizing(null)}
-                        onKeyDown={(e) =>
-                          handleResizeKey(col.id as ColumnId, e)
-                        }
-                      >
-                        {/* Visible 1.5px line; the 12px box above is the hit area */}
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-y-0 left-1/2 w-[1.5px] -translate-x-1/2 bg-transparent group-hover:bg-primary/40"
-                        />
-                      </div>
-                    )}
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-        </table>
-        {/* Virtualized body */}
-        <div className="flex-1 min-h-0">
-          <Virtuoso
-            ref={virtuosoRef}
-            totalCount={filteredTorrents?.length ?? 0}
-            itemContent={itemContent}
-          />
+                })}
+              </tr>
+            </thead>
+          </table>
+          {/* Virtualized body */}
+          {scrollParent && (
+            <Virtuoso
+              ref={virtuosoRef}
+              customScrollParent={scrollParent}
+              totalCount={filteredTorrents?.length ?? 0}
+              itemContent={itemContent}
+            />
+          )}
         </div>
       </div>
 
