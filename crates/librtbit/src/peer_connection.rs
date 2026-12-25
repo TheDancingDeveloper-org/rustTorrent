@@ -199,6 +199,8 @@ async fn establish_outgoing(
         return Err(err);
     }
     debug!("no handshake over TCP, retrying over uTP: {err:#}");
+    // Silence over TCP said nothing about the peer's MSE support.
+    connector.mse().forget_unsupported(addr);
     // The TCP error stays the reported one if uTP gets nowhere either.
     attempt(true, &mut None).await.map_err(|_| err)
 }
@@ -260,7 +262,9 @@ async fn connect_maybe_encrypted(
             mse.counters.mse_out_fallback(1);
             mse.mark_unsupported(addr);
             drop((read, write));
-            connect().await
+            let conn = connect().await?;
+            *kind = Some(conn.0);
+            Ok(conn)
         }
         Err(e) => {
             mse.counters.mse_fail(1);
