@@ -870,8 +870,8 @@ mod tests {
             let mut theirs = [0u8; 68];
             read.read_exact(&mut theirs).await.unwrap();
             let mut ours = [0u8; MAX_MSG_LEN];
-            let len = Handshake::new(info_hash, Id20::new([3; 20]))
-                .serialize_unchecked_len(&mut ours);
+            let len =
+                Handshake::new(info_hash, Id20::new([3; 20])).serialize_unchecked_len(&mut ours);
             write.write_all(&ours[..len]).await.unwrap();
             std::future::pending::<()>().await;
         });
