@@ -34,7 +34,7 @@ export const DHTTab: React.FC = () => {
   }, [API, loadNetwork]);
 
   const form = network && (
-    <Fieldset label="Saved for next start" className="mt-6">
+    <Fieldset label="Saved for next start" className="mt-3">
       <NetworkSettingsForm
         network={network}
         fields={["dht", "lsd"]}
