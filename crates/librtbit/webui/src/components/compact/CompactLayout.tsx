@@ -73,7 +73,7 @@ export const CompactLayout: React.FC<CompactLayoutProps> = ({
 
   return (
     <div ref={containerRef} className="flex flex-col h-full min-w-0">
-      <div className="flex-1 overflow-auto min-h-0 min-w-0">
+      <div className="flex-1 overflow-hidden min-h-0 min-w-0">
         <TorrentTable torrents={torrents} loading={loading} />
       </div>
       {hasTorrents && (
