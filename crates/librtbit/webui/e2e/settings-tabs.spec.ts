@@ -144,3 +144,38 @@ test("each setting is one row with its control on the right", async ({
   expect(select.x).toBeGreaterThan(label.x + label.width);
   expect(select.y).toBeLessThan(label.y + label.height + 40);
 });
+
+test("no settings tab scrolls and controls share one column", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  const panel = dialog.getByRole("tabpanel");
+  const tabs = dialog
+    .getByRole("tablist", { name: "Settings" })
+    .getByRole("tab");
+  await expect(tabs.first()).toBeVisible();
+
+  for (let i = 0; i < (await tabs.count()); i++) {
+    await tabs.nth(i).click();
+    const name = await tabs.nth(i).innerText();
+    await expect
+      .poll(
+        () =>
+          panel
+            .locator("xpath=..")
+            .evaluate((el) => el.scrollHeight - el.clientHeight),
+        { message: `${name} scrolls` },
+      )
+      .toBeLessThanOrEqual(0);
+  }
+
+  // A checkbox starts where the inputs beside it start
+  await dialog.getByRole("tab", { name: "Peers & encryption" }).click();
+  const x = async (id: string) =>
+    (await panel.locator(`#${id}`).boundingBox())!.x;
+  expect(
+    Math.abs((await x("upnp_port_forward")) - (await x("listen_port"))),
+  ).toBeLessThan(6);
+});

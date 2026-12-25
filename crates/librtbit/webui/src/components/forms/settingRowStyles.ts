@@ -7,7 +7,7 @@ export const useSettingRows = () => useContext(SettingRowsContext);
 
 // Shared control styles for settings rows
 export const settingInputClass =
-  "w-full px-2 py-1.5 bg-surface border border-divider rounded text-text placeholder:text-tertiary focus-ring focus:border-primary";
+  "w-full px-2 py-1.5 bg-surface border border-divider-strong rounded text-text placeholder:text-tertiary focus-ring focus:border-primary";
 export const settingSelectClass = settingInputClass;
 // Read-only value in the control column
 export const settingValueClass = "text-text font-medium tabular-nums";
