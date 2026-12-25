@@ -176,7 +176,7 @@ The queue ruleset on `main` (`POST repos/TheDancingDeveloper-org/rustTorrent/rul
  "rules":[{"type":"merge_queue","parameters":{"merge_method":"REBASE",
    "max_entries_to_build":3,"min_entries_to_merge":1,"max_entries_to_merge":3,
    "min_entries_to_merge_wait_minutes":5,"grouping_strategy":"ALLGREEN",
-   "check_response_timeout_minutes":60}}]}
+   "check_response_timeout_minutes":120}}]}
 ```
 
 All five required checks are live on `main` as branch protection contexts:
