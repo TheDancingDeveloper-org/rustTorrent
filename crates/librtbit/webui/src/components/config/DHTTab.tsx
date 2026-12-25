@@ -70,7 +70,7 @@ export const DHTTab: React.FC = () => {
   }
 
   return (
-    <div className="py-2">
+    <div className="py-2 xl:columns-2 xl:gap-8 [&>*]:break-inside-avoid">
       <Fieldset label="Running now">
         {Object.entries(dhtStats).map(([key, value]) => {
           if (value === null || value === undefined) return null;

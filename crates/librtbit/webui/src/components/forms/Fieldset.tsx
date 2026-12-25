@@ -11,7 +11,7 @@ export const Fieldset = ({
   className?: string;
 }) => {
   return (
-    <fieldset className={`mb-4 min-w-0 ${className ?? ""}`}>
+    <fieldset className={`mb-3 min-w-0 ${className ?? ""}`}>
       {label && (
         <legend className="text-xs font-semibold uppercase tracking-wide text-tertiary mb-1">
           {label}
