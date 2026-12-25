@@ -9,6 +9,8 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+## [0.2.0-beta.11] - 2026-12-25
+
 ### Fixed
 
 - With TCP and uTP both enabled, a peer whose TCP connection never completes a handshake is now retried over uTP. Networks that accept every TCP connection (some VPN exits) no longer stop outgoing uTP from being used.

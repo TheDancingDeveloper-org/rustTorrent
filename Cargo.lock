@@ -6251,7 +6251,7 @@ dependencies = [
 
 [[package]]
 name = "rtbit"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6289,7 +6289,7 @@ dependencies = [
 
 [[package]]
 name = "rtbit-client"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "http",
  "reqwest",
@@ -6303,7 +6303,7 @@ dependencies = [
 
 [[package]]
 name = "rtbit-fluent"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "directories",
  "fluent-app",
@@ -6327,7 +6327,7 @@ dependencies = [
 
 [[package]]
 name = "rtbit-ui-core"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "rtbit-client",
  "secret-service",
@@ -7245,7 +7245,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -7338,7 +7338,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-bencode"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "arrayvec",
@@ -7353,7 +7353,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-buffers"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "bytes",
  "serde",
@@ -7363,14 +7363,14 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-clone-to-owned"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "bytes",
 ]
 
 [[package]]
 name = "swarmforge-core"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "bytes",
@@ -7400,7 +7400,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-dht"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -7432,7 +7432,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-lsd"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "atoi 3.1.1",
@@ -7452,7 +7452,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-peer-protocol"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "bitvec",
@@ -7477,7 +7477,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-sha1-wrapper"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "assert_cfg",
  "aws-lc-rs",
@@ -7487,7 +7487,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-tracker-comms"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -7514,7 +7514,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-upnp"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "bstr",
@@ -7535,7 +7535,7 @@ dependencies = [
 
 [[package]]
 name = "swarmforge-upnp-serve"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 dependencies = [
  "anyhow",
  "axum",

@@ -5,11 +5,11 @@ rusttorrent.dev website. The historical Forgejo/Woodpecker path is retired.
 
 ## Versioning
 
-The current pre-release is `0.2.0-beta.10`.
+The current pre-release is `0.2.0-beta.11`.
 
 - Crate version: `crates/rtbit/Cargo.toml`
-- Release tag: `v0.2.0-beta.10`
-- Docker tag: `ghcr.io/thedancingdeveloper-org/rusttorrent:v0.2.0-beta.10`
+- Release tag: `v0.2.0-beta.11`
+- Docker tag: `ghcr.io/thedancingdeveloper-org/rusttorrent:v0.2.0-beta.11`
 
 ## Branching model
 
