@@ -17,7 +17,8 @@ Promotion flow: **pull request → `main` → cut release (`v*` tag).**
 
 - **`main`** is the only long-lived branch. Pushing `main` runs CI, publishes
   `ghcr.io/thedancingdeveloper-org/rusttorrent:staging` (+ immutable
-  `sha-<commit>`) and, for website changes, deploys the website.
+  `sha-<commit>`). The website host pulls `website/` from `main` itself
+  ([scripts/website-pull](../scripts/website-pull/README.md)).
 - **`v*` tag** (cut from `main`) is the release lever. A pre-release tag
   (`-alpha`/`-beta`/`-rc`) publishes the image as `…:<tag>` and `…:beta` and a
   GitHub pre-release. A stable tag publishes `…:<tag>` and `…:latest`. Both
