@@ -54,13 +54,14 @@ docker compose up --build -d
 
 ### Prebuilt binaries
 
-Static binaries for Linux and Windows, with SHA256 checksums, are published at
-[dl.rusttorrent.dev/latest](https://dl.rusttorrent.dev/latest/):
+Static binaries for Linux and Windows, with SHA256 checksums, are attached to
+each [GitHub release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases):
 
 ```bash
-curl -LO https://dl.rusttorrent.dev/latest/rtbit-linux-x86_64
-chmod +x rtbit-linux-x86_64
-./rtbit-linux-x86_64 server start ~/Downloads
+VERSION=v0.2.0-beta.11 # the newest version on the releases page
+curl -LO https://github.com/TheDancingDeveloper-org/rustTorrent/releases/download/$VERSION/rtbit-$VERSION-linux-x86_64
+chmod +x rtbit-$VERSION-linux-x86_64
+./rtbit-$VERSION-linux-x86_64 server start ~/Downloads
 ```
 
 The web UI comes up at [http://localhost:3030](http://localhost:3030).
