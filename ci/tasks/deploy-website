@@ -6,11 +6,18 @@ set -eu
 host="${WEBSITE_DEPLOY_HOST:-100.92.4.57}"
 destination="${WEBSITE_DEPLOY_PATH:-/root/websites/rusttorrent}"
 
-mkdir -p "$HOME/.ssh"
-chmod 700 "$HOME/.ssh"
-printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/id_ed25519"
-chmod 600 "$HOME/.ssh/id_ed25519"
-ssh-keyscan -H "$host" >> "$HOME/.ssh/known_hosts" 2>/dev/null
+# The host's public key, pinned: it is never learned at run time. Override with
+# WEBSITE_DEPLOY_KNOWN_HOSTS (a known_hosts line) when the host changes.
+known_hosts="${WEBSITE_DEPLOY_KNOWN_HOSTS:-100.92.4.57 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOA2IYj0639i/Pggkz7G/9f25gt4wpr6kq4m2Zk6AO2U}"
+
+# Explicit paths: ssh takes ~ from the passwd entry, not from $HOME.
+ssh_dir=$(mktemp -d)
+archive=$(mktemp)
+trap 'rm -rf "$ssh_dir" "$archive"' EXIT
+printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+chmod 600 "$ssh_dir/key"
+printf '%s\n' "$known_hosts" > "$ssh_dir/known_hosts"
+ssh_cmd="ssh -i $ssh_dir/key -o UserKnownHostsFile=$ssh_dir/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes"
 
 # The old standalone checkout remains in place during migration. Excluding its
 # .git directory makes this an idempotent content deploy while the monorepo is
@@ -18,16 +25,14 @@ ssh-keyscan -H "$host" >> "$HOME/.ssh/known_hosts" 2>/dev/null
 # runner provides it, but keep deployment portable: the GitHub self-hosted
 # runner is intentionally unprivileged and cannot install packages with sudo.
 if command -v rsync >/dev/null 2>&1; then
-  rsync -rlptDz --delete --exclude=.git/ --exclude=.git \
+  rsync -e "$ssh_cmd" -rlptDz --delete --exclude=.git/ --exclude=.git \
     website/ "root@$host:$destination/"
 else
-  archive=$(mktemp)
-  trap 'rm -f "$archive"' EXIT
   tar -C website --exclude=.git --exclude=.git/ -czf "$archive" .
-  ssh root@"$host" "mkdir -p '$destination' && find '$destination' -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} + && tar -xzf - -C '$destination'" < "$archive"
+  $ssh_cmd root@"$host" "mkdir -p '$destination' && find '$destination' -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} + && tar -xzf - -C '$destination'" < "$archive"
 fi
 
-ssh root@"$host" \
+$ssh_cmd root@"$host" \
   "test -s '$destination/index.html' && test -s '$destination/css/style.css' && test -s '$destination/js/main.js' && ! test -e '$destination/.woodpecker.yml' && ! test -d '$destination/.github'"
 
 echo "website deployed to $host:$destination"
