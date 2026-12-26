@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish the rusttorrent.dev site from GitHub main
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/rusttorrent-website-pull
+ProtectSystem=strict
+ReadWritePaths=/root/websites/rusttorrent
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true

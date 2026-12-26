@@ -1,0 +1,24 @@
+#!/bin/sh
+# Publish website/ from main on the host that serves rusttorrent.dev. The host
+# pulls, so CI needs no access to it. Only files are copied; nothing from the
+# download is executed. See README.md next to this script.
+set -eu
+
+url="${WEBSITE_TARBALL_URL:-https://github.com/TheDancingDeveloper-org/rustTorrent/archive/refs/heads/main.tar.gz}"
+destination="${WEBSITE_DEPLOY_PATH:-/root/websites/rusttorrent}"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+curl -fsSL --proto '=https' --max-time 300 -o "$work/main.tar.gz" "$url"
+mkdir "$work/site"
+tar -xzf "$work/main.tar.gz" -C "$work/site" --strip-components=2 --no-same-owner --wildcards '*/website/*'
+
+# Never let an incomplete download empty the site.
+for f in index.html css/style.css js/main.js; do
+  test -s "$work/site/$f" || { echo "missing $f; site left unchanged" >&2; exit 1; }
+done
+
+# No -l: symlinks are skipped, so the web root cannot be pointed elsewhere.
+chmod 755 "$work/site"
+rsync -rptc --delete --exclude=.git --itemize-changes "$work/site/" "$destination/"
