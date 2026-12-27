@@ -1301,7 +1301,11 @@ impl Session {
         async move {
             let mut opts = opts.unwrap_or_default();
             let add_res = match add {
-                AddTorrent::Url(magnet) if magnet.starts_with("magnet:") || magnet.len() == 40 => {
+                AddTorrent::Url(magnet)
+                    if magnet.starts_with("magnet:")
+                        || (magnet.len() == 40
+                            && magnet.bytes().all(|b| b.is_ascii_hexdigit())) =>
+                {
                     let magnet = librtbit_core::magnet::Magnet::parse(&magnet)
                         .context("provided path is not a valid magnet URL")?;
                     let info_hash = magnet
