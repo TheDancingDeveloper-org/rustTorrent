@@ -416,6 +416,9 @@ pub fn make_api_router(state: ApiState) -> Router {
             .route("/indexarr/config", post(indexarr::h_indexarr_config_set))
             .route("/rss/rules/{id}", put(rss::h_rss_rule_update))
             .route("/rss/rules/{id}", delete(rss::h_rss_rule_delete))
+            .route("/rss/series", post(rss::h_rss_series_add))
+            .route("/rss/series/{id}", put(rss::h_rss_series_update))
+            .route("/rss/series/{id}", delete(rss::h_rss_series_delete))
             .route(
                 "/autobrr/networks/{id}",
                 put(autobrr::h_network_put).delete(autobrr::h_network_delete),
@@ -468,6 +471,8 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/rss/items", get(rss::h_rss_items_list))
         .route("/rss/rules", get(rss::h_rss_rules_list))
         .route("/rss/rules/{id}/episodes", get(rss::h_rss_rule_episodes))
+        .route("/rss/series", get(rss::h_rss_series_list))
+        .route("/rss/series/{id}/episodes", get(rss::h_rss_series_episodes))
         .route("/rss/settings", get(rss::h_rss_settings_get));
 
     // autobrr reads; writes are registered above, inside the read-only gate.

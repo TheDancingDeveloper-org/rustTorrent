@@ -17,12 +17,17 @@ import {
   RssItem,
   RssRule,
   RssRuleEpisode,
+  RssSeries,
   ErrorDetails,
 } from "../api-types";
 import {
   episodeMarker,
   matchedDate,
   ruleTracksEpisodes,
+  seriesFeedsLabel,
+  seriesGroupLabel,
+  seriesLatestLabel,
+  seriesQualityLabel,
 } from "../helper/rssEpisodes";
 import { Spinner } from "./Spinner";
 import { formatBytes } from "../helper/formatBytes";
@@ -519,10 +524,259 @@ const RuleModal: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
+// Series Modal (FlexGet-style show / quality / release group tracker)
+// ---------------------------------------------------------------------------
+
+const QUALITY_PRESETS = ["2160p", "1080p", "720p", "480p", "WEB-DL", "BluRay", "HDTV"];
+
+const SeriesModal: React.FC<{
+  isOpen: boolean;
+  onClose: () => void;
+  series?: RssSeries | null;
+  feedNames: string[];
+  onSaved: () => void;
+}> = ({ isOpen, onClose, series, feedNames, onSaved }) => {
+  const [name, setName] = useState("");
+  const [quality, setQuality] = useState("");
+  const [releaseGroup, setReleaseGroup] = useState("");
+  const [selectedFeeds, setSelectedFeeds] = useState<string[]>([]);
+  const [category, setCategory] = useState("");
+  const [enabled, setEnabled] = useState(true);
+  const [episodes, setEpisodes] = useState<RssRuleEpisode[] | null>(null);
+  const [episodesError, setEpisodesError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEpisodes(null);
+    setEpisodesError(null);
+    if (!series || !isOpen) return;
+    let cancelled = false;
+    RssAPI.getSeriesEpisodes(series.id)
+      .then((list) => {
+        if (!cancelled) setEpisodes(list);
+      })
+      .catch((e: any) => {
+        if (!cancelled)
+          setEpisodesError(e?.text || e?.message || "Failed to load episodes");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [series, isOpen]);
+
+  useEffect(() => {
+    if (series) {
+      setName(series.name);
+      setQuality(series.quality ?? "");
+      setReleaseGroup(series.release_group ?? "");
+      setSelectedFeeds(series.feed_names);
+      setCategory(series.category ?? "");
+      setEnabled(series.enabled);
+    } else {
+      setName("");
+      setQuality("");
+      setReleaseGroup("");
+      setSelectedFeeds([]);
+      setCategory("");
+      setEnabled(true);
+    }
+    setError(null);
+  }, [series, isOpen]);
+
+  if (!isOpen) return null;
+
+  const toggleFeed = (feed: string) => {
+    setSelectedFeeds((prev) =>
+      prev.includes(feed) ? prev.filter((f) => f !== feed) : [...prev, feed],
+    );
+  };
+
+  const handleSave = async () => {
+    if (!name.trim()) {
+      setError("Show name is required");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const body = {
+        name: name.trim(),
+        quality: quality.trim() || null,
+        release_group: releaseGroup.trim() || null,
+        feed_names: selectedFeeds,
+        category: category.trim() || null,
+        enabled,
+      };
+      if (series) {
+        await RssAPI.updateSeries(series.id, body);
+      } else {
+        await RssAPI.addSeries(body);
+      }
+      onSaved();
+      onClose();
+    } catch (e: any) {
+      setError(e?.text || e?.message || "Failed to save series");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+      <div className="bg-surface-raised rounded-lg shadow-xl w-full max-w-md mx-4">
+        <div className="px-4 py-3 border-b border-divider">
+          <h2 className="text-base font-semibold">
+            {series ? "Edit Series" : "Add Series"}
+          </h2>
+        </div>
+        <div className="px-4 py-3 space-y-3">
+          {error && (
+            <div className={errorCls} role="alert">
+              {error}
+            </div>
+          )}
+          <div>
+            <label className={labelCls}>Show Name</label>
+            <input
+              className={inputCls}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Severance"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={labelCls}>Quality</label>
+              <input
+                className={inputCls}
+                list="rss-quality-presets"
+                value={quality}
+                onChange={(e) => setQuality(e.target.value)}
+                placeholder="Any (e.g. 1080p)"
+              />
+              <datalist id="rss-quality-presets">
+                {QUALITY_PRESETS.map((preset) => (
+                  <option key={preset} value={preset} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <label className={labelCls}>Release Group</label>
+              <input
+                className={inputCls}
+                value={releaseGroup}
+                onChange={(e) => setReleaseGroup(e.target.value)}
+                placeholder="Any (e.g. FLUX)"
+              />
+            </div>
+          </div>
+          <div>
+            <label className={labelCls}>Feeds (optional — empty matches all)</label>
+            <div className="flex flex-wrap gap-1.5">
+              {feedNames.map((f) => (
+                <label
+                  key={f}
+                  className="flex items-center gap-1 text-xs bg-surface px-2 py-1 rounded border border-divider"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedFeeds.includes(f)}
+                    onChange={() => toggleFeed(f)}
+                  />
+                  {f}
+                </label>
+              ))}
+              {feedNames.length === 0 && (
+                <span className="text-xs text-tertiary">
+                  All feeds (none configured yet)
+                </span>
+              )}
+            </div>
+          </div>
+          <div>
+            <label className={labelCls}>Category</label>
+            <input
+              className={inputCls}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder="Optional"
+            />
+          </div>
+          <label className="flex items-center gap-1.5 text-sm">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(e) => setEnabled(e.target.checked)}
+            />
+            Enabled
+          </label>
+          {series && (
+            <div>
+              <label className={labelCls}>Tracked episodes</label>
+              {episodesError ? (
+                <div className={errorCls} role="alert">
+                  {episodesError}
+                </div>
+              ) : episodes === null ? (
+                <span className="text-xs text-tertiary">Loading…</span>
+              ) : episodes.length === 0 ? (
+                <span className="text-xs text-tertiary">
+                  No episodes matched yet
+                </span>
+              ) : (
+                <ul className="max-h-40 overflow-y-auto text-xs divide-y divide-divider border border-divider rounded">
+                  {episodes.map((ep, i) => (
+                    <li
+                      key={`${ep.matched_at}-${i}`}
+                      className="flex gap-2 px-2 py-1"
+                    >
+                      <span className="font-mono shrink-0">
+                        {episodeMarker(ep)}
+                      </span>
+                      <span className="truncate flex-1" title={ep.title}>
+                        {ep.title}
+                      </span>
+                      <span className="text-tertiary shrink-0">
+                        {matchedDate(ep.matched_at)}
+                      </span>
+                      {ep.torrent_id !== null && (
+                        <span className="text-tertiary shrink-0">
+                          #{ep.torrent_id}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="flex justify-end gap-2 px-4 py-3 border-t border-divider">
+          <button
+            onClick={onClose}
+            className="px-3 py-1.5 text-sm text-secondary hover:text-text rounded border border-divider cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="px-3 py-1.5 text-sm text-white bg-primary hover:bg-primary/90 rounded disabled:opacity-50 cursor-pointer"
+          >
+            {saving ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Main RSS Page
 // ---------------------------------------------------------------------------
 
-type RssTab = "items" | "feeds" | "rules";
+type RssTab = "items" | "feeds" | "rules" | "series";
 
 export const RSSPage: React.FC = () => {
   const feeds = useRssStore((s) => s.feeds);
@@ -531,6 +785,8 @@ export const RSSPage: React.FC = () => {
   const setItems = useRssStore((s) => s.setItems);
   const rules = useRssStore((s) => s.rules);
   const setRules = useRssStore((s) => s.setRules);
+  const series = useRssStore((s) => s.series);
+  const setSeries = useRssStore((s) => s.setSeries);
   const selectedFeedFilter = useRssStore((s) => s.selectedFeedFilter);
   const setSelectedFeedFilter = useRssStore((s) => s.setSelectedFeedFilter);
   const loading = useRssStore((s) => s.loading);
@@ -542,19 +798,23 @@ export const RSSPage: React.FC = () => {
   const [editingFeed, setEditingFeed] = useState<RssFeedConfig | null>(null);
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RssRule | null>(null);
+  const [seriesModalOpen, setSeriesModalOpen] = useState(false);
+  const [editingSeries, setEditingSeries] = useState<RssSeries | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [feedsRes, itemsRes, rulesRes] = await Promise.all([
+      const [feedsRes, itemsRes, rulesRes, seriesRes] = await Promise.all([
         RssAPI.getFeeds(),
         RssAPI.getItems(selectedFeedFilter ?? undefined),
         RssAPI.getRules(),
+        RssAPI.getSeries(),
       ]);
       setFeeds(feedsRes);
       setItems(itemsRes);
       setRules(rulesRes);
+      setSeries(seriesRes);
     } catch (e: any) {
       setCloseableError({
         text: "Error loading RSS data",
@@ -586,6 +846,15 @@ export const RSSPage: React.FC = () => {
       loadAll();
     } catch (e: any) {
       setCloseableError({ text: "Error deleting rule", details: e });
+    }
+  };
+
+  const handleDeleteSeries = async (id: string) => {
+    try {
+      await RssAPI.deleteSeries(id);
+      loadAll();
+    } catch (e: any) {
+      setCloseableError({ text: "Error deleting series", details: e });
     }
   };
 
@@ -631,6 +900,7 @@ export const RSSPage: React.FC = () => {
   const itemsEmpty = "No RSS items found. Add a feed to get started.";
   const feedsEmpty = 'No RSS feeds configured. Click "Add Feed" to add one.';
   const rulesEmpty = 'No download rules. Click "Add Rule" to create one.';
+  const seriesEmpty = 'No tracked series. Click "Add Series" to track a show.';
 
   const itemSize = (item: RssItem) =>
     item.size_bytes > 0 ? formatBytes(item.size_bytes) : "-";
@@ -716,6 +986,30 @@ export const RSSPage: React.FC = () => {
     </>
   );
 
+  const seriesActions = (entry: RssSeries) => (
+    <>
+      <button
+        onClick={() => {
+          setEditingSeries(entry);
+          setSeriesModalOpen(true);
+        }}
+        className={btnSmCls}
+        title="Edit"
+        aria-label={`Edit series ${entry.name}`}
+      >
+        <BsPencil className="w-3.5 h-3.5" />
+      </button>
+      <button
+        onClick={() => handleDeleteSeries(entry.id)}
+        className={`${btnSmCls} hover:text-error`}
+        title="Delete"
+        aria-label={`Delete series ${entry.name}`}
+      >
+        <BsTrash className="w-3.5 h-3.5" />
+      </button>
+    </>
+  );
+
   if (loading && items.length === 0) {
     return (
       <div className="flex justify-center items-center h-full">
@@ -737,6 +1031,9 @@ export const RSSPage: React.FC = () => {
           </button>
           <button onClick={() => setTab("rules")} className={tabCls("rules")}>
             Rules ({rules.length})
+          </button>
+          <button onClick={() => setTab("series")} className={tabCls("series")}>
+            Series ({series.length})
           </button>
         </div>
         <div className="flex items-center gap-2">
@@ -775,6 +1072,17 @@ export const RSSPage: React.FC = () => {
               className="flex items-center gap-1 px-2 py-1 text-xs text-white bg-primary-bg rounded hover:bg-primary-bg-hover cursor-pointer focus-ring"
             >
               <BsPlus className="w-4 h-4" /> Add Rule
+            </button>
+          )}
+          {tab === "series" && (
+            <button
+              onClick={() => {
+                setEditingSeries(null);
+                setSeriesModalOpen(true);
+              }}
+              className="flex items-center gap-1 px-2 py-1 text-xs text-white bg-primary-bg rounded hover:bg-primary-bg-hover cursor-pointer focus-ring"
+            >
+              <BsPlus className="w-4 h-4" /> Add Series
             </button>
           )}
         </div>
@@ -990,6 +1298,77 @@ export const RSSPage: React.FC = () => {
             </StackedList>
           </>
         )}
+
+        {tab === "series" && (
+          <>
+            <table className="w-full hidden sm:table">
+              <thead className="sticky top-0 bg-surface-raised z-10">
+                <tr className="border-b border-divider">
+                  <th className={thCls}>Show</th>
+                  <th className={thCls}>Quality</th>
+                  <th className={thCls}>Group</th>
+                  <th className={`${thCls} hidden lg:table-cell`}>Feeds</th>
+                  <th className={`${thCls} hidden md:table-cell`}>Latest</th>
+                  <th className={thCls}>Status</th>
+                  <th className={thCls} style={{ width: 80 }}></th>
+                </tr>
+              </thead>
+              <tbody>
+                {series.map((entry) => (
+                  <tr
+                    key={entry.id}
+                    className="border-b border-divider hover:bg-surface/50"
+                  >
+                    <td className={`${tdCls} font-medium`}>{entry.name}</td>
+                    <td className={`${tdCls} text-secondary`}>
+                      {seriesQualityLabel(entry)}
+                    </td>
+                    <td className={`${tdCls} text-secondary`}>
+                      {seriesGroupLabel(entry)}
+                    </td>
+                    <td
+                      className={`${tdCls} hidden lg:table-cell text-secondary`}
+                    >
+                      {seriesFeedsLabel(entry)}
+                    </td>
+                    <td
+                      className={`${tdCls} hidden md:table-cell text-secondary font-mono text-xs`}
+                    >
+                      {seriesLatestLabel(entry)}
+                    </td>
+                    <td className={tdCls}>{enabledBadge(entry.enabled)}</td>
+                    <td className={`${tdCls} flex gap-1`}>
+                      {seriesActions(entry)}
+                    </td>
+                  </tr>
+                ))}
+                {series.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className={emptyCls}>
+                      {seriesEmpty}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+            <StackedList label="RSS series" empty={seriesEmpty}>
+              {series.map((entry) => (
+                <StackedRow
+                  key={entry.id}
+                  title={entry.name}
+                  meta={[
+                    seriesQualityLabel(entry),
+                    seriesGroupLabel(entry),
+                    seriesLatestLabel(entry),
+                    seriesFeedsLabel(entry),
+                  ]}
+                  status={enabledBadge(entry.enabled)}
+                  actions={seriesActions(entry)}
+                />
+              ))}
+            </StackedList>
+          </>
+        )}
       </div>
 
       {/* Modals */}
@@ -1003,6 +1382,13 @@ export const RSSPage: React.FC = () => {
         isOpen={ruleModalOpen}
         onClose={() => setRuleModalOpen(false)}
         rule={editingRule}
+        feedNames={feedNames}
+        onSaved={loadAll}
+      />
+      <SeriesModal
+        isOpen={seriesModalOpen}
+        onClose={() => setSeriesModalOpen(false)}
+        series={editingSeries}
         feedNames={feedNames}
         onSaved={loadAll}
       />

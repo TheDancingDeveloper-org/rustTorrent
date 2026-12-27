@@ -6,7 +6,7 @@ use tracing::info;
 
 use crate::timestamp::{parse_rfc3339, to_rfc3339_offset};
 
-use super::models::{RssItem, RssRule, RssRuleEpisode};
+use super::models::{RssItem, RssRule, RssRuleEpisode, RssSeries};
 
 /// Matched-episode history kept per rule; older entries are pruned on insert.
 pub const RULE_EPISODES_KEEP: usize = 200;
@@ -179,6 +179,42 @@ impl RssDatabase {
                 );
 
                 UPDATE schema_version SET version = 5;
+                ",
+            )?;
+            tx.commit()?;
+        }
+
+        // FlexGet-style tracked series and per-series episode history.
+        if version < 6 {
+            info!("Applying RSS database migration v6");
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS rss_series (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    quality TEXT,
+                    release_group TEXT,
+                    feed_names TEXT NOT NULL DEFAULT '',
+                    category TEXT,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                );
+
+                CREATE TABLE IF NOT EXISTS rss_series_episodes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    series_id TEXT NOT NULL,
+                    show TEXT NOT NULL,
+                    season INTEGER NOT NULL,
+                    episode INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    matched_at TEXT NOT NULL,
+                    torrent_id INTEGER
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_rss_series_episodes_series
+                    ON rss_series_episodes(series_id, id DESC);
+
+                UPDATE schema_version SET version = 6;
                 ",
             )?;
             tx.commit()?;
@@ -595,6 +631,174 @@ impl RssDatabase {
             |row| row.get(0),
         )?;
         Ok(count > 0)
+    }
+
+    // -----------------------------------------------------------------------
+    // Tracked series operations
+    // -----------------------------------------------------------------------
+
+    /// Insert a new tracked series entry.
+    pub fn rss_series_insert(&self, series: &RssSeries) -> anyhow::Result<()> {
+        let feed_names_str = series.feed_names.join(",");
+        self.conn.execute(
+            "INSERT INTO rss_series (id, name, quality, release_group, feed_names, category, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                series.id,
+                series.name,
+                series.quality,
+                series.release_group,
+                feed_names_str,
+                series.category,
+                series.enabled as i32,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List all tracked series, annotated with their latest tracked episode
+    /// and total recorded episode count.
+    pub fn rss_series_list(&self) -> anyhow::Result<Vec<RssSeries>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.name, s.quality, s.release_group, s.feed_names, s.category, s.enabled,
+                    (SELECT season FROM rss_series_episodes e WHERE e.series_id = s.id
+                     ORDER BY season DESC, episode DESC LIMIT 1),
+                    (SELECT episode FROM rss_series_episodes e WHERE e.series_id = s.id
+                     ORDER BY season DESC, episode DESC LIMIT 1),
+                    (SELECT COUNT(*) FROM rss_series_episodes e WHERE e.series_id = s.id)
+             FROM rss_series s ORDER BY s.name ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                let feed_names_str: String = row.get(4)?;
+                let feed_names: Vec<String> = feed_names_str
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                Ok(RssSeries {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    quality: row.get(2)?,
+                    release_group: row.get(3)?,
+                    feed_names,
+                    category: row.get(5)?,
+                    enabled: row.get::<_, i32>(6)? != 0,
+                    latest_season: row
+                        .get::<_, Option<i64>>(7)?
+                        .and_then(|v| u32::try_from(v).ok()),
+                    latest_episode: row
+                        .get::<_, Option<i64>>(8)?
+                        .and_then(|v| u32::try_from(v).ok()),
+                    episode_count: usize::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Update a tracked series entry.
+    pub fn rss_series_update(&self, series: &RssSeries) -> anyhow::Result<()> {
+        let feed_names_str = series.feed_names.join(",");
+        self.conn.execute(
+            "UPDATE rss_series SET name=?2, quality=?3, release_group=?4, feed_names=?5,
+             category=?6, enabled=?7 WHERE id=?1",
+            params![
+                series.id,
+                series.name,
+                series.quality,
+                series.release_group,
+                feed_names_str,
+                series.category,
+                series.enabled as i32,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Delete a tracked series entry and its recorded episode history.
+    pub fn rss_series_delete(&self, id: &str) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM rss_series WHERE id=?1", params![id])?;
+        tx.execute(
+            "DELETE FROM rss_series_episodes WHERE series_id=?1",
+            params![id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether a tracked series with this id exists.
+    pub fn rss_series_exists(&self, id: &str) -> anyhow::Result<bool> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM rss_series WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Record that a tracked series matched and downloaded an episode, keeping
+    /// only the newest [`RULE_EPISODES_KEEP`] entries for the series.
+    pub fn series_episode_record(
+        &self,
+        series_id: &str,
+        entry: &RssRuleEpisode,
+    ) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO rss_series_episodes
+             (series_id, show, season, episode, title, matched_at, torrent_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                series_id,
+                entry.show,
+                entry.season as i64,
+                entry.episode as i64,
+                entry.title,
+                to_rfc3339_offset(entry.matched_at),
+                entry.torrent_id.and_then(|id| i64::try_from(id).ok()),
+            ],
+        )?;
+        tx.execute(
+            "DELETE FROM rss_series_episodes WHERE series_id = ?1 AND id NOT IN (
+                SELECT id FROM rss_series_episodes WHERE series_id = ?1 ORDER BY id DESC LIMIT ?2
+            )",
+            params![
+                series_id,
+                i64::try_from(RULE_EPISODES_KEEP).unwrap_or(i64::MAX)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Episodes a tracked series matched, newest first, at most `limit`.
+    pub fn series_episodes_list(
+        &self,
+        series_id: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<RssRuleEpisode>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT show, season, episode, title, matched_at, torrent_id
+             FROM rss_series_episodes WHERE series_id = ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![series_id, limit as i64], |row| {
+                Ok(RssRuleEpisode {
+                    show: row.get(0)?,
+                    season: u32::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                    episode: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                    title: row.get(3)?,
+                    matched_at: parse_datetime(&row.get::<_, String>(4)?),
+                    torrent_id: row
+                        .get::<_, Option<i64>>(5)?
+                        .and_then(|id| usize::try_from(id).ok()),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 }
 

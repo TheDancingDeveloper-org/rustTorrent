@@ -13,7 +13,7 @@ use crate::{
         config::RssFeedConfig,
         db::{HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, HISTORY_LIMIT_MIN},
         fetch::{self, FeedUrlError},
-        models::RssRule,
+        models::{RssRule, RssSeries},
         rules::{self, PatternError},
     },
 };
@@ -302,6 +302,138 @@ pub async fn h_rss_rule_episodes(
         .unwrap_or(RULE_EPISODES_DEFAULT_LIMIT)
         .clamp(1, RULE_EPISODES_MAX_LIMIT);
     let episodes = db.rule_episodes_list(&id, limit).map_err(ApiError::from)?;
+    Ok(Json(episodes))
+}
+
+// ---------------------------------------------------------------------------
+// RSS tracked series handlers
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct RssSeriesBody {
+    pub name: String,
+    pub quality: Option<String>,
+    pub release_group: Option<String>,
+    #[serde(default)]
+    pub feed_names: Vec<String>,
+    pub category: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+fn normalize_opt(value: Option<String>) -> Option<String> {
+    value.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+fn validate_series_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::from((
+            axum::http::StatusCode::BAD_REQUEST,
+            anyhow::anyhow!("series name must not be empty"),
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// GET /rss/series -- List tracked RSS series.
+pub async fn h_rss_series_list(State(state): State<ApiState>) -> Result<impl IntoResponse> {
+    let db = rss_db(&state)?;
+    let series = db.lock().rss_series_list().map_err(ApiError::from)?;
+    Ok(Json(series))
+}
+
+/// POST /rss/series -- Add a tracked RSS series.
+pub async fn h_rss_series_add(
+    State(state): State<ApiState>,
+    Json(body): Json<RssSeriesBody>,
+) -> Result<impl IntoResponse> {
+    let name = validate_series_name(&body.name)?;
+    let series = RssSeries {
+        id: uuid::Uuid::new_v4().to_string(),
+        name,
+        quality: normalize_opt(body.quality),
+        release_group: normalize_opt(body.release_group),
+        feed_names: body.feed_names,
+        category: normalize_opt(body.category),
+        enabled: body.enabled.unwrap_or(true),
+        latest_season: None,
+        latest_episode: None,
+        episode_count: 0,
+    };
+    let db = rss_db(&state)?;
+    db.lock().rss_series_insert(&series).map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({"status": true, "id": series.id})))
+}
+
+/// PUT /rss/series/{id} -- Update a tracked RSS series.
+pub async fn h_rss_series_update(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Json(body): Json<RssSeriesBody>,
+) -> Result<impl IntoResponse> {
+    let name = validate_series_name(&body.name)?;
+    let db = rss_db(&state)?;
+    let db = db.lock();
+    if !db.rss_series_exists(&id).map_err(ApiError::from)? {
+        return Err(ApiError::from((
+            axum::http::StatusCode::NOT_FOUND,
+            anyhow::anyhow!("RSS series not found"),
+        )));
+    }
+    let series = RssSeries {
+        id,
+        name,
+        quality: normalize_opt(body.quality),
+        release_group: normalize_opt(body.release_group),
+        feed_names: body.feed_names,
+        category: normalize_opt(body.category),
+        enabled: body.enabled.unwrap_or(true),
+        latest_season: None,
+        latest_episode: None,
+        episode_count: 0,
+    };
+    db.rss_series_update(&series).map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({"status": true})))
+}
+
+/// DELETE /rss/series/{id} -- Delete a tracked RSS series.
+pub async fn h_rss_series_delete(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    let db = rss_db(&state)?;
+    db.lock().rss_series_delete(&id).map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({"status": true})))
+}
+
+/// GET /rss/series/{id}/episodes -- Episodes a tracked series matched, newest first.
+pub async fn h_rss_series_episodes(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Query(q): Query<RuleEpisodesQuery>,
+) -> Result<impl IntoResponse> {
+    let db = rss_db(&state)?;
+    let db = db.lock();
+    if !db.rss_series_exists(&id).map_err(ApiError::from)? {
+        return Err(ApiError::from((
+            axum::http::StatusCode::NOT_FOUND,
+            anyhow::anyhow!("RSS series not found"),
+        )));
+    }
+    let limit = q
+        .limit
+        .unwrap_or(RULE_EPISODES_DEFAULT_LIMIT)
+        .clamp(1, RULE_EPISODES_MAX_LIMIT);
+    let episodes = db
+        .series_episodes_list(&id, limit)
+        .map_err(ApiError::from)?;
     Ok(Json(episodes))
 }
 

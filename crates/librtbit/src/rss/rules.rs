@@ -6,7 +6,7 @@
 
 use regex::Regex;
 
-use super::models::RssRule;
+use super::models::{RssRule, RssSeries};
 
 /// Longest pattern accepted from a feed rule or a feed filter.
 pub const MAX_REGEX_BYTES: usize = 256;
@@ -263,16 +263,188 @@ pub fn decide(rules: &[RssRule], title: &str, tracker: &EpisodeTracker) -> RuleD
 /// whole title when there is none.
 pub fn series_key(title: &str) -> String {
     let lower = title.to_ascii_lowercase();
-    let marker = lower
+    let tagged = find_tagged(&lower).unwrap_or(lower.len());
+    let crossed = find_crossed(&lower).unwrap_or(lower.len());
+    let fallback = lower
         .find(" s")
         .or_else(|| lower.find(" e"))
         .unwrap_or(lower.len());
-    let crossed = find_crossed(&lower).unwrap_or(lower.len());
-    normalize_series(&lower[..marker.min(crossed)])
+    let end = if tagged < lower.len() || crossed < lower.len() {
+        tagged.min(crossed)
+    } else {
+        fallback
+    };
+    normalize_series(&lower[..end])
+}
+
+fn find_tagged(lower: &str) -> Option<usize> {
+    let bytes = lower.as_bytes();
+    let mut index = 0;
+    while index + 4 < bytes.len() {
+        let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
+        if bytes[index] == b's'
+            && at_boundary
+            && let Some((season, after_season)) = read_number(lower, index + 1)
+            && bytes.get(after_season) == Some(&b'e')
+            && let Some((episode, _)) = read_number(lower, after_season + 1)
+            && season > 0
+            && episode > 0
+        {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
 }
 
 fn find_crossed(lower: &str) -> Option<usize> {
     (0..lower.len()).find(|&index| crossed_at(lower, index).is_some())
+}
+
+/// Decision returned when checking tracked series against a feed item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesMatch {
+    pub series_id: String,
+    pub category: Option<String>,
+}
+
+/// Check whether `title` contains `quality` (case-insensitive) with
+/// separators normalized (so `WEB-DL` matches `WEB.DL` and `WEB DL`) on
+/// non-alphanumeric token boundaries.
+pub fn matches_quality(title: &str, quality: &str) -> bool {
+    let want = normalize_series(quality);
+    if want.is_empty() {
+        return true;
+    }
+    let hay = normalize_series(title);
+    let hay_tokens: Vec<&str> = hay.split_whitespace().collect();
+    let want_tokens: Vec<&str> = want.split_whitespace().collect();
+    hay_tokens
+        .windows(want_tokens.len())
+        .any(|window| window == want_tokens.as_slice())
+}
+
+/// Extract a release group tag from a release title, if present.
+///
+/// Supports trailing `-GROUP` (ignoring common container extensions like `.mkv`
+/// or `.mp4`) and leading/trailing `[GROUP]` tags used by anime releases.
+pub fn extract_release_group(title: &str) -> Option<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Leading `[Group]` tag (e.g. `[SubsPlease] Show - 01 [1080p].mkv`).
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let group = rest[..end].trim();
+        if !group.is_empty() {
+            return Some(group.to_string());
+        }
+    }
+
+    // Strip a trailing container extension before checking `-GROUP` / `[GROUP]`.
+    let base = strip_video_ext(trimmed);
+
+    // Trailing `-GROUP` (e.g. `Show.S01E02.1080p.WEB-DL.H264-FLUX`).
+    if let Some(idx) = base.rfind('-') {
+        let candidate = base[idx + 1..].trim();
+        let valid_group = !candidate.is_empty()
+            && !candidate.contains(' ')
+            && !candidate.contains('.')
+            && candidate
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if valid_group && idx > 0 {
+            return Some(candidate.to_string());
+        }
+    }
+
+    // Trailing `[GROUP]`.
+    if let Some(without_close) = base.strip_suffix(']')
+        && let Some(open) = without_close.rfind('[')
+    {
+        let group = without_close[open + 1..].trim();
+        if !group.is_empty() {
+            return Some(group.to_string());
+        }
+    }
+
+    None
+}
+
+fn strip_video_ext(title: &str) -> &str {
+    for ext in [".mkv", ".mp4", ".avi", ".ts", ".m4v"] {
+        if let Some((prefix, suffix)) = title.rsplit_once('.')
+            && format!(".{}", suffix.to_ascii_lowercase()) == ext
+        {
+            return prefix;
+        }
+    }
+    title
+}
+
+/// Check whether `title` matches a tracked series's show name, optional
+/// quality, and optional release group.
+pub fn series_matches_title(series: &RssSeries, title: &str) -> bool {
+    if !series.enabled {
+        return false;
+    }
+    if parse_episode(title).is_none() {
+        return false;
+    }
+    let want_show = normalize_series(&series.name);
+    if want_show.is_empty() || series_key(title) != want_show {
+        return false;
+    }
+    if let Some(ref quality) = series.quality {
+        let quality = quality.trim();
+        if !quality.is_empty() && !matches_quality(title, quality) {
+            return false;
+        }
+    }
+    if let Some(ref group) = series.release_group {
+        let group = group.trim();
+        if !group.is_empty() {
+            let found = extract_release_group(title);
+            if !found.is_some_and(|g| g.eq_ignore_ascii_case(group)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Decide whether `title` from `feed_name` matches any tracked series whose
+/// episode has not already been downloaded.
+pub fn decide_series(
+    series_list: &[RssSeries],
+    feed_name: &str,
+    title: &str,
+    tracker: &EpisodeTracker,
+) -> Option<SeriesMatch> {
+    let episode = parse_episode(title)?;
+    let key = series_key(title);
+    for series in series_list {
+        if !series.enabled {
+            continue;
+        }
+        if !series.feed_names.is_empty() && !series.feed_names.iter().any(|f| f == feed_name) {
+            continue;
+        }
+        if !series_matches_title(series, title) {
+            continue;
+        }
+        if tracker.contains(&key, episode) {
+            return None;
+        }
+        return Some(SeriesMatch {
+            series_id: series.id.clone(),
+            category: series.category.clone(),
+        });
+    }
+    None
 }
 
 #[cfg(test)]
@@ -444,5 +616,84 @@ mod tests {
                 track_episodes: false,
             }
         );
+    }
+
+    fn series(name: &str, quality: Option<&str>, group: Option<&str>) -> RssSeries {
+        RssSeries {
+            id: "s1".to_string(),
+            name: name.to_string(),
+            quality: quality.map(str::to_string),
+            release_group: group.map(str::to_string),
+            feed_names: vec![],
+            category: Some("tv".to_string()),
+            enabled: true,
+            latest_season: None,
+            latest_episode: None,
+            episode_count: 0,
+        }
+    }
+
+    #[test]
+    fn series_key_handles_dot_separated_and_s_words() {
+        assert_eq!(
+            series_key("The.Sandman.S01E02.1080p.WEB-DL-FLUX"),
+            "the sandman"
+        );
+        assert_eq!(
+            series_key("Better Call Saul S06E01 2160p"),
+            "better call saul"
+        );
+    }
+
+    #[test]
+    fn extracts_release_group_from_dash_and_brackets() {
+        assert_eq!(
+            extract_release_group("Severance.S02E03.1080p.WEB-DL.H264-FLUX"),
+            Some("FLUX".to_string())
+        );
+        assert_eq!(
+            extract_release_group("Severance.S02E03.1080p.WEB-DL.H264-NTb.mkv"),
+            Some("NTb".to_string())
+        );
+        assert_eq!(
+            extract_release_group("[SubsPlease] Frieren - 01 [1080p].mkv"),
+            Some("SubsPlease".to_string())
+        );
+    }
+
+    #[test]
+    fn matches_quality_with_separator_normalization() {
+        assert!(matches_quality("Show.S01E01.1080p.WEB.DL-FLUX", "WEB-DL"));
+        assert!(matches_quality("Show.S01E01.1080p.WEB-DL-FLUX", "1080p"));
+        assert!(!matches_quality("Show.S01E01.720p.WEB-DL-FLUX", "1080p"));
+        assert!(!matches_quality("Show.S01E01.1720p.WEB-DL-FLUX", "720p"));
+    }
+
+    #[test]
+    fn decide_series_filters_by_name_quality_group_and_tracks_episodes() {
+        let tracked = vec![series("Severance", Some("1080p"), Some("FLUX"))];
+        let mut tracker = EpisodeTracker::new();
+
+        let good = "Severance.S02E01.1080p.WEB-DL.H264-FLUX.mkv";
+        let wrong_quality = "Severance.S02E01.720p.WEB-DL.H264-FLUX.mkv";
+        let wrong_group = "Severance.S02E01.1080p.WEB-DL.H264-NTb.mkv";
+        let no_ep = "Severance.2025.Trailer.1080p.WEB-DL-FLUX.mkv";
+
+        assert_eq!(decide_series(&tracked, "tv", wrong_quality, &tracker), None);
+        assert_eq!(decide_series(&tracked, "tv", wrong_group, &tracker), None);
+        assert_eq!(decide_series(&tracked, "tv", no_ep, &tracker), None);
+        assert_eq!(
+            decide_series(&tracked, "tv", good, &tracker),
+            Some(SeriesMatch {
+                series_id: "s1".to_string(),
+                category: Some("tv".to_string()),
+            })
+        );
+
+        tracker.record(&series_key(good), parse_episode(good).unwrap());
+        assert_eq!(decide_series(&tracked, "tv", good, &tracker), None);
+
+        let next = "Severance.S02E02.1080p.WEB-DL.H264-FLUX.mkv";
+        assert!(decide_series(&tracked, "tv", next, &tracker).is_some());
     }
 }

@@ -172,13 +172,24 @@ impl RssMonitor {
             .and_then(|r| rules::BoundedPattern::compile(r).ok());
 
         // Load download rules for this feed
-        let rules = {
+        let (rules, series_list) = {
             let db = self.db.lock();
-            db.rss_rule_list()
+            let rules = db
+                .rss_rule_list()
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|r| r.enabled && r.feed_names.iter().any(|n| n == &feed.name))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let series_list = db
+                .rss_series_list()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| {
+                    s.enabled
+                        && (s.feed_names.is_empty() || s.feed_names.iter().any(|n| n == &feed.name))
+                })
+                .collect::<Vec<_>>();
+            (rules, series_list)
         };
 
         let mut new_items = 0;
@@ -260,9 +271,9 @@ impl RssMonitor {
             };
             let decision = rules::decide(&rules, &title, &tracker);
 
-            // The rule that matched, and whether it tracks episodes. A feed-level
-            // auto-download keeps the old behaviour: it always tracks.
-            let (should_download, category, matched_rule) = match decision {
+            // The rule or series that matched, and whether it tracks episodes.
+            // A feed-level auto-download or tracked series always tracks.
+            let (should_download, category, matched_rule, matched_series_id) = match decision {
                 RuleDecision::Download {
                     category,
                     rule_id,
@@ -271,11 +282,24 @@ impl RssMonitor {
                     true,
                     category.or_else(|| feed.category.clone()),
                     Some((rule_id, track_episodes)),
+                    None,
                 ),
-                RuleDecision::Skip if feed.auto_download && feed.filter_regex.is_none() => {
-                    (true, feed.category.clone(), None)
+                RuleDecision::Skip => {
+                    if let Some(series_match) =
+                        rules::decide_series(&series_list, &feed.name, &title, &tracker)
+                    {
+                        (
+                            true,
+                            series_match.category.or_else(|| feed.category.clone()),
+                            None,
+                            Some(series_match.series_id),
+                        )
+                    } else if feed.auto_download && feed.filter_regex.is_none() {
+                        (true, feed.category.clone(), None, None)
+                    } else {
+                        (false, None, None, None)
+                    }
                 }
-                RuleDecision::Skip => (false, None, None),
             };
 
             if !should_download {
@@ -297,6 +321,19 @@ impl RssMonitor {
                         if let Some((rule_id, _)) = &matched_rule {
                             let _ = db.rule_episode_record(
                                 rule_id,
+                                &super::models::RssRuleEpisode {
+                                    show: series.clone(),
+                                    season: episode.season,
+                                    episode: episode.episode,
+                                    title: title.clone(),
+                                    matched_at: Timestamp::now(),
+                                    torrent_id,
+                                },
+                            );
+                        }
+                        if let Some(series_id) = &matched_series_id {
+                            let _ = db.series_episode_record(
+                                series_id,
                                 &super::models::RssRuleEpisode {
                                     show: series,
                                     season: episode.season,
