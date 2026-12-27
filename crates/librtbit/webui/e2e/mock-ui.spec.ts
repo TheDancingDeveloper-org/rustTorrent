@@ -105,6 +105,28 @@ test("disables recheck while a torrent is already checking", async ({
   ).toBeDisabled();
 });
 
+test("keeps the delete modal open when toggling delete downloaded files from the context menu", async ({
+  page,
+}) => {
+  const firstRow = page.locator("tbody tr").first();
+  await firstRow.click({ button: "right" });
+  const deleteItem = page.getByRole("menuitem", { name: /^Delete/ });
+  await expect(deleteItem).toBeVisible();
+  await deleteItem.click();
+
+  const dialog = page.getByRole("dialog", { name: /Delete torrent/i });
+  await expect(dialog).toBeVisible();
+
+  const checkbox = dialog.getByLabel("Also delete downloaded files");
+  await expect(checkbox).not.toBeChecked();
+  await dialog.getByText("Also delete downloaded files").click();
+  await expect(dialog).toBeVisible();
+  await expect(checkbox).toBeChecked();
+
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test("supports configuration and responsive card layout", async ({ page }) => {
   await page.getByTitle("Configure").click();
   await expect(

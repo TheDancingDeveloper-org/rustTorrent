@@ -176,6 +176,9 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
   }, [showSeedLimits, singleTarget]);
 
   useEffect(() => {
+    // DeleteTorrentModal is portaled outside menuRef; let the modal own
+    // outside-clicks, Escape, and scrolling while it is open.
+    if (showDelete) return;
     const handleMouseDown = (e: MouseEvent) => {
       // Ignore right-clicks — those are handled by the contextmenu event
       if (e.button === 2) return;
@@ -196,7 +199,7 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
       document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [onClose]);
+  }, [onClose, showDelete]);
 
   // Place the menu after mount, when its real height is known, so it stays on screen
   useLayoutEffect(() => {
