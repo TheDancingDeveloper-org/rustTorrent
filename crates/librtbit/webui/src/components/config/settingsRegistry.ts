@@ -59,6 +59,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
     label: "Append .part to incomplete files",
   },
 
+  { id: "speed-limit-unit", tab: "speed", label: "Rate limit unit" },
   { id: "download-rate-limit", tab: "speed", label: "Download rate limit" },
   { id: "upload-rate-limit", tab: "speed", label: "Upload rate limit" },
   { id: "peer-limit", tab: "speed", label: "Peer limit" },

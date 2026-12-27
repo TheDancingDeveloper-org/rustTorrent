@@ -11,6 +11,8 @@ export const FormInput: React.FC<{
   autoFocus?: boolean;
   name: string;
   inputType?: string;
+  step?: string;
+  min?: string;
   onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
   placeholder?: string;
   help?: string;
@@ -29,6 +31,8 @@ export const FormInput: React.FC<{
   label,
   help,
   inputType,
+  step,
+  min,
   placeholder,
   footer,
 }) => {
@@ -47,6 +51,8 @@ export const FormInput: React.FC<{
         <input
           autoFocus={autoFocus}
           type={inputType}
+          step={step}
+          min={min}
           className={settingInputClass}
           id={name}
           name={name}
@@ -66,6 +72,8 @@ export const FormInput: React.FC<{
       <input
         autoFocus={autoFocus}
         type={inputType}
+        step={step}
+        min={min}
         className="block border border-divider rounded bg-transparent py-1.5 pl-2 focus:ring-0 focus:border-primary sm:leading-6"
         id={name}
         name={name}

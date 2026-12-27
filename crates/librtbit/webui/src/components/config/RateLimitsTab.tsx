@@ -2,11 +2,25 @@ import React, { useContext, useEffect, useState } from "react";
 import { Fieldset } from "../forms/Fieldset";
 import { FormInput } from "../forms/FormInput";
 import { FormCheckbox } from "../forms/FormCheckbox";
-import { formatBytes } from "../../helper/formatBytes";
 import { APIContext } from "../../context";
 import { AltSpeedConfig, AltSpeedSchedule } from "../../api-types";
 import { SettingRow } from "../forms/SettingRow";
-import { settingInputClass } from "../forms/settingRowStyles";
+import {
+  settingInputClass,
+  settingSelectClass,
+} from "../forms/settingRowStyles";
+import { settingLabel } from "./settingsRegistry";
+import { formatBytes } from "../../helper/formatBytes";
+import { loadViewPref, oneOf, saveViewPref } from "../../helper/viewPrefs";
+import {
+  SPEED_LIMIT_UNITS,
+  SPEED_LIMIT_UNIT_KEY,
+  SPEED_LIMIT_UNIT_LABELS,
+  SpeedLimitUnit,
+  bpsToDisplayValue,
+  displayValueToBps,
+  formatSpeedLimitHelp,
+} from "../../helper/speedLimitUnit";
 
 export interface RateLimitsTabProps {
   downloadBps: number | null | undefined;
@@ -18,17 +32,6 @@ export interface RateLimitsTabProps {
   onPeerLimitChange: (value: number | null) => void;
   onConcurrentInitLimitChange: (value: number | null) => void;
 }
-
-const formatLimitHelp = (
-  bps: number | null | undefined,
-  label: string,
-): string => {
-  const value = bps ?? 0;
-  if (value > 0) {
-    return `Limit total ${label} speed to this number of bytes per second (current ${formatBytes(value)} per second)`;
-  }
-  return `Limit total ${label} speed to this number of bytes per second (currently disabled)`;
-};
 
 const DAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const DAY_BITS = [1, 2, 4, 8, 16, 32, 64];
@@ -56,6 +59,9 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
 }) => {
   const API = useContext(APIContext);
 
+  const [speedUnit, setSpeedUnit] = useState<SpeedLimitUnit>(() =>
+    loadViewPref(SPEED_LIMIT_UNIT_KEY, "bps", oneOf(SPEED_LIMIT_UNITS)),
+  );
   const [altEnabled, setAltEnabled] = useState(false);
   const [altConfig, setAltConfig] = useState<AltSpeedConfig>({
     download_rate: null,
@@ -120,27 +126,66 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
   return (
     <>
       <Fieldset label="Speed Limits">
+        <SettingRow
+          label={settingLabel("speed-limit-unit")}
+          htmlFor="speed_limit_unit"
+          setting="speed-limit-unit"
+          description="Unit for entering download and upload rate limits. Saved in this browser."
+        >
+          <select
+            id="speed_limit_unit"
+            value={speedUnit}
+            onChange={(e) => {
+              const value = e.target.value as SpeedLimitUnit;
+              setSpeedUnit(value);
+              saveViewPref(SPEED_LIMIT_UNIT_KEY, value);
+            }}
+            className={settingSelectClass}
+          >
+            {SPEED_LIMIT_UNITS.map((unit) => (
+              <option key={unit} value={unit}>
+                {SPEED_LIMIT_UNIT_LABELS[unit]}
+              </option>
+            ))}
+          </select>
+        </SettingRow>
         <FormInput
           setting="download-rate-limit"
           name="download_bps"
           inputType="number"
-          value={downloadBps?.toString() ?? ""}
+          step={speedUnit === "mbps" ? "any" : "1"}
+          min="0"
+          value={bpsToDisplayValue(downloadBps, speedUnit)}
           onChange={(e) => {
-            const val = e.target.valueAsNumber;
-            onDownloadBpsChange(isNaN(val) || val <= 0 ? null : val);
+            onDownloadBpsChange(
+              displayValueToBps(e.target.valueAsNumber, speedUnit),
+            );
           }}
-          help={formatLimitHelp(downloadBps, "download")}
+          help={formatSpeedLimitHelp(
+            downloadBps,
+            "download",
+            speedUnit,
+            formatBytes,
+          )}
         />
         <FormInput
           setting="upload-rate-limit"
           name="upload_bps"
           inputType="number"
-          value={uploadBps?.toString() ?? ""}
+          step={speedUnit === "mbps" ? "any" : "1"}
+          min="0"
+          value={bpsToDisplayValue(uploadBps, speedUnit)}
           onChange={(e) => {
-            const val = e.target.valueAsNumber;
-            onUploadBpsChange(isNaN(val) || val <= 0 ? null : val);
+            onUploadBpsChange(
+              displayValueToBps(e.target.valueAsNumber, speedUnit),
+            );
           }}
-          help={formatLimitHelp(uploadBps, "upload")}
+          help={formatSpeedLimitHelp(
+            uploadBps,
+            "upload",
+            speedUnit,
+            formatBytes,
+          )}
         />
         <FormInput
           setting="peer-limit"
