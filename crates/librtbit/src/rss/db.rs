@@ -738,6 +738,12 @@ impl RssDatabase {
         Ok(count > 0)
     }
 
+    /// Fetch one tracked series by id, if it exists.
+    pub fn rss_series_get(&self, id: &str) -> anyhow::Result<Option<RssSeries>> {
+        let mut list = self.rss_series_list()?;
+        Ok(list.drain(..).find(|s| s.id == id))
+    }
+
     /// Record that a tracked series matched and downloaded an episode, keeping
     /// only the newest [`RULE_EPISODES_KEEP`] entries for the series.
     pub fn series_episode_record(

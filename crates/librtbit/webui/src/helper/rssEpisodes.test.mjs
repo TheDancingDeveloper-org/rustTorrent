@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  countPendingCatchUpEpisodes,
   episodeMarker,
   matchedDate,
   ruleTracksEpisodes,
@@ -62,4 +63,16 @@ test("series latest label formats episode marker and count", () => {
     }),
     "S02E05 (4)",
   );
+});
+
+test("countPendingCatchUpEpisodes counts unique downloadable pending episodes", () => {
+  const matches = [
+    { season: 2, episode: 7, already_tracked: false, item: { downloaded: false, url: "magnet:?1" } },
+    { season: 2, episode: 7, already_tracked: false, item: { downloaded: false, url: "magnet:?2" } },
+    { season: 2, episode: 6, already_tracked: false, item: { downloaded: false, url: "magnet:?3" } },
+    { season: 2, episode: 5, already_tracked: true, item: { downloaded: false, url: "magnet:?4" } },
+    { season: 2, episode: 4, already_tracked: false, item: { downloaded: true, url: "magnet:?5" } },
+    { season: 2, episode: 3, already_tracked: false, item: { downloaded: false, url: null } },
+  ];
+  assert.equal(countPendingCatchUpEpisodes(matches), 2);
 });

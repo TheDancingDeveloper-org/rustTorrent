@@ -106,3 +106,27 @@ pub struct RssSeries {
     pub episode_count: usize,
 }
 
+/// An RSS item that matches a tracked series, annotated with episode info.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RssSeriesMatch {
+    /// The matching RSS feed item
+    pub item: RssItem,
+    /// Parsed season number
+    pub season: u32,
+    /// Parsed episode number
+    pub episode: u32,
+    /// Whether this episode is already recorded in `rss_episodes`
+    pub already_tracked: bool,
+}
+
+/// Summary returned after catching up on pending episodes for a tracked series.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RssSeriesCatchUpResult {
+    /// Number of pending episodes queued for download
+    pub downloaded: usize,
+    /// Number of matching items skipped (already downloaded, already tracked, duplicate episode, or no URL)
+    pub skipped: usize,
+    /// Titles that failed to enqueue, with error messages
+    pub errors: Vec<String>,
+}
+

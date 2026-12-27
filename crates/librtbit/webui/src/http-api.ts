@@ -29,6 +29,8 @@ import {
   RssRule,
   RssRuleEpisode,
   RssSeries,
+  RssSeriesCatchUpResult,
+  RssSeriesMatch,
   RssSettings,
   RtbitAPI,
   SeedLimitsConfig,
@@ -727,6 +729,17 @@ export const RssAPI = {
 
   getSeriesEpisodes: (id: string): Promise<RssRuleEpisode[]> => {
     return makeRequest("GET", `/rss/series/${encodeURIComponent(id)}/episodes`);
+  },
+
+  getSeriesMatches: (id: string): Promise<RssSeriesMatch[]> => {
+    return makeRequest("GET", `/rss/series/${encodeURIComponent(id)}/matches`);
+  },
+
+  catchUpSeries: (id: string): Promise<RssSeriesCatchUpResult> => {
+    return makeRequest(
+      "POST",
+      `/rss/series/${encodeURIComponent(id)}/catch-up`,
+    );
   },
 
   // Settings

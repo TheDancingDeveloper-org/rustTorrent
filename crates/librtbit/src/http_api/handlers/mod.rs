@@ -473,6 +473,7 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/rss/rules/{id}/episodes", get(rss::h_rss_rule_episodes))
         .route("/rss/series", get(rss::h_rss_series_list))
         .route("/rss/series/{id}/episodes", get(rss::h_rss_series_episodes))
+        .route("/rss/series/{id}/matches", get(rss::h_rss_series_matches))
         .route("/rss/settings", get(rss::h_rss_settings_get));
 
     // autobrr reads; writes are registered above, inside the read-only gate.
