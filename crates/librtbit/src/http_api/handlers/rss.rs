@@ -13,7 +13,7 @@ use crate::{
         config::RssFeedConfig,
         db::{HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, HISTORY_LIMIT_MIN},
         fetch::{self, FeedUrlError},
-        models::{RssRule, RssSeries},
+        models::{RssRule, RssRuleEpisode, RssSeries, RssSeriesCatchUpResult, RssSeriesMatch},
         rules::{self, PatternError},
     },
 };
@@ -435,6 +435,159 @@ pub async fn h_rss_series_episodes(
         .series_episodes_list(&id, limit)
         .map_err(ApiError::from)?;
     Ok(Json(episodes))
+}
+
+fn collect_series_matches(
+    db: &crate::rss::db::RssDatabase,
+    series: &RssSeries,
+) -> anyhow::Result<Vec<RssSeriesMatch>> {
+    let items = db.rss_items_list(None, HISTORY_LIMIT_MAX)?;
+    let tracker = db.episodes_load()?;
+    let mut matches = Vec::new();
+    for item in items {
+        if !series.feed_names.is_empty() && !series.feed_names.iter().any(|f| f == &item.feed_name)
+        {
+            continue;
+        }
+        if !rules::series_matches_title_criteria(series, &item.title) {
+            continue;
+        }
+        let Some(ep) = rules::parse_episode(&item.title) else {
+            continue;
+        };
+        let key = rules::series_key(&item.title);
+        let already_tracked = tracker.contains(&key, ep);
+        matches.push(RssSeriesMatch {
+            item,
+            season: ep.season,
+            episode: ep.episode,
+            already_tracked,
+        });
+    }
+    matches.sort_by(|a, b| {
+        b.season
+            .cmp(&a.season)
+            .then_with(|| b.episode.cmp(&a.episode))
+            .then_with(|| b.item.first_seen_at.cmp(&a.item.first_seen_at))
+    });
+    Ok(matches)
+}
+
+/// GET /rss/series/{id}/matches -- Stored RSS items matching this series.
+pub async fn h_rss_series_matches(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    let db = rss_db(&state)?;
+    let db = db.lock();
+    let series = db
+        .rss_series_get(&id)
+        .map_err(ApiError::from)?
+        .ok_or_else(|| {
+            ApiError::from((
+                axum::http::StatusCode::NOT_FOUND,
+                anyhow::anyhow!("RSS series not found"),
+            ))
+        })?;
+    let matches = collect_series_matches(&db, &series).map_err(ApiError::from)?;
+    Ok(Json(matches))
+}
+
+/// POST /rss/series/{id}/catch-up -- Download all pending untracked matching episodes.
+pub async fn h_rss_series_catch_up(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    let rss = rss_db(&state)?;
+    let (series, matches) = {
+        let db = rss.lock();
+        let series = db
+            .rss_series_get(&id)
+            .map_err(ApiError::from)?
+            .ok_or_else(|| {
+                ApiError::from((
+                    axum::http::StatusCode::NOT_FOUND,
+                    anyhow::anyhow!("RSS series not found"),
+                ))
+            })?;
+        let matches = collect_series_matches(&db, &series).map_err(ApiError::from)?;
+        (series, matches)
+    };
+
+    use crate::session::{AddTorrent, AddTorrentOptions, AddTorrentResponse};
+    use std::borrow::Cow;
+    use std::collections::BTreeSet;
+
+    let mut queued_episodes: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut downloaded = 0usize;
+    let mut skipped = 0usize;
+    let mut errors = Vec::new();
+
+    for entry in matches {
+        let ep_key = (entry.season, entry.episode);
+        if entry.item.downloaded || entry.already_tracked || queued_episodes.contains(&ep_key) {
+            skipped += 1;
+            continue;
+        }
+        let Some(ref url) = entry.item.url else {
+            skipped += 1;
+            continue;
+        };
+        if let Err(err) = crate::safe_fetch::check_remote_add_url(url) {
+            errors.push(format!("{}: {err}", entry.item.title));
+            continue;
+        }
+        let category = series.category.clone().or_else(|| entry.item.category.clone());
+        let opts = AddTorrentOptions {
+            overwrite: true,
+            category: category.clone(),
+            ..Default::default()
+        };
+        match state
+            .api
+            .session()
+            .add_torrent(AddTorrent::Url(Cow::Owned(url.clone())), Some(opts))
+            .await
+        {
+            Ok(response) => {
+                let torrent_id = match response {
+                    AddTorrentResponse::Added(tid, _)
+                    | AddTorrentResponse::AlreadyManaged(tid, _) => Some(tid),
+                    AddTorrentResponse::ListOnly(_) => None,
+                };
+                let db = rss.lock();
+                let _ = db.rss_item_mark_downloaded(&entry.item.id, category.as_deref());
+                let show_key = rules::series_key(&entry.item.title);
+                let episode = rules::Episode {
+                    season: entry.season,
+                    episode: entry.episode,
+                };
+                let _ = db.episode_record(&show_key, episode);
+                let _ = db.series_episode_record(
+                    &series.id,
+                    &RssRuleEpisode {
+                        show: show_key,
+                        season: entry.season,
+                        episode: entry.episode,
+                        title: entry.item.title.clone(),
+                        matched_at: jiff::Timestamp::now(),
+                        torrent_id,
+                    },
+                );
+                queued_episodes.insert(ep_key);
+                downloaded += 1;
+            }
+            Err(e) => {
+                errors.push(format!("{}: {e:#}", entry.item.title));
+            }
+        }
+    }
+
+    Ok(Json(RssSeriesCatchUpResult {
+        downloaded,
+        skipped,
+        errors,
+    }))
 }
 
 // ---------------------------------------------------------------------------

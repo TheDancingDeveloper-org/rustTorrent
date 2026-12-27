@@ -34,6 +34,7 @@ import {
   RssRule,
   RssRuleEpisode,
   RssSeries,
+  RssSeriesMatch,
 } from "./api-types";
 
 // Deliberately fictional release names make the public demo feel populated
@@ -662,6 +663,62 @@ let mockRssSeriesEpisodes: Record<string, RssRuleEpisode[]> = {
   ],
 };
 
+let mockRssSeriesMatches: Record<string, RssSeriesMatch[]> = {
+  "series-1": [
+    {
+      item: {
+        id: "match-1",
+        feed_name: "Open Media Weekly",
+        title: "Open.Media.Weekly.S02E07.1080p.WEB-DL-FLUX.mkv",
+        url: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        published_at: "2026-10-30T18:00:00Z",
+        first_seen_at: "2026-10-30T18:05:00Z",
+        downloaded: false,
+        downloaded_at: null,
+        category: "Media",
+        size_bytes: 1_450_000_000,
+      },
+      season: 2,
+      episode: 7,
+      already_tracked: false,
+    },
+    {
+      item: {
+        id: "match-2",
+        feed_name: "Open Media Weekly",
+        title: "Open.Media.Weekly.S02E06.1080p.WEB-DL-FLUX.mkv",
+        url: "magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        published_at: "2026-10-29T18:00:00Z",
+        first_seen_at: "2026-10-29T18:05:00Z",
+        downloaded: false,
+        downloaded_at: null,
+        category: "Media",
+        size_bytes: 1_380_000_000,
+      },
+      season: 2,
+      episode: 6,
+      already_tracked: false,
+    },
+    {
+      item: {
+        id: "match-3",
+        feed_name: "Open Media Weekly",
+        title: "Open.Media.Weekly.S02E05.1080p.WEB-DL-FLUX.mkv",
+        url: "magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc",
+        published_at: "2026-10-28T18:00:00Z",
+        first_seen_at: "2026-10-28T18:05:00Z",
+        downloaded: true,
+        downloaded_at: "2026-10-28T18:10:00Z",
+        category: "Media",
+        size_bytes: 1_420_000_000,
+      },
+      season: 2,
+      episode: 5,
+      already_tracked: true,
+    },
+  ],
+};
+
 export const MockRssAPI = {
   getFeeds: async () => [...mockRssFeeds],
   addFeed: async (feed: RssFeedConfig) => {
@@ -740,6 +797,34 @@ export const MockRssAPI = {
     delete mockRssSeriesEpisodes[id];
   },
   getSeriesEpisodes: async (id: string) => mockRssSeriesEpisodes[id] ?? [],
+  getSeriesMatches: async (id: string) => mockRssSeriesMatches[id] ?? [],
+  catchUpSeries: async (id: string) => {
+    const entries = mockRssSeriesMatches[id] ?? [];
+    const seen = new Set<string>();
+    let downloaded = 0;
+    let skipped = 0;
+    const now = new Date().toISOString();
+    mockRssSeriesMatches[id] = entries.map((entry) => {
+      const key = `${entry.season}x${entry.episode}`;
+      if (
+        entry.item.downloaded ||
+        entry.already_tracked ||
+        !entry.item.url ||
+        seen.has(key)
+      ) {
+        skipped += 1;
+        return entry;
+      }
+      seen.add(key);
+      downloaded += 1;
+      return {
+        ...entry,
+        already_tracked: true,
+        item: { ...entry.item, downloaded: true, downloaded_at: now },
+      };
+    });
+    return { downloaded, skipped, errors: [] };
+  },
   getSettings: async () => ({ rss_history_limit: 500 }),
 };
 

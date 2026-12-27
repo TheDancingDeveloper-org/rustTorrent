@@ -1,4 +1,9 @@
-import type { RssRule, RssRuleEpisode, RssSeries } from "../api-types";
+import type {
+  RssRule,
+  RssRuleEpisode,
+  RssSeries,
+  RssSeriesMatch,
+} from "../api-types";
 
 /** A rule tracks episodes unless the daemon says otherwise (older daemons omit it). */
 export const ruleTracksEpisodes = (
@@ -39,4 +44,21 @@ export const seriesLatestLabel = (
     episode: series.latest_episode,
   });
   return series.episode_count > 1 ? `${latest} (${series.episode_count})` : latest;
+};
+
+/**
+ * Number of distinct pending, untracked, downloadable episodes matching a series.
+ * Duplicate releases of the same season/episode are counted once to match backend catch-up.
+ */
+export const countPendingCatchUpEpisodes = (
+  matches: Pick<RssSeriesMatch, "item" | "season" | "episode" | "already_tracked">[],
+) => {
+  const unique = new Set<string>();
+  for (const entry of matches) {
+    if (entry.item.downloaded || entry.already_tracked || !entry.item.url) {
+      continue;
+    }
+    unique.add(`${entry.season}x${entry.episode}`);
+  }
+  return unique.size;
 };

@@ -524,6 +524,21 @@ export interface RssSeries {
   episode_count: number;
 }
 
+/** One stored RSS item that matches a tracked series, from `GET /rss/series/{id}/matches`. */
+export interface RssSeriesMatch {
+  item: RssItem;
+  season: number;
+  episode: number;
+  already_tracked: boolean;
+}
+
+/** Summary from `POST /rss/series/{id}/catch-up`. */
+export interface RssSeriesCatchUpResult {
+  downloaded: number;
+  skipped: number;
+  errors: string[];
+}
+
 export interface RssSettings {
   rss_history_limit: number;
 }

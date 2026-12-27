@@ -18,9 +18,11 @@ import {
   RssRule,
   RssRuleEpisode,
   RssSeries,
+  RssSeriesMatch,
   ErrorDetails,
 } from "../api-types";
 import {
+  countPendingCatchUpEpisodes,
   episodeMarker,
   matchedDate,
   ruleTracksEpisodes,
@@ -773,6 +775,240 @@ const SeriesModal: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
+// Series Matches & Catch-Up Modal
+// ---------------------------------------------------------------------------
+
+const SeriesMatchesModal: React.FC<{
+  series: RssSeries | null;
+  onClose: () => void;
+  onEdit: (series: RssSeries) => void;
+  onUpdated: () => void;
+}> = ({ series, onClose, onEdit, onUpdated }) => {
+  const [matches, setMatches] = useState<RssSeriesMatch[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [catchingUp, setCatchingUp] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [catchUpNote, setCatchUpNote] = useState<string | null>(null);
+
+  const loadMatches = useCallback(async (seriesId: string) => {
+    setError(null);
+    try {
+      const list = await RssAPI.getSeriesMatches(seriesId);
+      setMatches(list);
+    } catch (e: any) {
+      setError(e?.text || e?.message || "Failed to load matched files");
+    }
+  }, []);
+
+  useEffect(() => {
+    setMatches(null);
+    setCatchUpNote(null);
+    setError(null);
+    if (!series) return;
+    void loadMatches(series.id);
+  }, [series, loadMatches]);
+
+  if (!series) return null;
+
+  const pendingCount = matches ? countPendingCatchUpEpisodes(matches) : 0;
+
+  const handleCatchUp = async () => {
+    setCatchingUp(true);
+    setError(null);
+    setCatchUpNote(null);
+    try {
+      const res = await RssAPI.catchUpSeries(series.id);
+      if (res.errors.length > 0) {
+        setError(res.errors.join("; "));
+      }
+      setCatchUpNote(
+        `Queued ${res.downloaded} episode${res.downloaded === 1 ? "" : "s"}${
+          res.skipped > 0 ? ` (${res.skipped} skipped)` : ""
+        }.`,
+      );
+      await loadMatches(series.id);
+      onUpdated();
+    } catch (e: any) {
+      setError(e?.text || e?.message || "Failed to catch up");
+    } finally {
+      setCatchingUp(false);
+    }
+  };
+
+  const handleDownloadOne = async (entry: RssSeriesMatch) => {
+    setDownloadingId(entry.item.id);
+    setError(null);
+    try {
+      await RssAPI.downloadItem(entry.item.id);
+      await loadMatches(series.id);
+      onUpdated();
+    } catch (e: any) {
+      setError(e?.text || e?.message || "Failed to download item");
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const formatDate = (s?: string | null) =>
+    s ? matchedDate(s) : "-";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+      <div className="bg-surface-raised rounded-lg shadow-xl w-full max-w-2xl mx-4 flex flex-col max-h-[85vh]">
+        <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-divider">
+          <div className="min-w-0">
+            <h2 className="text-base font-semibold truncate">{series.name}</h2>
+            <p className="text-xs text-secondary truncate">
+              {[
+                `Quality: ${seriesQualityLabel(series)}`,
+                `Group: ${seriesGroupLabel(series)}`,
+                seriesFeedsLabel(series),
+              ].join(" · ")}
+            </p>
+          </div>
+          <button
+            onClick={() => {
+              onClose();
+              onEdit(series);
+            }}
+            className="flex items-center gap-1 px-2 py-1 text-xs text-secondary hover:text-text rounded border border-divider cursor-pointer shrink-0"
+          >
+            <BsPencil className="w-3 h-3" /> Edit
+          </button>
+        </div>
+
+        <div className="px-4 py-3 space-y-3 overflow-y-auto flex-1 min-h-0">
+          {error && (
+            <div className={errorCls} role="alert">
+              {error}
+            </div>
+          )}
+
+          {catchUpNote && (
+            <div className="text-xs text-success bg-success-bg/15 px-3 py-2 rounded">
+              {catchUpNote}
+            </div>
+          )}
+
+          {matches !== null && pendingCount > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2.5 rounded border border-primary/40 bg-primary/10">
+              <div className="text-sm">
+                Found <span className="font-semibold">{pendingCount}</span>{" "}
+                pending episode{pendingCount === 1 ? "" : "s"} matching{" "}
+                <span className="font-medium">{series.name}</span>. Do you want
+                to catch up?
+              </div>
+              <button
+                onClick={handleCatchUp}
+                disabled={catchingUp}
+                className="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-primary-bg hover:bg-primary-bg-hover rounded disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                {catchingUp ? (
+                  <>
+                    <Spinner /> Catching up...
+                  </>
+                ) : (
+                  <>
+                    <BsDownload className="w-3.5 h-3.5" /> Catch up (
+                    {pendingCount})
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {matches === null ? (
+            <div className="flex justify-center py-6">
+              <Spinner />
+            </div>
+          ) : matches.length === 0 ? (
+            <div className="py-6 text-center text-sm text-secondary">
+              No matching files found in RSS history yet.
+            </div>
+          ) : (
+            <ul
+              aria-label={`Matched files for ${series.name}`}
+              className="divide-y divide-divider border border-divider rounded"
+            >
+              {matches.map((entry) => {
+                const isDone = entry.item.downloaded;
+                const isTracked = !isDone && entry.already_tracked;
+                return (
+                  <li
+                    key={entry.item.id}
+                    className="flex items-center gap-2 px-3 py-2 text-xs hover:bg-surface/50"
+                  >
+                    <span className="font-mono shrink-0 text-secondary">
+                      {episodeMarker(entry)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className="text-sm truncate"
+                        title={entry.item.title}
+                      >
+                        {entry.item.title}
+                      </div>
+                      <div className="text-xs text-tertiary truncate">
+                        {[
+                          entry.item.feed_name,
+                          entry.item.size_bytes > 0
+                            ? formatBytes(entry.item.size_bytes)
+                            : null,
+                          formatDate(entry.item.published_at),
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    </div>
+                    <div className="shrink-0 flex items-center gap-2">
+                      {isDone ? (
+                        <span className="flex items-center gap-1 text-success">
+                          <BsCheckCircleFill className="w-3 h-3" /> Done
+                        </span>
+                      ) : isTracked ? (
+                        <span className="text-secondary">Tracked</span>
+                      ) : (
+                        <>
+                          <span className="text-secondary">Pending</span>
+                          {entry.item.url && (
+                            <button
+                              onClick={() => handleDownloadOne(entry)}
+                              disabled={downloadingId === entry.item.id}
+                              className="p-1 text-secondary hover:text-primary rounded cursor-pointer"
+                              title="Download"
+                              aria-label={`Download ${entry.item.title}`}
+                            >
+                              {downloadingId === entry.item.id ? (
+                                <Spinner />
+                              ) : (
+                                <BsDownload className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        <div className="flex justify-end gap-2 px-4 py-3 border-t border-divider">
+          <button
+            onClick={onClose}
+            className="px-3 py-1.5 text-sm text-secondary hover:text-text rounded border border-divider cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Main RSS Page
 // ---------------------------------------------------------------------------
 
@@ -800,6 +1036,7 @@ export const RSSPage: React.FC = () => {
   const [editingRule, setEditingRule] = useState<RssRule | null>(null);
   const [seriesModalOpen, setSeriesModalOpen] = useState(false);
   const [editingSeries, setEditingSeries] = useState<RssSeries | null>(null);
+  const [viewingSeries, setViewingSeries] = useState<RssSeries | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
@@ -1319,7 +1556,15 @@ export const RSSPage: React.FC = () => {
                     key={entry.id}
                     className="border-b border-divider hover:bg-surface/50"
                   >
-                    <td className={`${tdCls} font-medium`}>{entry.name}</td>
+                    <td className={`${tdCls} font-medium`}>
+                      <button
+                        type="button"
+                        onClick={() => setViewingSeries(entry)}
+                        className="text-left hover:text-primary hover:underline cursor-pointer focus-ring rounded"
+                      >
+                        {entry.name}
+                      </button>
+                    </td>
                     <td className={`${tdCls} text-secondary`}>
                       {seriesQualityLabel(entry)}
                     </td>
@@ -1356,6 +1601,7 @@ export const RSSPage: React.FC = () => {
                 <StackedRow
                   key={entry.id}
                   title={entry.name}
+                  onTitleClick={() => setViewingSeries(entry)}
                   meta={[
                     seriesQualityLabel(entry),
                     seriesGroupLabel(entry),
@@ -1391,6 +1637,15 @@ export const RSSPage: React.FC = () => {
         series={editingSeries}
         feedNames={feedNames}
         onSaved={loadAll}
+      />
+      <SeriesMatchesModal
+        series={viewingSeries}
+        onClose={() => setViewingSeries(null)}
+        onEdit={(entry) => {
+          setEditingSeries(entry);
+          setSeriesModalOpen(true);
+        }}
+        onUpdated={loadAll}
       />
     </div>
   );

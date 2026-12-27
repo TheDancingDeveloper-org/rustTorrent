@@ -386,11 +386,8 @@ fn strip_video_ext(title: &str) -> &str {
 }
 
 /// Check whether `title` matches a tracked series's show name, optional
-/// quality, and optional release group.
-pub fn series_matches_title(series: &RssSeries, title: &str) -> bool {
-    if !series.enabled {
-        return false;
-    }
+/// quality, and optional release group (ignoring `series.enabled`).
+pub fn series_matches_title_criteria(series: &RssSeries, title: &str) -> bool {
     if parse_episode(title).is_none() {
         return false;
     }
@@ -414,6 +411,12 @@ pub fn series_matches_title(series: &RssSeries, title: &str) -> bool {
         }
     }
     true
+}
+
+/// Check whether `title` matches an enabled tracked series's show name,
+/// optional quality, and optional release group.
+pub fn series_matches_title(series: &RssSeries, title: &str) -> bool {
+    series.enabled && series_matches_title_criteria(series, title)
 }
 
 /// Decide whether `title` from `feed_name` matches any tracked series whose
