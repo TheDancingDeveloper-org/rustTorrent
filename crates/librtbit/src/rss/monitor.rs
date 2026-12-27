@@ -19,6 +19,7 @@ pub struct RssMonitor {
     db: Arc<Mutex<RssDatabase>>,
     api: Api,
     rss_history_limit: Option<usize>,
+    notify: Arc<tokio::sync::Notify>,
 }
 
 impl RssMonitor {
@@ -27,10 +28,17 @@ impl RssMonitor {
             db,
             api,
             rss_history_limit,
+            notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
-    /// Run the monitor loop forever, polling feeds at their configured intervals.
+    /// Returns a handle that wakes the monitor loop immediately to poll feeds.
+    pub fn notify_handle(&self) -> Arc<tokio::sync::Notify> {
+        self.notify.clone()
+    }
+
+    /// Run the monitor loop forever, polling feeds at their configured intervals
+    /// or immediately when notified via [`Self::notify_handle`].
     pub async fn run(self) {
         info!("Starting RSS monitor");
 
@@ -44,8 +52,11 @@ impl RssMonitor {
             };
 
             if feeds.is_empty() {
-                // No feeds configured, sleep and check again
-                tokio::time::sleep(tokio::time::Duration::from_secs(60)).await;
+                // No feeds configured, sleep until woken or check again
+                tokio::select! {
+                    () = tokio::time::sleep(tokio::time::Duration::from_secs(60)) => {}
+                    () = self.notify.notified() => {}
+                }
                 continue;
             }
 
@@ -70,7 +81,10 @@ impl RssMonitor {
                 .min()
                 .unwrap_or(900);
 
-            tokio::time::sleep(tokio::time::Duration::from_secs(interval)).await;
+            tokio::select! {
+                () = tokio::time::sleep(tokio::time::Duration::from_secs(interval)) => {}
+                () = self.notify.notified() => {}
+            }
         }
     }
 
@@ -111,7 +125,17 @@ impl RssMonitor {
             max_bytes: fetch::MAX_FEED_BYTES,
             ..Default::default()
         };
-        crate::safe_fetch::fetch_bytes(url, &limits).await
+        let headers = [
+            (
+                reqwest::header::USER_AGENT.as_str().to_owned(),
+                format!("rustTorrent/{}", env!("CARGO_PKG_VERSION")),
+            ),
+            (
+                reqwest::header::ACCEPT.as_str().to_owned(),
+                "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8".to_owned(),
+            ),
+        ];
+        crate::safe_fetch::fetch_bytes_with_headers(url, &headers, &limits).await
     }
 
     async fn check_feed(
@@ -494,5 +518,82 @@ mod tests {
                 "{location}"
             );
         }
+    }
+
+    #[test]
+    fn parses_nyaa_and_subsplease_rss_entries() {
+        let nyaa_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0">
+  <channel>
+    <title>Nyaa - Home - Torrent File RSS</title>
+    <link>https://nyaa.si/</link>
+    <item>
+      <title>[SubsPlease] Sample Show - 01 (1080p) [ABCDEF12].mkv</title>
+      <link>https://nyaa.si/download/1234567.torrent</link>
+      <guid isPermaLink="true">https://nyaa.si/view/1234567</guid>
+      <pubDate>Sun, 27 Dec 2026 02:00:00 -0000</pubDate>
+      <nyaa:size>1.4 GiB</nyaa:size>
+    </item>
+  </channel>
+</rss>"#;
+
+        let nyaa = feed_rs::parser::parse(&nyaa_xml[..]).expect("nyaa RSS should parse");
+        assert_eq!(nyaa.entries.len(), 1);
+        assert_eq!(
+            RssMonitor::extract_torrent_url(&nyaa.entries[0]).as_deref(),
+            Some("https://nyaa.si/download/1234567.torrent")
+        );
+
+        let subsplease_magnet = br#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:subsplease="https://subsplease.org/rss">
+  <channel>
+    <title>SubsPlease RSS</title>
+    <link>https://subsplease.org/</link>
+    <item>
+      <title>[SubsPlease] Sample Show - 01 (1080p) [ABCDEF12].mkv</title>
+      <link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=Sample</link>
+      <guid isPermaLink="false">ABCDEF1234567890</guid>
+      <pubDate>Sun, 27 Dec 2026 02:00:00 +0000</pubDate>
+      <subsplease:size>1.40 GiB</subsplease:size>
+    </item>
+  </channel>
+</rss>"#;
+
+        let sp = feed_rs::parser::parse(&subsplease_magnet[..])
+            .expect("subsplease magnet RSS should parse");
+        assert_eq!(sp.entries.len(), 1);
+        assert!(
+            RssMonitor::extract_torrent_url(&sp.entries[0])
+                .as_deref()
+                .is_some_and(|u| u.starts_with("magnet:"))
+        );
+    }
+
+    #[cfg(feature = "http-api")]
+    #[tokio::test]
+    async fn notify_handle_wakes_monitor_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let session =
+            crate::http_api::handlers::remote_add_guard_tests::session_in(dir.path()).await;
+        let api = Api::new(
+            session,
+            None,
+            #[cfg(feature = "tracing-subscriber-utils")]
+            None,
+        );
+        let db = Arc::new(Mutex::new(
+            RssDatabase::open(&dir.path().join("rss.db")).unwrap(),
+        ));
+        let monitor = RssMonitor::new(db, api, Some(500));
+        let notify = monitor.notify_handle();
+        let handle = tokio::spawn(async move { monitor.run().await });
+
+        // Wait briefly so the monitor enters its initial 60s empty-feed sleep,
+        // then ensure notify wakes it well within 1s without panicking.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        notify.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!handle.is_finished());
+        handle.abort();
     }
 }

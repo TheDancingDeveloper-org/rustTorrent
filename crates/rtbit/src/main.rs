@@ -1897,10 +1897,12 @@ async fn start_http_api(
 
                 let monitor =
                     librtbit::rss::monitor::RssMonitor::new(db.clone(), api.clone(), Some(500));
+                let rss_notify = monitor.notify_handle();
                 tokio::spawn(async move { monitor.run().await });
                 info!("RSS monitor started");
 
                 http_api_opts.rss_db = Some(db);
+                http_api_opts.rss_notify = Some(rss_notify);
                 http_api_opts.rss_history_limit = Some(500);
             }
             Err(e) => {

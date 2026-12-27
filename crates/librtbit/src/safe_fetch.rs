@@ -211,9 +211,9 @@ pub async fn get_with_headers(
             // environment proxy route around the vetted destination.
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none());
-        for ip in addrs {
-            builder = builder.resolve(&host, SocketAddr::new(ip, port));
-        }
+        let socket_addrs: Vec<SocketAddr> =
+            addrs.into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
+        builder = builder.resolve_to_addrs(&host, &socket_addrs);
         let mut request = builder.build()?.get(current.clone());
         if current.host_str().map(str::to_owned) == origin_host {
             for (k, v) in headers {
