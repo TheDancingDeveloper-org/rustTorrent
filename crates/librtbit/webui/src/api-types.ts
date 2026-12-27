@@ -510,6 +510,20 @@ export interface RssRuleEpisode {
   torrent_id: number | null;
 }
 
+/** A FlexGet-style tracked series subscription. */
+export interface RssSeries {
+  id: string;
+  name: string;
+  quality: string | null;
+  release_group: string | null;
+  feed_names: string[];
+  category: string | null;
+  enabled: boolean;
+  latest_season: number | null;
+  latest_episode: number | null;
+  episode_count: number;
+}
+
 export interface RssSettings {
   rss_history_limit: number;
 }

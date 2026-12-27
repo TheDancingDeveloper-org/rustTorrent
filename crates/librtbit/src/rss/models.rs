@@ -70,3 +70,39 @@ pub struct RssRuleEpisode {
     /// Torrent the item was added as, when the session reported one.
     pub torrent_id: Option<usize>,
 }
+
+/// A tracked series entry (similar to FlexGet's series plugin) that matches
+/// feed items by show name, optional quality, and optional release group,
+/// while keeping track of downloaded episodes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RssSeries {
+    /// Unique series identifier
+    pub id: String,
+    /// Show name to match against feed item titles (e.g. "Severance")
+    pub name: String,
+    /// Optional quality filter (e.g. "1080p", "2160p", "720p", "WEB-DL")
+    #[serde(default)]
+    pub quality: Option<String>,
+    /// Optional release group filter (e.g. "FLUX", "NTb", "SubsPlease")
+    #[serde(default)]
+    pub release_group: Option<String>,
+    /// Feed names this series applies to; empty means all feeds.
+    #[serde(default)]
+    pub feed_names: Vec<String>,
+    /// Category to assign to downloaded torrents
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Whether this series is actively tracked
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Highest season recorded for this series, if any
+    #[serde(default)]
+    pub latest_season: Option<u32>,
+    /// Highest episode recorded in `latest_season`, if any
+    #[serde(default)]
+    pub latest_episode: Option<u32>,
+    /// Total number of recorded episodes for this series
+    #[serde(default)]
+    pub episode_count: usize,
+}
+

@@ -28,6 +28,7 @@ import {
   RssItem,
   RssRule,
   RssRuleEpisode,
+  RssSeries,
   RssSettings,
   RtbitAPI,
   SeedLimitsConfig,
@@ -683,6 +684,49 @@ export const RssAPI = {
 
   getRuleEpisodes: (id: string): Promise<RssRuleEpisode[]> => {
     return makeRequest("GET", `/rss/rules/${encodeURIComponent(id)}/episodes`);
+  },
+
+  // Tracked series (FlexGet-style)
+  getSeries: (): Promise<RssSeries[]> => {
+    return makeRequest("GET", "/rss/series");
+  },
+
+  addSeries: (series: {
+    name: string;
+    quality: string | null;
+    release_group: string | null;
+    feed_names: string[];
+    category: string | null;
+    enabled: boolean;
+  }): Promise<void> => {
+    return makeRequest("POST", "/rss/series", series, true);
+  },
+
+  updateSeries: (
+    id: string,
+    series: {
+      name: string;
+      quality: string | null;
+      release_group: string | null;
+      feed_names: string[];
+      category: string | null;
+      enabled: boolean;
+    },
+  ): Promise<void> => {
+    return makeRequest(
+      "PUT",
+      `/rss/series/${encodeURIComponent(id)}`,
+      series,
+      true,
+    );
+  },
+
+  deleteSeries: (id: string): Promise<void> => {
+    return makeRequest("DELETE", `/rss/series/${encodeURIComponent(id)}`);
+  },
+
+  getSeriesEpisodes: (id: string): Promise<RssRuleEpisode[]> => {
+    return makeRequest("GET", `/rss/series/${encodeURIComponent(id)}/episodes`);
   },
 
   // Settings

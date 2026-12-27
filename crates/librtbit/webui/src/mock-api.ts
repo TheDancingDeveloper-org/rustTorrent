@@ -32,6 +32,8 @@ import {
   RssFeedConfig,
   RssItem,
   RssRule,
+  RssRuleEpisode,
+  RssSeries,
 } from "./api-types";
 
 // Deliberately fictional release names make the public demo feel populated
@@ -620,6 +622,46 @@ let mockRssRules: RssRule[] = [
   },
 ];
 
+let mockRssSeries: RssSeries[] = [
+  {
+    id: "series-1",
+    name: "Open Media Weekly",
+    quality: "1080p",
+    release_group: "FLUX",
+    feed_names: ["Open Media Weekly"],
+    category: "Media",
+    enabled: true,
+    latest_season: 2,
+    latest_episode: 5,
+    episode_count: 5,
+  },
+  {
+    id: "series-2",
+    name: "Linux Docs Live",
+    quality: "720p",
+    release_group: null,
+    feed_names: [],
+    category: "Docs",
+    enabled: true,
+    latest_season: 1,
+    latest_episode: 3,
+    episode_count: 3,
+  },
+];
+
+let mockRssSeriesEpisodes: Record<string, RssRuleEpisode[]> = {
+  "series-1": [
+    {
+      show: "open media weekly",
+      season: 2,
+      episode: 5,
+      title: "Open.Media.Weekly.S02E05.1080p.WEB-DL-FLUX.mkv",
+      matched_at: "2026-10-28T18:00:00Z",
+      torrent_id: 4,
+    },
+  ],
+};
+
 export const MockRssAPI = {
   getFeeds: async () => [...mockRssFeeds],
   addFeed: async (feed: RssFeedConfig) => {
@@ -658,6 +700,46 @@ export const MockRssAPI = {
     mockRssRules = mockRssRules.filter((rule) => rule.id !== id);
   },
   getRuleEpisodes: async (_id: string) => [],
+  getSeries: async () => [...mockRssSeries],
+  addSeries: async (series: {
+    name: string;
+    quality: string | null;
+    release_group: string | null;
+    feed_names: string[];
+    category: string | null;
+    enabled: boolean;
+  }) => {
+    mockRssSeries = [
+      ...mockRssSeries,
+      {
+        ...series,
+        id: `series-${mockRssSeries.length + 1}`,
+        latest_season: null,
+        latest_episode: null,
+        episode_count: 0,
+      },
+    ];
+  },
+  updateSeries: async (
+    id: string,
+    series: {
+      name: string;
+      quality: string | null;
+      release_group: string | null;
+      feed_names: string[];
+      category: string | null;
+      enabled: boolean;
+    },
+  ) => {
+    mockRssSeries = mockRssSeries.map((entry) =>
+      entry.id === id ? { ...entry, ...series } : entry,
+    );
+  },
+  deleteSeries: async (id: string) => {
+    mockRssSeries = mockRssSeries.filter((entry) => entry.id !== id);
+    delete mockRssSeriesEpisodes[id];
+  },
+  getSeriesEpisodes: async (id: string) => mockRssSeriesEpisodes[id] ?? [],
   getSettings: async () => ({ rss_history_limit: 500 }),
 };
 
