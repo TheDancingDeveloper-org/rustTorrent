@@ -154,58 +154,120 @@ fn normalize_series(series: &str) -> String {
 
 /// Pull a season and episode out of a title.
 ///
-/// Accepts `S02E05`, `s2e5` and `2x05`. Anything else is not an episode, so a
-/// rule that requires one leaves it alone.
+/// Accepts `S02E05`, `s2e5`, `2x05`, `EP22`, `E08`, and anime release markers
+/// such as `Show - 47 (1080p)`, `Show - 12v2 (1080p)`, and `Show S2 - 12`.
 pub fn parse_episode(title: &str) -> Option<Episode> {
     let lower = title.to_ascii_lowercase();
-    if let Some(episode) = parse_tagged(&lower) {
-        return Some(episode);
-    }
-    parse_crossed(&lower)
+    find_episode_span(&lower).map(|(_, episode)| episode)
 }
 
-fn parse_tagged(lower: &str) -> Option<Episode> {
+fn find_episode_span(lower: &str) -> Option<(usize, Episode)> {
+    if let Some(found) = find_tagged(lower) {
+        return Some(found);
+    }
+    if let Some(found) = find_crossed(lower) {
+        return Some(found);
+    }
+    if let Some(found) = find_anime_dashed(lower) {
+        return Some(found);
+    }
+    find_ep_prefix(lower)
+}
+
+fn find_ep_prefix(lower: &str) -> Option<(usize, Episode)> {
     let bytes = lower.as_bytes();
     let mut index = 0;
-    while index + 4 < bytes.len() {
+    while index + 2 < bytes.len() {
         let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
-        if bytes[index] == b's'
-            && at_boundary
-            && let Some((season, after_season)) = read_number(lower, index + 1)
-            && bytes.get(after_season) == Some(&b'e')
-            && let Some((episode, _)) = read_number(lower, after_season + 1)
-            && season > 0
-            && episode > 0
-        {
-            return Some(Episode { season, episode });
+        if bytes[index] == b'e' && at_boundary {
+            let num_start = if bytes.get(index + 1) == Some(&b'p') {
+                if bytes.get(index + 2) == Some(&b' ') {
+                    index + 3
+                } else {
+                    index + 2
+                }
+            } else {
+                index + 1
+            };
+            if let Some((episode, after_ep)) = read_number(lower, num_start)
+                && episode > 0
+                && is_episode_end(bytes, after_ep)
+            {
+                return Some((index, Episode { season: 1, episode }));
+            }
         }
         index += 1;
     }
     None
 }
 
-fn parse_crossed(lower: &str) -> Option<Episode> {
-    (0..lower.len()).find_map(|index| crossed_at(lower, index))
+fn find_anime_dashed(lower: &str) -> Option<(usize, Episode)> {
+    let bytes = lower.as_bytes();
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find(" - ") {
+        let dash_start = search_from + rel;
+        let num_start = dash_start + 3;
+        if let Some((episode, after_ep)) = read_number(lower, num_start)
+            && episode > 0
+        {
+            let mut end = after_ep;
+            // Allow revision tags such as `12v2` or `11v3`.
+            if bytes.get(end) == Some(&b'v')
+                && let Some((_, after_rev)) = read_number(lower, end + 1)
+            {
+                end = after_rev;
+            }
+            if is_anime_episode_end(bytes, end) {
+                let (marker_start, season) = detect_trailing_season(lower, dash_start);
+                return Some((marker_start, Episode { season, episode }));
+            }
+        }
+        search_from = num_start;
+    }
+    None
 }
 
-/// An `NxM` marker starting exactly at byte `index`. The leading digit check
-/// also keeps callers from needing `index` to be a character boundary.
-fn crossed_at(lower: &str, index: usize) -> Option<Episode> {
-    let bytes = lower.as_bytes();
-    let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
-    if !bytes[index].is_ascii_digit() || !at_boundary {
-        return None;
+/// If the text immediately before ` - ` ends with a standalone season marker
+/// such as ` S2` or ` S02`, return the start index of that token and the season.
+fn detect_trailing_season(lower: &str, dash_start: usize) -> (usize, u32) {
+    let before = &lower[..dash_start];
+    let trimmed = before.trim_end();
+    let bytes = trimmed.as_bytes();
+    let mut digit_start = trimmed.len();
+    while digit_start > 0 && bytes[digit_start - 1].is_ascii_digit() {
+        digit_start -= 1;
     }
-    let (season, after_season) = read_number(lower, index)?;
-    if bytes.get(after_season) != Some(&b'x') {
-        return None;
+    if digit_start < trimmed.len()
+        && digit_start > 0
+        && bytes[digit_start - 1] == b's'
+        && (digit_start == 1 || !bytes[digit_start - 2].is_ascii_alphanumeric())
+        && let Ok(season) = trimmed[digit_start..].parse::<u32>()
+        && season > 0
+    {
+        return (digit_start - 1, season);
     }
-    let (episode, _) = read_number(lower, after_season + 1)?;
-    (season > 0 && episode > 0).then_some(Episode { season, episode })
+    (dash_start, 1)
+}
+
+fn is_episode_end(bytes: &[u8], pos: usize) -> bool {
+    match bytes.get(pos) {
+        None => true,
+        Some(b) => !b.is_ascii_alphanumeric() && *b != b'-',
+    }
+}
+
+fn is_anime_episode_end(bytes: &[u8], pos: usize) -> bool {
+    matches!(
+        bytes.get(pos),
+        None | Some(b' ' | b'(' | b'[' | b'.' | b'_')
+    )
 }
 
 fn read_number(text: &str, start: usize) -> Option<(u32, usize)> {
     let bytes = text.as_bytes();
+    if start >= bytes.len() {
+        return None;
+    }
     let mut end = start;
     while end < bytes.len() && bytes[end].is_ascii_digit() && end - start < 4 {
         end += 1;
@@ -259,25 +321,36 @@ pub fn decide(rules: &[RssRule], title: &str, tracker: &EpisodeTracker) -> RuleD
     RuleDecision::Skip
 }
 
-/// The series a title belongs to: everything before the episode marker, or the
-/// whole title when there is none.
+/// Strip one or more leading `[Tag]` prefixes (e.g. `[Group] `).
+fn strip_leading_brackets(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_start();
+        if let Some(rest) = trimmed.strip_prefix('[')
+            && let Some(end) = rest.find(']')
+        {
+            s = &rest[end + 1..];
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+/// The series a title belongs to: everything after leading `[Group]` tags and
+/// before the episode marker, or the whole title when there is no marker.
 pub fn series_key(title: &str) -> String {
-    let lower = title.to_ascii_lowercase();
-    let tagged = find_tagged(&lower).unwrap_or(lower.len());
-    let crossed = find_crossed(&lower).unwrap_or(lower.len());
-    let fallback = lower
-        .find(" s")
-        .or_else(|| lower.find(" e"))
-        .unwrap_or(lower.len());
-    let end = if tagged < lower.len() || crossed < lower.len() {
-        tagged.min(crossed)
+    let lower = strip_leading_brackets(title).to_ascii_lowercase();
+    let end = if let Some((marker, _)) = find_episode_span(&lower) {
+        marker
     } else {
-        fallback
+        lower
+            .find(" s")
+            .or_else(|| lower.find(" e"))
+            .unwrap_or(lower.len())
     };
     normalize_series(&lower[..end])
 }
 
-fn find_tagged(lower: &str) -> Option<usize> {
+fn find_tagged(lower: &str) -> Option<(usize, Episode)> {
     let bytes = lower.as_bytes();
     let mut index = 0;
     while index + 4 < bytes.len() {
@@ -290,15 +363,32 @@ fn find_tagged(lower: &str) -> Option<usize> {
             && season > 0
             && episode > 0
         {
-            return Some(index);
+            return Some((index, Episode { season, episode }));
         }
         index += 1;
     }
     None
 }
 
-fn find_crossed(lower: &str) -> Option<usize> {
-    (0..lower.len()).find(|&index| crossed_at(lower, index).is_some())
+fn find_crossed(lower: &str) -> Option<(usize, Episode)> {
+    let bytes = lower.as_bytes();
+    let mut index = 0;
+    while index + 3 < bytes.len() {
+        let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
+        if bytes[index].is_ascii_digit()
+            && at_boundary
+            && let Some((season, after_season)) = read_number(lower, index)
+            && bytes.get(after_season) == Some(&b'x')
+            && bytes.get(after_season + 1).is_some_and(u8::is_ascii_digit)
+            && let Some((episode, _)) = read_number(lower, after_season + 1)
+            && season > 0
+            && episode > 0
+        {
+            return Some((index, Episode { season, episode }));
+        }
+        index += 1;
+    }
+    None
 }
 
 /// Decision returned when checking tracked series against a feed item.
@@ -646,6 +736,83 @@ mod tests {
             series_key("Better Call Saul S06E01 2160p"),
             "better call saul"
         );
+    }
+
+    #[test]
+    fn series_key_handles_multibyte_utf8_titles() {
+        assert_eq!(
+            series_key("[GroupA] Show・Title S01E02 (1080p) [ABC123].mkv"),
+            "show title"
+        );
+        assert_eq!(
+            series_key("[Group] Anime・Season 2x05 [1080p].mkv"),
+            "anime season"
+        );
+    }
+
+    #[test]
+    fn parses_anime_episode_formats() {
+        let ep = |season, episode| Some(Episode { season, episode });
+
+        let dashed = "[GroupA] Example Show! - 47 (1080p) [ABCDEF12].mkv";
+        assert_eq!(parse_episode(dashed), ep(1, 47));
+        assert_eq!(series_key(dashed), "example show");
+        assert!(series_matches_title_criteria(
+            &series("Example Show!", Some("1080p"), Some("GroupA")),
+            dashed
+        ));
+        assert!(series_matches_title_criteria(
+            &series("Example Show", Some("1080p"), Some("GroupA")),
+            dashed
+        ));
+
+        let s2 = "[GroupA] Sample Series S2 - 12 (1080p) [12345678].mkv";
+        assert_eq!(parse_episode(s2), ep(2, 12));
+        assert_eq!(series_key(s2), "sample series");
+
+        let rev = "[GroupA] Another Show. - 12v2 (1080p) [87654321].mkv";
+        assert_eq!(parse_episode(rev), ep(1, 12));
+        assert_eq!(series_key(rev), "another show");
+
+        let multi_dash = "[GroupA] Demo Title - Omake Shorts - 08 (1080p) [11223344].mkv";
+        assert_eq!(parse_episode(multi_dash), ep(1, 8));
+        assert_eq!(series_key(multi_dash), "demo title omake shorts");
+
+        let four_digit = "[GroupA] Long Runner - 1225 (1080p) [44332211].mkv";
+        assert_eq!(parse_episode(four_digit), ep(1, 1225));
+        assert_eq!(series_key(four_digit), "long runner");
+
+        let batch = "[GroupA] Finished Show (49-60) (1080p) [Batch]";
+        assert_eq!(parse_episode(batch), None);
+
+        let bracketed_sxe =
+            "[GroupB] SAMPLE SERIES S05E04 1080p WEB-DL AAC2.0 H.265 (Multi-Subs)";
+        assert_eq!(parse_episode(bracketed_sxe), ep(5, 4));
+        assert_eq!(series_key(bracketed_sxe), "sample series");
+        assert!(series_matches_title_criteria(
+            &series("Sample Series", Some("1080p"), Some("GroupB")),
+            bracketed_sxe
+        ));
+
+        let dash_sxe = "[GroupC] Example Show - S02E13 [1080p][HEVC x265 10bit][Multi-Subs]";
+        assert_eq!(parse_episode(dash_sxe), ep(2, 13));
+        assert_eq!(series_key(dash_sxe), "example show");
+
+        let hyphen_group = "[Group-D] Example Show - 47 [1080p WEB-DL AVC AAC][AABBCCDD]";
+        assert_eq!(parse_episode(hyphen_group), ep(1, 47));
+        assert_eq!(series_key(hyphen_group), "example show");
+        assert!(series_matches_title_criteria(
+            &series("Example Show", Some("WEB-DL"), Some("Group-D")),
+            hyphen_group
+        ));
+
+        let ep_tag = "[GroupE] Sample Series EP22 [WEBDL] [1080p]";
+        assert_eq!(parse_episode(ep_tag), ep(1, 22));
+        assert_eq!(series_key(ep_tag), "sample series");
+
+        let single_e = "Demo.Title.E08.Episode.Name.WEBRip.x264-GRP";
+        assert_eq!(parse_episode(single_e), ep(1, 8));
+        assert_eq!(series_key(single_e), "demo title");
     }
 
     #[test]
