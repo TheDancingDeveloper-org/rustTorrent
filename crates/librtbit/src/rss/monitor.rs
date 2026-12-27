@@ -314,7 +314,8 @@ impl RssMonitor {
                 Ok(torrent_id) => {
                     let db = self.db.lock();
                     let _ = db.rss_item_mark_downloaded(&entry_id, category.as_deref());
-                    if let Some(episode) = rules::parse_episode(&title) {
+                    let parsed_episode = rules::parse_episode(&title);
+                    if let Some(episode) = parsed_episode {
                         let series = rules::series_key(&title);
                         let track = matched_rule.as_ref().is_none_or(|(_, track)| *track);
                         if track {
@@ -346,6 +347,32 @@ impl RssMonitor {
                                 },
                             );
                         }
+                    }
+                    let targets = db.notification_list().unwrap_or_default();
+                    drop(db);
+                    if !targets.is_empty() {
+                        let matched_series = matched_series_id
+                            .as_deref()
+                            .and_then(|sid| series_list.iter().find(|s| s.id == sid));
+                        let show_name = matched_series
+                            .map(|s| s.name.clone())
+                            .unwrap_or_else(|| rules::series_key(&title));
+                        let quality = matched_series.and_then(|s| s.quality.clone());
+                        let release_group = matched_series
+                            .and_then(|s| s.release_group.clone())
+                            .or_else(|| rules::extract_release_group(&title));
+                        let payload = super::notify::EpisodeNotification::for_episode(
+                            show_name,
+                            parsed_episode.map(|ep| ep.season),
+                            parsed_episode.map(|ep| ep.episode),
+                            title.clone(),
+                            feed.name.clone(),
+                            quality,
+                            release_group,
+                            category.clone(),
+                            torrent_id,
+                        );
+                        super::notify::dispatch_notifications(targets, payload);
                     }
                     info!(title = %title, "RSS torrent added successfully");
                 }

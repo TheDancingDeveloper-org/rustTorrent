@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import { RssFeedConfig, RssItem, RssRule, RssSeries } from "../api-types";
+import {
+  RssFeedConfig,
+  RssItem,
+  RssNotificationTarget,
+  RssRule,
+  RssSeries,
+} from "../api-types";
 
 export interface RssStore {
   feeds: RssFeedConfig[];
@@ -13,6 +19,9 @@ export interface RssStore {
 
   series: RssSeries[];
   setSeries: (series: RssSeries[]) => void;
+
+  notifications: RssNotificationTarget[];
+  setNotifications: (notifications: RssNotificationTarget[]) => void;
 
   selectedFeedFilter: string | null; // null = show all
   setSelectedFeedFilter: (feed: string | null) => void;
@@ -33,6 +42,9 @@ export const useRssStore = create<RssStore>((set) => ({
 
   series: [],
   setSeries: (series) => set({ series }),
+
+  notifications: [],
+  setNotifications: (notifications) => set({ notifications }),
 
   selectedFeedFilter: null,
   setSelectedFeedFilter: (feed) => set({ selectedFeedFilter: feed }),

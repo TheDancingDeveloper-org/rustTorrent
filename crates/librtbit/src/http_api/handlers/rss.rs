@@ -14,6 +14,7 @@ use crate::{
         db::{HISTORY_LIMIT_DEFAULT, HISTORY_LIMIT_MAX, HISTORY_LIMIT_MIN},
         fetch::{self, FeedUrlError},
         models::{RssRule, RssRuleEpisode, RssSeries, RssSeriesCatchUpResult, RssSeriesMatch},
+        notify::{self, EpisodeNotification, NotificationKind, NotificationTarget, NotificationTargetView},
         rules::{self, PatternError},
     },
 };
@@ -576,6 +577,26 @@ pub async fn h_rss_series_catch_up(
                         torrent_id,
                     },
                 );
+                let targets = db.notification_list().unwrap_or_default();
+                drop(db);
+                if !targets.is_empty() {
+                    let release_group = series
+                        .release_group
+                        .clone()
+                        .or_else(|| rules::extract_release_group(&entry.item.title));
+                    let payload = EpisodeNotification::for_episode(
+                        series.name.clone(),
+                        Some(entry.season),
+                        Some(entry.episode),
+                        entry.item.title.clone(),
+                        entry.item.feed_name.clone(),
+                        series.quality.clone(),
+                        release_group,
+                        category.clone(),
+                        torrent_id,
+                    );
+                    notify::dispatch_notifications(targets, payload);
+                }
                 queued_episodes.insert(ep_key);
                 downloaded += 1;
             }
@@ -590,6 +611,120 @@ pub async fn h_rss_series_catch_up(
         skipped,
         errors,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// RSS outbound notification handlers (Webhook, Pushover, Pushbullet)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct RssNotificationBody {
+    pub name: String,
+    pub kind: NotificationKind,
+    pub enabled: Option<bool>,
+    pub url: Option<String>,
+    pub pushover_user_key: Option<String>,
+    pub pushover_api_token: Option<String>,
+    pub pushbullet_token: Option<String>,
+}
+
+fn bad_request(err: anyhow::Error) -> ApiError {
+    ApiError::from((axum::http::StatusCode::BAD_REQUEST, err))
+}
+
+fn not_found(msg: &str) -> ApiError {
+    ApiError::from((axum::http::StatusCode::NOT_FOUND, anyhow::anyhow!("{msg}")))
+}
+
+/// GET /rss/notifications -- List configured notification targets (secrets redacted).
+pub async fn h_rss_notifications_list(State(state): State<ApiState>) -> Result<impl IntoResponse> {
+    let db = rss_db(&state)?;
+    let list = db.lock().notification_list().map_err(ApiError::from)?;
+    let views: Vec<NotificationTargetView> = list.iter().map(NotificationTargetView::from).collect();
+    Ok(Json(views))
+}
+
+/// POST /rss/notifications -- Add a notification target.
+pub async fn h_rss_notification_add(
+    State(state): State<ApiState>,
+    Json(body): Json<RssNotificationBody>,
+) -> Result<impl IntoResponse> {
+    let target = NotificationTarget {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: body.name.trim().to_string(),
+        kind: body.kind,
+        enabled: body.enabled.unwrap_or(true),
+        url: normalize_opt(body.url),
+        pushover_user_key: normalize_opt(body.pushover_user_key),
+        pushover_api_token: normalize_opt(body.pushover_api_token),
+        pushbullet_token: normalize_opt(body.pushbullet_token),
+    };
+    notify::validate_target(&target).map_err(bad_request)?;
+    let db = rss_db(&state)?;
+    db.lock()
+        .notification_insert(&target)
+        .map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({"status": true, "id": target.id})))
+}
+
+/// PUT /rss/notifications/{id} -- Update a notification target (keeps stored tokens when omitted).
+pub async fn h_rss_notification_update(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    Json(body): Json<RssNotificationBody>,
+) -> Result<impl IntoResponse> {
+    let db = rss_db(&state)?;
+    let db = db.lock();
+    let existing = db
+        .notification_get(&id)
+        .map_err(ApiError::from)?
+        .ok_or_else(|| not_found("RSS notification target not found"))?;
+    let target = NotificationTarget {
+        id,
+        name: body.name.trim().to_string(),
+        kind: body.kind,
+        enabled: body.enabled.unwrap_or(existing.enabled),
+        url: normalize_opt(body.url).or(existing.url),
+        pushover_user_key: normalize_opt(body.pushover_user_key).or(existing.pushover_user_key),
+        pushover_api_token: normalize_opt(body.pushover_api_token).or(existing.pushover_api_token),
+        pushbullet_token: normalize_opt(body.pushbullet_token).or(existing.pushbullet_token),
+    };
+    notify::validate_target(&target).map_err(bad_request)?;
+    db.notification_update(&target).map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({"status": true})))
+}
+
+/// DELETE /rss/notifications/{id} -- Delete a notification target.
+pub async fn h_rss_notification_delete(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    let db = rss_db(&state)?;
+    db.lock()
+        .notification_delete(&id)
+        .map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({"status": true})))
+}
+
+/// POST /rss/notifications/{id}/test -- Send a sample show/episode notification.
+pub async fn h_rss_notification_test(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse> {
+    let target = {
+        let db = rss_db(&state)?;
+        let db = db.lock();
+        db.notification_get(&id)
+            .map_err(ApiError::from)?
+            .ok_or_else(|| not_found("RSS notification target not found"))?
+    };
+    let client = reqwest::Client::builder()
+        .build()
+        .map_err(|e| ApiError::from(anyhow::anyhow!("failed to build HTTP client: {e}")))?;
+    notify::send_notification(&client, &target, &EpisodeNotification::test_sample())
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(serde_json::json!({"status": true})))
 }
 
 // ---------------------------------------------------------------------------

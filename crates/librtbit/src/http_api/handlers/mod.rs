@@ -420,6 +420,19 @@ pub fn make_api_router(state: ApiState) -> Router {
             .route("/rss/series/{id}", put(rss::h_rss_series_update))
             .route("/rss/series/{id}", delete(rss::h_rss_series_delete))
             .route(
+                "/rss/series/{id}/catch-up",
+                post(rss::h_rss_series_catch_up),
+            )
+            .route("/rss/notifications", post(rss::h_rss_notification_add))
+            .route(
+                "/rss/notifications/{id}",
+                put(rss::h_rss_notification_update).delete(rss::h_rss_notification_delete),
+            )
+            .route(
+                "/rss/notifications/{id}/test",
+                post(rss::h_rss_notification_test),
+            )
+            .route(
                 "/autobrr/networks/{id}",
                 put(autobrr::h_network_put).delete(autobrr::h_network_delete),
             )
@@ -474,6 +487,7 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/rss/series", get(rss::h_rss_series_list))
         .route("/rss/series/{id}/episodes", get(rss::h_rss_series_episodes))
         .route("/rss/series/{id}/matches", get(rss::h_rss_series_matches))
+        .route("/rss/notifications", get(rss::h_rss_notifications_list))
         .route("/rss/settings", get(rss::h_rss_settings_get));
 
     // autobrr reads; writes are registered above, inside the read-only gate.

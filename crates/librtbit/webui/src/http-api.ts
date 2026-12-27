@@ -31,6 +31,8 @@ import {
   RssSeries,
   RssSeriesCatchUpResult,
   RssSeriesMatch,
+  RssNotificationBody,
+  RssNotificationTarget,
   RssSettings,
   RtbitAPI,
   SeedLimitsConfig,
@@ -739,6 +741,38 @@ export const RssAPI = {
     return makeRequest(
       "POST",
       `/rss/series/${encodeURIComponent(id)}/catch-up`,
+    );
+  },
+
+  // Outbound notifications (Webhook, Pushover, Pushbullet)
+  getNotifications: (): Promise<RssNotificationTarget[]> => {
+    return makeRequest("GET", "/rss/notifications");
+  },
+
+  addNotification: (body: RssNotificationBody): Promise<void> => {
+    return makeRequest("POST", "/rss/notifications", body, true);
+  },
+
+  updateNotification: (
+    id: string,
+    body: RssNotificationBody,
+  ): Promise<void> => {
+    return makeRequest(
+      "PUT",
+      `/rss/notifications/${encodeURIComponent(id)}`,
+      body,
+      true,
+    );
+  },
+
+  deleteNotification: (id: string): Promise<void> => {
+    return makeRequest("DELETE", `/rss/notifications/${encodeURIComponent(id)}`);
+  },
+
+  testNotification: (id: string): Promise<void> => {
+    return makeRequest(
+      "POST",
+      `/rss/notifications/${encodeURIComponent(id)}/test`,
     );
   },
 

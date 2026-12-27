@@ -35,6 +35,8 @@ import {
   RssRuleEpisode,
   RssSeries,
   RssSeriesMatch,
+  RssNotificationBody,
+  RssNotificationTarget,
 } from "./api-types";
 
 // Deliberately fictional release names make the public demo feel populated
@@ -719,6 +721,19 @@ let mockRssSeriesMatches: Record<string, RssSeriesMatch[]> = {
   ],
 };
 
+let mockRssNotifications: RssNotificationTarget[] = [
+  {
+    id: "notif-1",
+    name: "Example Webhook",
+    kind: "webhook",
+    enabled: true,
+    url: "https://example.com/hooks/rss",
+    pushover_user_key: null,
+    has_pushover_api_token: false,
+    has_pushbullet_token: false,
+  },
+];
+
 export const MockRssAPI = {
   getFeeds: async () => [...mockRssFeeds],
   addFeed: async (feed: RssFeedConfig) => {
@@ -825,6 +840,47 @@ export const MockRssAPI = {
     });
     return { downloaded, skipped, errors: [] };
   },
+  getNotifications: async () => [...mockRssNotifications],
+  addNotification: async (body: RssNotificationBody) => {
+    mockRssNotifications = [
+      ...mockRssNotifications,
+      {
+        id: `notif-${mockRssNotifications.length + 1}`,
+        name: body.name,
+        kind: body.kind,
+        enabled: body.enabled,
+        url: body.url ?? null,
+        pushover_user_key: body.pushover_user_key ?? null,
+        has_pushover_api_token: !!body.pushover_api_token,
+        has_pushbullet_token: !!body.pushbullet_token,
+      },
+    ];
+  },
+  updateNotification: async (id: string, body: RssNotificationBody) => {
+    mockRssNotifications = mockRssNotifications.map((entry) =>
+      entry.id === id
+        ? {
+            ...entry,
+            name: body.name,
+            kind: body.kind,
+            enabled: body.enabled,
+            url: body.url ?? entry.url,
+            pushover_user_key:
+              body.pushover_user_key ?? entry.pushover_user_key,
+            has_pushover_api_token:
+              !!body.pushover_api_token || entry.has_pushover_api_token,
+            has_pushbullet_token:
+              !!body.pushbullet_token || entry.has_pushbullet_token,
+          }
+        : entry,
+    );
+  },
+  deleteNotification: async (id: string) => {
+    mockRssNotifications = mockRssNotifications.filter(
+      (entry) => entry.id !== id,
+    );
+  },
+  testNotification: async (_id: string) => {},
   getSettings: async () => ({ rss_history_limit: 500 }),
 };
 
