@@ -76,9 +76,20 @@ const StackedRow: React.FC<{
   meta: (string | null | undefined)[];
   status: React.ReactNode;
   actions: React.ReactNode;
-}> = ({ title, meta, status, actions }) => (
+  onTitleClick?: () => void;
+}> = ({ title, meta, status, actions, onTitleClick }) => (
   <li className="px-3 py-2 space-y-1">
-    <div className="text-sm font-medium break-words">{title}</div>
+    {onTitleClick ? (
+      <button
+        type="button"
+        onClick={onTitleClick}
+        className="text-sm font-medium break-words text-left hover:text-primary hover:underline cursor-pointer focus-ring rounded"
+      >
+        {title}
+      </button>
+    ) : (
+      <div className="text-sm font-medium break-words">{title}</div>
+    )}
     <div className="text-xs text-secondary truncate">
       {meta.filter(Boolean).join(" · ")}
     </div>
