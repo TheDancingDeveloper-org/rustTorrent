@@ -205,13 +205,15 @@ impl RssMonitor {
             // Find torrent URL from links or media content
             let torrent_url = Self::extract_torrent_url(entry);
 
-            // Extract size from enclosure/media if available
+            // Extract size from enclosure/media, falling back to magnet `xl=` length.
             let size_bytes = entry
                 .media
                 .iter()
                 .flat_map(|m| &m.content)
                 .filter_map(|c| c.size)
                 .next()
+                .filter(|&s| s > 0)
+                .or_else(|| torrent_url.as_deref().and_then(extract_magnet_size))
                 .unwrap_or(0);
 
             // Extract published date (feed-rs reports jiff zoned timestamps)
@@ -363,24 +365,33 @@ impl RssMonitor {
     /// Extract torrent URL from a feed entry's links or media content.
     /// Looks for .torrent files, magnet links, or application/x-bittorrent media types.
     fn extract_torrent_url(entry: &feed_rs::model::Entry) -> Option<String> {
-        // Check for magnet links first
+        let is_magnet = |s: &str| {
+            s.len() >= 7 && s[..7].eq_ignore_ascii_case("magnet:")
+        };
+
+        // Check for magnet links first (trim whitespace/newlines inside RSS <link>).
         entry
             .links
             .iter()
-            .find(|l| l.href.starts_with("magnet:"))
-            .map(|l| l.href.clone())
+            .map(|l| l.href.trim())
+            .find(|href| is_magnet(href))
+            .map(str::to_string)
             .or_else(|| {
                 // Check for .torrent file links
                 entry
                     .links
                     .iter()
-                    .find(|l| {
-                        l.href.ends_with(".torrent")
+                    .find_map(|l| {
+                        let href = l.href.trim();
+                        if href.is_empty() {
+                            return None;
+                        }
+                        let is_torrent = href.ends_with(".torrent")
                             || l.media_type
                                 .as_deref()
-                                .is_some_and(|mt| mt == "application/x-bittorrent")
+                                .is_some_and(|mt| mt == "application/x-bittorrent");
+                        is_torrent.then(|| href.to_string())
                     })
-                    .map(|l| l.href.clone())
             })
             .or_else(|| {
                 // Check media content for torrent URLs
@@ -388,29 +399,41 @@ impl RssMonitor {
                     .media
                     .iter()
                     .flat_map(|m| &m.content)
-                    .find(|c| {
-                        c.url.as_ref().is_some_and(|u| {
-                            let s = u.as_str();
-                            s.ends_with(".torrent") || s.starts_with("magnet:")
-                        })
+                    .find_map(|c| {
+                        let s = c.url.as_ref()?.as_str().trim();
+                        (!s.is_empty() && (s.ends_with(".torrent") || is_magnet(s)))
+                            .then(|| s.to_string())
                     })
-                    .and_then(|c| c.url.as_ref().map(|u| u.to_string()))
             })
             .or_else(|| {
                 // Check enclosure-style links (RSS 2.0 enclosures often appear as links)
                 entry
                     .links
                     .iter()
-                    .find(|l| {
-                        l.media_type
+                    .find_map(|l| {
+                        let href = l.href.trim();
+                        if href.is_empty() {
+                            return None;
+                        }
+                        let matches_type = l
+                            .media_type
                             .as_deref()
-                            .is_some_and(|mt| mt.contains("torrent") || mt.contains("magnet"))
+                            .is_some_and(|mt| mt.contains("torrent") || mt.contains("magnet"));
+                        matches_type.then(|| href.to_string())
                     })
-                    .map(|l| l.href.clone())
             })
             .or_else(|| {
-                // Fall back to first link as last resort
-                entry.links.first().map(|l| l.href.clone())
+                // Fall back to first non-empty link
+                entry
+                    .links
+                    .iter()
+                    .map(|l| l.href.trim())
+                    .find(|href| !href.is_empty())
+                    .map(str::to_string)
+            })
+            .or_else(|| {
+                // Some magnet RSS feeds leave <link> empty and put the bare info hash in <guid>.
+                magnet_from_info_hash(&entry.id)
             })
     }
 
@@ -422,6 +445,8 @@ impl RssMonitor {
         category: Option<&str>,
     ) -> anyhow::Result<Option<usize>> {
         use std::borrow::Cow;
+
+        let url = url.trim();
 
         // Feed-supplied links are untrusted; refuse file:// and other local schemes.
         crate::safe_fetch::check_remote_add_url(url)?;
@@ -463,6 +488,32 @@ fn file_url_to_path(url: &str) -> anyhow::Result<PathBuf> {
     parsed
         .to_file_path()
         .map_err(|_| anyhow::anyhow!("file URL cannot be converted to a local path: {url:?}"))
+}
+
+/// Build a magnet URI from a bare 32-char base32 or 40-char hex info hash.
+fn magnet_from_info_hash(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let is_base32 = trimmed.len() == 32
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || (b'2'..=b'7').contains(&b));
+    let is_hex = trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_base32 || is_hex).then(|| format!("magnet:?xt=urn:btih:{trimmed}"))
+}
+
+/// Extract exact byte length (`xl=`) from a magnet URI, if present.
+fn extract_magnet_size(url: &str) -> Option<u64> {
+    let trimmed = url.trim();
+    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("magnet:") {
+        return None;
+    }
+    let query = trimmed.split_once('?')?.1;
+    query.split('&').find_map(|param| {
+        let (key, value) = param.split_once('=')?;
+        key.eq_ignore_ascii_case("xl")
+            .then(|| value.parse::<u64>().ok())
+            .flatten()
+    })
 }
 
 #[cfg(test)]
@@ -688,5 +739,48 @@ mod tests {
         assert!(tokio::time::timeout(quiet, rx.recv()).await.is_err());
 
         handle.abort();
+    }
+
+    #[test]
+    fn extract_torrent_url_trims_magnet_and_handles_guid_fallback() {
+        let mut entry = feed_rs::model::Entry::default();
+        entry.links.push(feed_rs::model::Link {
+            href: "\n  magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&xl=123456\n".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            RssMonitor::extract_torrent_url(&entry).as_deref(),
+            Some("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&xl=123456")
+        );
+
+        let mut empty_link = feed_rs::model::Entry::default();
+        empty_link.id = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".to_string();
+        empty_link.links.push(feed_rs::model::Link {
+            href: "  \n  ".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            RssMonitor::extract_torrent_url(&empty_link).as_deref(),
+            Some("magnet:?xt=urn:btih:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
+        );
+
+        let mut non_hash = feed_rs::model::Entry::default();
+        non_hash.id = "https://example.com/item/1".to_string();
+        assert_eq!(RssMonitor::extract_torrent_url(&non_hash), None);
+    }
+
+    #[test]
+    fn extract_magnet_size_reads_xl_param() {
+        assert_eq!(
+            extract_magnet_size(
+                "magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&dn=Example&xl=987654321&tr=udp%3A%2F%2Fexample.com"
+            ),
+            Some(987_654_321)
+        );
+        assert_eq!(
+            extract_magnet_size("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            None
+        );
+        assert_eq!(extract_magnet_size("https://example.com/file.torrent?xl=42"), None);
     }
 }

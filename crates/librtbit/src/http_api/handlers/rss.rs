@@ -163,7 +163,9 @@ pub async fn h_rss_item_download(
 
     let url = item
         .url
-        .as_ref()
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
         .ok_or_else(|| ApiError::from(anyhow::anyhow!("No download URL for this item")))?;
 
     // The link came from a feed, so it is untrusted: no file:// and the like.
@@ -182,7 +184,7 @@ pub async fn h_rss_item_download(
     state
         .api
         .session()
-        .add_torrent(AddTorrent::Url(Cow::Owned(url.clone())), Some(opts))
+        .add_torrent(AddTorrent::Url(Cow::Owned(url.to_string())), Some(opts))
         .await
         .map_err(|e| ApiError::from(anyhow::anyhow!("Failed to add torrent: {:#}", e)))?;
 
@@ -529,7 +531,7 @@ pub async fn h_rss_series_catch_up(
             skipped += 1;
             continue;
         }
-        let Some(ref url) = entry.item.url else {
+        let Some(url) = entry.item.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
             skipped += 1;
             continue;
         };
@@ -546,7 +548,7 @@ pub async fn h_rss_series_catch_up(
         match state
             .api
             .session()
-            .add_torrent(AddTorrent::Url(Cow::Owned(url.clone())), Some(opts))
+            .add_torrent(AddTorrent::Url(Cow::Owned(url.to_string())), Some(opts))
             .await
         {
             Ok(response) => {
