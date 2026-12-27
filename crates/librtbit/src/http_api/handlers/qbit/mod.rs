@@ -299,6 +299,8 @@ struct QbitTorrentInfo {
     uploaded: u64,
     uploaded_session: u64,
     upspeed: u64,
+    private: bool,
+    popularity: f64,
 }
 
 #[derive(Serialize)]
