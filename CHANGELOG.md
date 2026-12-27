@@ -9,6 +9,11 @@ upgrade notes in each release describe what to back up and check.
 
 ## [Unreleased]
 
+### Fixed
+
+- RSS feeds are fetched with a `User-Agent` and `Accept` header, and a feed host with several addresses is tried at all of them instead of only the last.
+- Adding or editing an RSS feed polls it straight away. Other feeds keep their own poll intervals.
+
 ## [0.2.0-beta.11] - 2026-12-25
 
 ### Fixed

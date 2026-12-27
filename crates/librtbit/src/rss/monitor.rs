@@ -1,7 +1,8 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc, time::Duration};
 
 use jiff::Timestamp;
 use parking_lot::Mutex;
+use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::config::RssFeedConfig;
@@ -32,57 +33,71 @@ impl RssMonitor {
         }
     }
 
-    /// Returns a handle that wakes the monitor loop immediately to poll feeds.
+    /// Returns a handle that wakes the monitor loop so it sees feed changes
+    /// immediately.
     pub fn notify_handle(&self) -> Arc<tokio::sync::Notify> {
         self.notify.clone()
     }
 
-    /// Run the monitor loop forever, polling feeds at their configured intervals
-    /// or immediately when notified via [`Self::notify_handle`].
+    /// Run the monitor loop forever, polling each feed at its configured
+    /// interval. A feed that was added or changed is polled as soon as the
+    /// loop is woken through [`Self::notify_handle`].
     pub async fn run(self) {
         info!("Starting RSS monitor");
 
         let client = pinned_client().expect("Failed to create HTTP client");
+        let (monitor, client) = (&self, &client);
+        self.schedule(|feed| async move { monitor.check_feed(client, &feed).await })
+            .await;
+    }
+
+    /// The loop behind [`Self::run`], with the feed check passed in.
+    async fn schedule<F>(&self, check: impl Fn(RssFeedConfig) -> F)
+    where
+        F: Future<Output = anyhow::Result<()>>,
+    {
+        // What each feed looked like when it was last polled, and when.
+        let mut polled: HashMap<String, (RssFeedConfig, Instant)> = HashMap::new();
 
         loop {
             // Load feeds from the database each iteration so API changes are picked up
-            let feeds = {
+            let mut feeds = {
                 let db = self.db.lock();
                 db.feed_list().unwrap_or_default()
             };
-
-            if feeds.is_empty() {
-                // No feeds configured, sleep until woken or check again
-                tokio::select! {
-                    () = tokio::time::sleep(tokio::time::Duration::from_secs(60)) => {}
-                    () = self.notify.notified() => {}
-                }
-                continue;
-            }
+            feeds.retain(|f| f.enabled);
+            // Forget removed and disabled feeds, so they poll at once if they return.
+            polled.retain(|name, _| feeds.iter().any(|f| &f.name == name));
 
             for feed in &feeds {
-                if !feed.enabled {
+                let due = polled.get(&feed.name).is_none_or(|(seen, at)| {
+                    seen != feed || at.elapsed() >= Duration::from_secs(feed.poll_interval_secs)
+                });
+                if !due {
                     continue;
                 }
 
-                if let Err(e) = self.check_feed(&client, feed).await {
+                if let Err(e) = check(feed.clone()).await {
                     warn!(feed = %feed.name, error = %e, "RSS feed check failed");
                 }
+                polled.insert(feed.name.clone(), (feed.clone(), Instant::now()));
             }
 
             // Prune old items based on config
             self.prune_items();
 
-            // Use the minimum poll interval across all enabled feeds, defaulting to 15 min
-            let interval = feeds
-                .iter()
-                .filter(|f| f.enabled)
-                .map(|f| f.poll_interval_secs)
+            // Sleep until the next feed is due, or check again in a minute when
+            // there is none.
+            let wait = polled
+                .values()
+                .map(|(feed, at)| {
+                    Duration::from_secs(feed.poll_interval_secs).saturating_sub(at.elapsed())
+                })
                 .min()
-                .unwrap_or(900);
+                .unwrap_or(Duration::from_secs(60));
 
             tokio::select! {
-                () = tokio::time::sleep(tokio::time::Duration::from_secs(interval)) => {}
+                () = tokio::time::sleep(wait) => {}
                 () = self.notify.notified() => {}
             }
         }
@@ -571,7 +586,7 @@ mod tests {
 
     #[cfg(feature = "http-api")]
     #[tokio::test]
-    async fn notify_handle_wakes_monitor_immediately() {
+    async fn waking_the_monitor_polls_only_new_or_changed_feeds() {
         let dir = tempfile::tempdir().unwrap();
         let session =
             crate::http_api::handlers::remote_add_guard_tests::session_in(dir.path()).await;
@@ -584,16 +599,57 @@ mod tests {
         let db = Arc::new(Mutex::new(
             RssDatabase::open(&dir.path().join("rss.db")).unwrap(),
         ));
-        let monitor = RssMonitor::new(db, api, Some(500));
+        let monitor = RssMonitor::new(db.clone(), api, Some(500));
         let notify = monitor.notify_handle();
-        let handle = tokio::spawn(async move { monitor.run().await });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let handle = tokio::spawn(async move {
+            monitor
+                .schedule(|feed| {
+                    let tx = tx.clone();
+                    async move {
+                        tx.send(feed.name)?;
+                        Ok(())
+                    }
+                })
+                .await
+        });
+        // Far shorter than the loop's own 60 s and hourly sleeps, so a poll
+        // seen in time can only come from the wake-up.
+        let soon = Duration::from_secs(5);
+        let quiet = Duration::from_millis(200);
+        let feed = |name: &str, url: &str| RssFeedConfig {
+            name: name.into(),
+            url: url.into(),
+            poll_interval_secs: 3600,
+            category: None,
+            filter_regex: None,
+            enabled: true,
+            auto_download: false,
+        };
+        let save = |config: RssFeedConfig| {
+            db.lock().feed_upsert(&config).unwrap();
+            notify.notify_one();
+        };
 
-        // Wait briefly so the monitor enters its initial 60s empty-feed sleep,
-        // then ensure notify wakes it well within 1s without panicking.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        notify.notify_one();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(!handle.is_finished());
+        // Let the monitor go to sleep with no feeds.
+        assert!(tokio::time::timeout(quiet, rx.recv()).await.is_err());
+
+        save(feed("a", "https://example.invalid/a.xml"));
+        let polled = tokio::time::timeout(soon, rx.recv()).await.unwrap();
+        assert_eq!(polled.as_deref(), Some("a"));
+
+        // Adding a second feed polls it, and not the first one again.
+        save(feed("b", "https://example.invalid/b.xml"));
+        let polled = tokio::time::timeout(soon, rx.recv()).await.unwrap();
+        assert_eq!(polled.as_deref(), Some("b"));
+        assert!(tokio::time::timeout(quiet, rx.recv()).await.is_err());
+
+        // So does editing one.
+        save(feed("a", "https://example.invalid/a2.xml"));
+        let polled = tokio::time::timeout(soon, rx.recv()).await.unwrap();
+        assert_eq!(polled.as_deref(), Some("a"));
+        assert!(tokio::time::timeout(quiet, rx.recv()).await.is_err());
+
         handle.abort();
     }
 }

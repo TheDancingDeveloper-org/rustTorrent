@@ -175,6 +175,18 @@ async fn vet_host(url: &Url) -> anyhow::Result<(String, u16, Vec<IpAddr>)> {
     Ok((host, port, addrs))
 }
 
+/// A client that connects to `host` only at the vetted `addrs`, trying each.
+fn pinned_builder(host: &str, port: u16, addrs: &[IpAddr]) -> reqwest::ClientBuilder {
+    let socket_addrs: Vec<SocketAddr> = addrs.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+    Client::builder()
+        // Resolve-pinning only protects direct connections. Never let an
+        // environment proxy route around the vetted destination.
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        // One call with every address: `resolve` per address keeps only the last.
+        .resolve_to_addrs(host, &socket_addrs)
+}
+
 /// Send a GET following at most `limits.max_redirects` checked redirects.
 pub async fn get(url: &str, limits: &FetchLimits) -> anyhow::Result<Response> {
     get_with_cookie(url, limits, None).await
@@ -205,16 +217,10 @@ pub async fn get_with_headers(
     let origin_host = current.host_str().map(str::to_owned);
     for _ in 0..=limits.max_redirects {
         let (host, port, addrs) = vet_host(&current).await?;
-        let mut builder = Client::builder()
+        let client = pinned_builder(&host, port, &addrs)
             .timeout(limits.timeout)
-            // Resolve-pinning only protects direct connections. Never let an
-            // environment proxy route around the vetted destination.
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none());
-        let socket_addrs: Vec<SocketAddr> =
-            addrs.into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
-        builder = builder.resolve_to_addrs(&host, &socket_addrs);
-        let mut request = builder.build()?.get(current.clone());
+            .build()?;
+        let mut request = client.get(current.clone());
         if current.host_str().map(str::to_owned) == origin_host {
             for (k, v) in headers {
                 request = request.header(k.as_str(), v.as_str());
@@ -294,6 +300,32 @@ pub async fn fetch_bytes_with_cookie(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pinned_client_tries_every_vetted_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 1024]).await;
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        // Only the first address is listening, so keeping just the last one fails.
+        let addrs = ["127.0.0.1".parse().unwrap(), "::1".parse().unwrap()];
+        let response = pinned_builder("pinned.invalid", port, &addrs)
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap()
+            .get(format!("http://pinned.invalid:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 204);
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
