@@ -5,8 +5,7 @@ import {
   BsTrash,
   BsDownload,
   BsCheckCircleFill,
-  BsRss,
-  BsFilter,
+  BsBell,
 } from "react-icons/bs";
 import { RssAPI } from "../http-api";
 import { formatDuration } from "../helper/formatDuration.js";
@@ -15,6 +14,8 @@ import { useErrorStore } from "../stores/errorStore";
 import {
   RssFeedConfig,
   RssItem,
+  RssNotificationKind,
+  RssNotificationTarget,
   RssRule,
   RssRuleEpisode,
   RssSeries,
@@ -1020,10 +1021,255 @@ const SeriesMatchesModal: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
+// Notification Modal (Webhook, Pushover, Pushbullet)
+// ---------------------------------------------------------------------------
+
+const NOTIFICATION_KIND_LABELS: Record<RssNotificationKind, string> = {
+  webhook: "Webhook",
+  pushover: "Pushover",
+  pushbullet: "Pushbullet",
+};
+
+const notificationSummary = (target: RssNotificationTarget): string => {
+  switch (target.kind) {
+    case "webhook":
+      return target.url || "-";
+    case "pushover":
+      return target.pushover_user_key
+        ? `User: ${target.pushover_user_key}`
+        : "-";
+    case "pushbullet":
+      return target.has_pushbullet_token ? "Access token saved" : "-";
+  }
+};
+
+const NotificationModal: React.FC<{
+  isOpen: boolean;
+  onClose: () => void;
+  target?: RssNotificationTarget | null;
+  onSaved: () => void;
+}> = ({ isOpen, onClose, target, onSaved }) => {
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<RssNotificationKind>("webhook");
+  const [enabled, setEnabled] = useState(true);
+  const [url, setUrl] = useState("");
+  const [pushoverUserKey, setPushoverUserKey] = useState("");
+  const [pushoverApiToken, setPushoverApiToken] = useState("");
+  const [pushbulletToken, setPushbulletToken] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (target) {
+      setName(target.name);
+      setKind(target.kind);
+      setEnabled(target.enabled);
+      setUrl(target.url ?? "");
+      setPushoverUserKey(target.pushover_user_key ?? "");
+      setPushoverApiToken("");
+      setPushbulletToken("");
+    } else {
+      setName("");
+      setKind("webhook");
+      setEnabled(true);
+      setUrl("");
+      setPushoverUserKey("");
+      setPushoverApiToken("");
+      setPushbulletToken("");
+    }
+    setError(null);
+  }, [target, isOpen]);
+
+  if (!isOpen) return null;
+
+  const handleSave = async () => {
+    if (!name.trim()) {
+      setError("Name is required");
+      return;
+    }
+    if (kind === "webhook" && !url.trim()) {
+      setError("Webhook URL is required");
+      return;
+    }
+    if (kind === "pushover") {
+      if (!pushoverUserKey.trim()) {
+        setError("Pushover user key is required");
+        return;
+      }
+      if (!target?.has_pushover_api_token && !pushoverApiToken.trim()) {
+        setError("Pushover API token is required");
+        return;
+      }
+    }
+    if (
+      kind === "pushbullet" &&
+      !target?.has_pushbullet_token &&
+      !pushbulletToken.trim()
+    ) {
+      setError("Pushbullet access token is required");
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      const body = {
+        name: name.trim(),
+        kind,
+        enabled,
+        url: kind === "webhook" ? url.trim() || null : null,
+        pushover_user_key:
+          kind === "pushover" ? pushoverUserKey.trim() || null : null,
+        pushover_api_token:
+          kind === "pushover" && pushoverApiToken.trim()
+            ? pushoverApiToken.trim()
+            : null,
+        pushbullet_token:
+          kind === "pushbullet" && pushbulletToken.trim()
+            ? pushbulletToken.trim()
+            : null,
+      };
+      if (target) {
+        await RssAPI.updateNotification(target.id, body);
+      } else {
+        await RssAPI.addNotification(body);
+      }
+      onSaved();
+      onClose();
+    } catch (e: any) {
+      setError(e?.text || e?.message || "Failed to save notification target");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+      <div className="bg-surface-raised rounded-lg shadow-xl w-full max-w-md mx-4">
+        <div className="px-4 py-3 border-b border-divider">
+          <h2 className="text-base font-semibold">
+            {target ? "Edit Notification" : "Add Notification"}
+          </h2>
+        </div>
+        <div className="px-4 py-3 space-y-3">
+          {error && (
+            <div className={errorCls} role="alert">
+              {error}
+            </div>
+          )}
+          <div>
+            <label className={labelCls}>Name</label>
+            <input
+              className={inputCls}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. My Phone"
+            />
+          </div>
+          <div>
+            <label className={labelCls}>Provider</label>
+            <select
+              className={inputCls}
+              value={kind}
+              onChange={(e) => setKind(e.target.value as RssNotificationKind)}
+            >
+              <option value="webhook">Webhook (JSON POST)</option>
+              <option value="pushover">Pushover</option>
+              <option value="pushbullet">Pushbullet</option>
+            </select>
+          </div>
+          {kind === "webhook" && (
+            <div>
+              <label className={labelCls}>Webhook URL</label>
+              <input
+                className={inputCls}
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://example.com/hooks/rss"
+              />
+            </div>
+          )}
+          {kind === "pushover" && (
+            <>
+              <div>
+                <label className={labelCls}>User Key</label>
+                <input
+                  className={inputCls}
+                  value={pushoverUserKey}
+                  onChange={(e) => setPushoverUserKey(e.target.value)}
+                  placeholder="Pushover user or group key"
+                />
+              </div>
+              <div>
+                <label className={labelCls}>API Token</label>
+                <input
+                  type="password"
+                  className={inputCls}
+                  value={pushoverApiToken}
+                  onChange={(e) => setPushoverApiToken(e.target.value)}
+                  placeholder={
+                    target?.has_pushover_api_token
+                      ? "Saved (leave blank to keep)"
+                      : "Pushover application API token"
+                  }
+                />
+              </div>
+            </>
+          )}
+          {kind === "pushbullet" && (
+            <div>
+              <label className={labelCls}>Access Token</label>
+              <input
+                type="password"
+                className={inputCls}
+                value={pushbulletToken}
+                onChange={(e) => setPushbulletToken(e.target.value)}
+                placeholder={
+                  target?.has_pushbullet_token
+                    ? "Saved (leave blank to keep)"
+                    : "Pushbullet access token"
+                }
+              />
+            </div>
+          )}
+          <label className="flex items-center gap-1.5 text-sm">
+            <input
+              type="checkbox"
+              checked={enabled}
+              onChange={(e) => setEnabled(e.target.checked)}
+            />
+            Enabled
+          </label>
+          <p className="text-xs text-tertiary">
+            Includes the show name, episode marker (e.g. S01E02), quality,
+            release group, title, and feed name.
+          </p>
+        </div>
+        <div className="flex justify-end gap-2 px-4 py-3 border-t border-divider">
+          <button
+            onClick={onClose}
+            className="px-3 py-1.5 text-sm text-secondary hover:text-text rounded border border-divider cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={handleSave}
+            disabled={saving}
+            className="px-3 py-1.5 text-sm text-white bg-primary hover:bg-primary/90 rounded disabled:opacity-50 cursor-pointer"
+          >
+            {saving ? "Saving..." : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Main RSS Page
 // ---------------------------------------------------------------------------
 
-type RssTab = "items" | "feeds" | "rules" | "series";
+type RssTab = "items" | "feeds" | "rules" | "series" | "notifications";
 
 export const RSSPage: React.FC = () => {
   const feeds = useRssStore((s) => s.feeds);
@@ -1034,6 +1280,8 @@ export const RSSPage: React.FC = () => {
   const setRules = useRssStore((s) => s.setRules);
   const series = useRssStore((s) => s.series);
   const setSeries = useRssStore((s) => s.setSeries);
+  const notifications = useRssStore((s) => s.notifications);
+  const setNotifications = useRssStore((s) => s.setNotifications);
   const selectedFeedFilter = useRssStore((s) => s.selectedFeedFilter);
   const setSelectedFeedFilter = useRssStore((s) => s.setSelectedFeedFilter);
   const loading = useRssStore((s) => s.loading);
@@ -1048,21 +1296,30 @@ export const RSSPage: React.FC = () => {
   const [seriesModalOpen, setSeriesModalOpen] = useState(false);
   const [editingSeries, setEditingSeries] = useState<RssSeries | null>(null);
   const [viewingSeries, setViewingSeries] = useState<RssSeries | null>(null);
+  const [notificationModalOpen, setNotificationModalOpen] = useState(false);
+  const [editingNotification, setEditingNotification] =
+    useState<RssNotificationTarget | null>(null);
+  const [testingNotificationId, setTestingNotificationId] = useState<
+    string | null
+  >(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [feedsRes, itemsRes, rulesRes, seriesRes] = await Promise.all([
-        RssAPI.getFeeds(),
-        RssAPI.getItems(selectedFeedFilter ?? undefined),
-        RssAPI.getRules(),
-        RssAPI.getSeries(),
-      ]);
+      const [feedsRes, itemsRes, rulesRes, seriesRes, notifRes] =
+        await Promise.all([
+          RssAPI.getFeeds(),
+          RssAPI.getItems(selectedFeedFilter ?? undefined),
+          RssAPI.getRules(),
+          RssAPI.getSeries(),
+          RssAPI.getNotifications(),
+        ]);
       setFeeds(feedsRes);
       setItems(itemsRes);
       setRules(rulesRes);
       setSeries(seriesRes);
+      setNotifications(notifRes);
     } catch (e: any) {
       setCloseableError({
         text: "Error loading RSS data",
@@ -1103,6 +1360,26 @@ export const RSSPage: React.FC = () => {
       loadAll();
     } catch (e: any) {
       setCloseableError({ text: "Error deleting series", details: e });
+    }
+  };
+
+  const handleDeleteNotification = async (id: string) => {
+    try {
+      await RssAPI.deleteNotification(id);
+      loadAll();
+    } catch (e: any) {
+      setCloseableError({ text: "Error deleting notification", details: e });
+    }
+  };
+
+  const handleTestNotification = async (id: string) => {
+    setTestingNotificationId(id);
+    try {
+      await RssAPI.testNotification(id);
+    } catch (e: any) {
+      setCloseableError({ text: "Error sending test notification", details: e });
+    } finally {
+      setTestingNotificationId(null);
     }
   };
 
@@ -1149,6 +1426,8 @@ export const RSSPage: React.FC = () => {
   const feedsEmpty = 'No RSS feeds configured. Click "Add Feed" to add one.';
   const rulesEmpty = 'No download rules. Click "Add Rule" to create one.';
   const seriesEmpty = 'No tracked series. Click "Add Series" to track a show.';
+  const notificationsEmpty =
+    'No notifications configured. Click "Add Notification" to add a Webhook, Pushover, or Pushbullet target.';
 
   const itemSize = (item: RssItem) =>
     item.size_bytes > 0 ? formatBytes(item.size_bytes) : "-";
@@ -1258,6 +1537,43 @@ export const RSSPage: React.FC = () => {
     </>
   );
 
+  const notificationActions = (target: RssNotificationTarget) => (
+    <>
+      <button
+        onClick={() => handleTestNotification(target.id)}
+        disabled={testingNotificationId === target.id}
+        className={btnSmCls}
+        title="Send test notification"
+        aria-label={`Test notification ${target.name}`}
+      >
+        {testingNotificationId === target.id ? (
+          <Spinner />
+        ) : (
+          <BsBell className="w-3.5 h-3.5" />
+        )}
+      </button>
+      <button
+        onClick={() => {
+          setEditingNotification(target);
+          setNotificationModalOpen(true);
+        }}
+        className={btnSmCls}
+        title="Edit"
+        aria-label={`Edit notification ${target.name}`}
+      >
+        <BsPencil className="w-3.5 h-3.5" />
+      </button>
+      <button
+        onClick={() => handleDeleteNotification(target.id)}
+        className={`${btnSmCls} hover:text-error`}
+        title="Delete"
+        aria-label={`Delete notification ${target.name}`}
+      >
+        <BsTrash className="w-3.5 h-3.5" />
+      </button>
+    </>
+  );
+
   if (loading && items.length === 0) {
     return (
       <div className="flex justify-center items-center h-full">
@@ -1282,6 +1598,12 @@ export const RSSPage: React.FC = () => {
           </button>
           <button onClick={() => setTab("series")} className={tabCls("series")}>
             Series ({series.length})
+          </button>
+          <button
+            onClick={() => setTab("notifications")}
+            className={tabCls("notifications")}
+          >
+            Notifications ({notifications.length})
           </button>
         </div>
         <div className="flex items-center gap-2">
@@ -1331,6 +1653,17 @@ export const RSSPage: React.FC = () => {
               className="flex items-center gap-1 px-2 py-1 text-xs text-white bg-primary-bg rounded hover:bg-primary-bg-hover cursor-pointer focus-ring"
             >
               <BsPlus className="w-4 h-4" /> Add Series
+            </button>
+          )}
+          {tab === "notifications" && (
+            <button
+              onClick={() => {
+                setEditingNotification(null);
+                setNotificationModalOpen(true);
+              }}
+              className="flex items-center gap-1 px-2 py-1 text-xs text-white bg-primary-bg rounded hover:bg-primary-bg-hover cursor-pointer focus-ring"
+            >
+              <BsPlus className="w-4 h-4" /> Add Notification
             </button>
           )}
         </div>
@@ -1626,6 +1959,66 @@ export const RSSPage: React.FC = () => {
             </StackedList>
           </>
         )}
+
+        {tab === "notifications" && (
+          <>
+            <table className="w-full hidden sm:table">
+              <thead className="sticky top-0 bg-surface-raised z-10">
+                <tr className="border-b border-divider">
+                  <th className={thCls}>Name</th>
+                  <th className={thCls}>Provider</th>
+                  <th className={`${thCls} hidden md:table-cell`}>Target</th>
+                  <th className={thCls}>Status</th>
+                  <th className={thCls} style={{ width: 110 }}></th>
+                </tr>
+              </thead>
+              <tbody>
+                {notifications.map((target) => (
+                  <tr
+                    key={target.id}
+                    className="border-b border-divider hover:bg-surface/50"
+                  >
+                    <td className={`${tdCls} font-medium`}>{target.name}</td>
+                    <td className={`${tdCls} text-secondary`}>
+                      {NOTIFICATION_KIND_LABELS[target.kind]}
+                    </td>
+                    <td
+                      className={`${tdCls} hidden md:table-cell text-secondary max-w-xs truncate`}
+                      title={notificationSummary(target)}
+                    >
+                      {notificationSummary(target)}
+                    </td>
+                    <td className={tdCls}>{enabledBadge(target.enabled)}</td>
+                    <td className={`${tdCls} flex gap-1`}>
+                      {notificationActions(target)}
+                    </td>
+                  </tr>
+                ))}
+                {notifications.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className={emptyCls}>
+                      {notificationsEmpty}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+            <StackedList label="RSS notifications" empty={notificationsEmpty}>
+              {notifications.map((target) => (
+                <StackedRow
+                  key={target.id}
+                  title={target.name}
+                  meta={[
+                    NOTIFICATION_KIND_LABELS[target.kind],
+                    notificationSummary(target),
+                  ]}
+                  status={enabledBadge(target.enabled)}
+                  actions={notificationActions(target)}
+                />
+              ))}
+            </StackedList>
+          </>
+        )}
       </div>
 
       {/* Modals */}
@@ -1657,6 +2050,12 @@ export const RSSPage: React.FC = () => {
           setSeriesModalOpen(true);
         }}
         onUpdated={loadAll}
+      />
+      <NotificationModal
+        isOpen={notificationModalOpen}
+        onClose={() => setNotificationModalOpen(false)}
+        target={editingNotification}
+        onSaved={loadAll}
       />
     </div>
   );

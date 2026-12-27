@@ -220,6 +220,26 @@ impl RssDatabase {
             tx.commit()?;
         }
 
+        // Outbound notification targets (Webhook, Pushover, Pushbullet).
+        if version < 7 {
+            info!("Applying RSS database migration v7");
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS rss_notifications (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    config_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                );
+
+                UPDATE schema_version SET version = 7;
+                ",
+            )?;
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -805,6 +825,98 @@ impl RssDatabase {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    // -----------------------------------------------------------------------
+    // Outbound notification targets (Webhook, Pushover, Pushbullet)
+    // -----------------------------------------------------------------------
+
+    /// Insert a new notification target.
+    pub fn notification_insert(
+        &self,
+        target: &super::notify::NotificationTarget,
+    ) -> anyhow::Result<()> {
+        let config_json = serde_json::to_string(target)?;
+        self.conn.execute(
+            "INSERT INTO rss_notifications (id, name, kind, config_json, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                target.id,
+                target.name,
+                target.kind.as_str(),
+                config_json,
+                target.enabled as i32,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List all stored notification targets ordered by name.
+    pub fn notification_list(&self) -> anyhow::Result<Vec<super::notify::NotificationTarget>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, kind, config_json, enabled
+             FROM rss_notifications ORDER BY name ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let name: String = row.get(1)?;
+                let kind_str: String = row.get(2)?;
+                let config_json: String = row.get(3)?;
+                let enabled: bool = row.get::<_, i32>(4)? != 0;
+                let mut target: super::notify::NotificationTarget =
+                    serde_json::from_str(&config_json).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            3,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?;
+                target.id = id;
+                target.name = name;
+                if let Ok(kind) = super::notify::NotificationKind::from_db(&kind_str) {
+                    target.kind = kind;
+                }
+                target.enabled = enabled;
+                Ok(target)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Fetch one notification target by id, if it exists.
+    pub fn notification_get(
+        &self,
+        id: &str,
+    ) -> anyhow::Result<Option<super::notify::NotificationTarget>> {
+        let mut list = self.notification_list()?;
+        Ok(list.drain(..).find(|t| t.id == id))
+    }
+
+    /// Update an existing notification target.
+    pub fn notification_update(
+        &self,
+        target: &super::notify::NotificationTarget,
+    ) -> anyhow::Result<()> {
+        let config_json = serde_json::to_string(target)?;
+        self.conn.execute(
+            "UPDATE rss_notifications SET name=?2, kind=?3, config_json=?4, enabled=?5
+             WHERE id=?1",
+            params![
+                target.id,
+                target.name,
+                target.kind.as_str(),
+                config_json,
+                target.enabled as i32,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Delete a notification target by id.
+    pub fn notification_delete(&self, id: &str) -> anyhow::Result<()> {
+        self.conn.execute("DELETE FROM rss_notifications WHERE id=?1", params![id])?;
+        Ok(())
     }
 }
 

@@ -539,6 +539,31 @@ export interface RssSeriesCatchUpResult {
   errors: string[];
 }
 
+/** Outbound notification provider for RSS episode downloads. */
+export type RssNotificationKind = "webhook" | "pushover" | "pushbullet";
+
+/** Redacted view returned by `GET /rss/notifications`. */
+export interface RssNotificationTarget {
+  id: string;
+  name: string;
+  kind: RssNotificationKind;
+  enabled: boolean;
+  url: string | null;
+  pushover_user_key: string | null;
+  has_pushover_api_token: boolean;
+  has_pushbullet_token: boolean;
+}
+
+export interface RssNotificationBody {
+  name: string;
+  kind: RssNotificationKind;
+  enabled: boolean;
+  url?: string | null;
+  pushover_user_key?: string | null;
+  pushover_api_token?: string | null;
+  pushbullet_token?: string | null;
+}
+
 export interface RssSettings {
   rss_history_limit: number;
 }
