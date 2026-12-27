@@ -214,6 +214,11 @@ pub(super) fn build_torrent_info(
     };
 
     QbitTorrentInfo {
+        private: handle
+            .with_metadata(|m| m.info.info().private)
+            .unwrap_or(false),
+        // Not tracked.
+        popularity: 0.0,
         added_on,
         amount_left: stats.total_bytes.saturating_sub(stats.progress_bytes),
         auto_tmm: handle

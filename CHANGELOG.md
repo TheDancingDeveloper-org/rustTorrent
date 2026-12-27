@@ -11,6 +11,7 @@ upgrade notes in each release describe what to back up and check.
 
 ### Fixed
 
+- qBittorrent apps such as qBitController and Captain qBit list torrents again: `sync/maindata` now includes the `server_state` fields they require, and torrents report `private` and `popularity`.
 - RSS feeds are fetched with a `User-Agent` and `Accept` header, and a feed host with several addresses is tried at all of them instead of only the last.
 - Adding or editing an RSS feed polls it straight away. Other feeds keep their own poll intervals.
 

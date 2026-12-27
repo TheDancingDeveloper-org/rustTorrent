@@ -499,21 +499,8 @@
         "missing_fields": [
           "torrents.*.comment",
           "torrents.*.has_metadata",
-          "torrents.*.popularity",
-          "torrents.*.private",
           "torrents.*.reannounce",
-          "torrents.*.root_path",
-          "server_state.alltime_dl",
-          "server_state.alltime_ul",
-          "server_state.average_time_queue",
-          "server_state.queued_io_jobs",
-          "server_state.read_cache_hits",
-          "server_state.read_cache_overload",
-          "server_state.total_buffers_size",
-          "server_state.total_peer_connections",
-          "server_state.total_queued_size",
-          "server_state.total_wasted_session",
-          "server_state.write_cache_overload"
+          "torrents.*.root_path"
         ]
       }
     },
@@ -907,8 +894,6 @@
         "missing_fields": [
           "*.comment",
           "*.has_metadata",
-          "*.popularity",
-          "*.private",
           "*.reannounce",
           "*.root_path"
         ]
