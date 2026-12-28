@@ -1701,6 +1701,17 @@ fn describe_auth(basic_auth_user: Option<&str>, web_ui_url: &str) -> String {
     }
 }
 
+/// Resolve the authenticated username for the startup banner from static basic auth or the
+/// persistent credential store.
+fn banner_auth_user(
+    basic_auth: Option<&(String, String)>,
+    credential_store: Option<&CredentialStore>,
+) -> Option<String> {
+    basic_auth
+        .map(|(user, _)| user.clone())
+        .or_else(|| credential_store.and_then(|store| store.username()))
+}
+
 /// Log the startup banner: where the web UI is, whether auth is set up, and where state and
 /// downloads live. Each line is a separate info event so it greps cleanly.
 fn log_startup_banner(listen_addr: SocketAddr, basic_auth_user: Option<&str>, info: &StartupInfo) {
@@ -1944,10 +1955,10 @@ async fn start_http_api(
 
     let listen_addr = listener.bind_addr();
     http_api_opts.web_ui_port = Some(listen_addr.port());
-    let basic_auth_user = http_api_opts
-        .basic_auth
-        .as_ref()
-        .map(|(user, _)| user.clone());
+    let basic_auth_user = banner_auth_user(
+        http_api_opts.basic_auth.as_ref(),
+        http_api_opts.credential_store.as_deref(),
+    );
     log_startup_banner(listen_addr, basic_auth_user.as_deref(), &startup);
     let http_api = HttpApi::new(api, Some(http_api_opts));
 
@@ -2284,6 +2295,27 @@ mod tests {
         let unset = crate::describe_auth(None, url);
         assert!(unset.starts_with("not set up"), "{unset}");
         assert!(unset.contains(url), "{unset}");
+    }
+
+    #[test]
+    fn banner_auth_user_uses_credential_store_when_basic_auth_is_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            librtbit::http_api::auth::CredentialStore::load(dir.path().to_path_buf()).unwrap();
+        assert_eq!(crate::banner_auth_user(None, Some(&store)), None);
+
+        store.set_credentials("alice", "s3cr3t-password").unwrap();
+        assert_eq!(
+            crate::banner_auth_user(None, Some(&store)).as_deref(),
+            Some("alice")
+        );
+
+        let basic = ("bob".to_owned(), "pw".to_owned());
+        assert_eq!(
+            crate::banner_auth_user(Some(&basic), Some(&store)).as_deref(),
+            Some("bob")
+        );
+        assert_eq!(crate::banner_auth_user(None, None), None);
     }
 
     #[test]
