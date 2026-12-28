@@ -125,6 +125,9 @@ test("keeps the delete modal open when toggling delete downloaded files from the
 
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
+  await expect(
+    page.getByRole("menu", { name: "Torrent actions" }),
+  ).toBeHidden();
 });
 
 test("supports configuration and responsive card layout", async ({ page }) => {
