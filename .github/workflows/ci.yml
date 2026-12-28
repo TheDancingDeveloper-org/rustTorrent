@@ -101,6 +101,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: bash scripts/check-repo-hygiene.sh
       - run: bash scripts/test-publish.sh
+      - run: bash scripts/test-runner-policy.sh
       - run: bash packaging/scripts/test-render.sh
       - run: bash packaging/scripts/tests/verify-release-guard.sh
       - run: python3 scripts/test_import_qbit.py
