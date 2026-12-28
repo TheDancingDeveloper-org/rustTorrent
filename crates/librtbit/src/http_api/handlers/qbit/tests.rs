@@ -3837,3 +3837,193 @@ async fn a_failed_move_is_reported_and_keeps_the_data() {
         .unwrap();
     assert_eq!(handle.stats().move_error, None);
 }
+
+/// Wait for the torrent's storage move to end.
+async fn wait_for_move(handle: &crate::torrent_state::ManagedTorrentHandle) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while handle.stats().moving.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn deleting_during_a_move_does_not_bring_the_torrent_back() {
+    let output = tempfile::TempDir::new().unwrap();
+    let persistence = tempfile::TempDir::new().unwrap();
+    let session = Session::new_with_opts(
+        output.path().to_owned(),
+        SessionOptions {
+            disable_dht: true,
+            disable_local_service_discovery: true,
+            persistence: Some(crate::SessionPersistenceConfig::Json {
+                folder: Some(persistence.path().to_owned()),
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    std::fs::write(output.path().join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, output.path(), true, Vec::new()).await;
+    let id = handle.id();
+    session
+        .force_copy_fallback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    session
+        .move_torrent(&handle, output.path().join("dest"))
+        .await
+        .unwrap();
+
+    let during_move = session.delete(id.into(), false).await;
+    wait_for_move(&handle).await;
+    if during_move.is_err() {
+        session.delete(id.into(), false).await.unwrap();
+    }
+    session.stop().await;
+
+    let store = crate::session_persistence::json::JsonSessionPersistenceStore::new(
+        persistence.path().to_owned(),
+        BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap();
+    assert!(
+        crate::session_persistence::SessionPersistenceStore::get(&store, id)
+            .await
+            .is_err(),
+        "the deleted torrent was written back"
+    );
+    assert!(during_move.is_err(), "delete is refused while a move runs");
+}
+
+#[tokio::test]
+async fn a_torrent_being_checked_is_not_moved() {
+    let (_state, session, output) = qbit_state().await;
+    let data = output.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
+    let torrent = create_test_torrent(&data).await;
+    // Hold every check slot, so the torrent stays in its initial check.
+    let slots = session.concurrent_initialize_semaphore.clone();
+    let held = slots
+        .clone()
+        .acquire_many_owned(u32::try_from(slots.available_permits()).unwrap())
+        .await
+        .unwrap();
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent),
+            Some(AddTorrentOptions {
+                overwrite: true,
+                output_folder: Some(data.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    let dest = output.path().join("dest");
+
+    // The rename path refuses a torrent that isn't stopped...
+    assert!(session.set_location(&handle, dest.clone()).await.is_err());
+    // ...and so must the copy path, before it copies anything.
+    session
+        .force_copy_fallback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let error = session
+        .set_location(&handle, dest.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("checked and stopped"),
+        "{error:#}"
+    );
+    assert!(!dest.exists());
+    assert_eq!(handle.output_folder(), data);
+    drop(held);
+}
+
+#[tokio::test]
+async fn a_move_survives_its_caller_going_away() {
+    use futures::FutureExt;
+    let (_state, session, output) = qbit_state().await;
+    let data = output.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("payload.bin"), vec![0x71; 48 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, &data, false, Vec::new()).await;
+    let rel = handle
+        .with_metadata(|m| m.file_infos[0].relative_filename.clone())
+        .unwrap();
+
+    // A rename, as a dropped HTTP request would leave it.
+    let renamed = output.path().join("renamed");
+    assert!(
+        session
+            .move_torrent(&handle, renamed.clone())
+            .now_or_never()
+            .is_none()
+    );
+    wait_for_move(&handle).await;
+    assert_eq!(handle.output_folder(), renamed);
+    assert!(renamed.join(&rel).exists());
+    assert!(!handle.is_paused());
+
+    // A copy (what a rename between bind mounts turns into).
+    session
+        .force_copy_fallback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let copied = output.path().join("copied");
+    assert!(
+        session
+            .set_location(&handle, copied.clone())
+            .now_or_never()
+            .is_none()
+    );
+    wait_for_move(&handle).await;
+    assert_eq!(handle.output_folder(), copied);
+    assert!(copied.join(&rel).exists());
+    assert!(!renamed.join(&rel).exists());
+    assert!(!handle.is_paused());
+}
+
+#[tokio::test]
+async fn pausing_a_moving_torrent_keeps_its_queue_flags() {
+    let (_state, session, output) = qbit_state().await;
+    std::fs::write(output.path().join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, output.path(), true, Vec::new()).await;
+    handle
+        .shared()
+        .queued
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    *handle.shared().move_progress.lock() = Some(Default::default());
+
+    assert!(session.pause(&handle).await.is_err());
+    assert!(handle.is_queued());
+}
+
+#[tokio::test]
+async fn set_save_path_rejects_a_folder_outside_the_download_roots() {
+    use crate::http_api::handlers::torrents::{SetTorrentSavePathRequest, h_set_torrent_save_path};
+    let (state, session, output) = qbit_state().await;
+    std::fs::write(output.path().join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, output.path(), true, Vec::new()).await;
+    let elsewhere = tempfile::TempDir::new().unwrap();
+
+    for folder in [elsewhere.path().to_owned(), output.path().join("../escape")] {
+        let result = h_set_torrent_save_path(
+            axum::extract::State(state.api_state.clone()),
+            axum::extract::Path(crate::api::TorrentIdOrHash::Id(handle.id())),
+            axum::Json(SetTorrentSavePathRequest {
+                path: folder.to_string_lossy().into_owned(),
+            }),
+        )
+        .await;
+        assert!(result.is_err(), "{folder:?} must be refused");
+    }
+    assert_eq!(handle.output_folder(), output.path());
+    assert!(handle.stats().moving.is_none());
+}
