@@ -183,3 +183,14 @@ test("opens the torrent menu on screen from a card's More actions button", async
   expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width);
   expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height);
 });
+
+test("a decimal Mbps limit can be typed digit by digit", async ({ page }) => {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("tab", { name: "Speed" }).click();
+  await dialog.locator("#speed_limit_unit").selectOption("mbps");
+  const input = dialog.locator("#download_bps");
+  await input.fill("");
+  await input.pressSequentially("10.05");
+  await expect(input).toHaveValue("10.05");
+});

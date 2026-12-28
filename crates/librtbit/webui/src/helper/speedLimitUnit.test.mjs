@@ -26,6 +26,14 @@ test("bpsToDisplayValue converts bytes/s and Mbps accurately", () => {
   assert.equal(bpsToDisplayValue(62_500, "mbps"), "0.5");
 });
 
+test("small and uneven limits survive an Mbps round trip", () => {
+  for (const bps of [1, 50, 63, 1_000_001]) {
+    const shown = bpsToDisplayValue(bps, "mbps");
+    assert.notEqual(shown, "0");
+    assert.equal(displayValueToBps(Number(shown), "mbps"), bps);
+  }
+});
+
 test("displayValueToBps converts bytes/s and Mbps back to integer bytes/s", () => {
   assert.equal(BYTES_PER_MEGABIT, 125_000);
   assert.equal(displayValueToBps(Number.NaN, "bps"), null);
