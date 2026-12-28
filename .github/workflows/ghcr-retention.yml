@@ -1,6 +1,6 @@
 name: GHCR retention policy
 
-# Weekly cleanup of untagged versions of the rusttorrent container package.
+# Manual cleanup of untagged versions of the rusttorrent container package.
 # Uses the workflow GITHUB_TOKEN only (no PAT). The package must grant this
 # repository admin access (package settings -> Manage Actions access).
 #
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       apply:
-        description: Delete the versions (manual runs default to a dry run that only lists them; scheduled runs always delete)
+        description: Delete the versions (default is a dry run that only lists them)
         type: boolean
         default: false
 
@@ -38,7 +38,7 @@ jobs:
       ORG: thedancingdeveloper-org
       PACKAGE: rusttorrent
       KEEP_UNTAGGED: "20"
-      APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+      APPLY: ${{ inputs.apply }}
     steps:
       - name: Plan and apply untagged-version retention
         run: |
