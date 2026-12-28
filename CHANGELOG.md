@@ -15,6 +15,17 @@ upgrade notes in each release describe what to back up and check.
 - RSS feeds are fetched with a `User-Agent` and `Accept` header, and a feed host with several addresses is tried at all of them instead of only the last.
 - Adding or editing an RSS feed polls it straight away. Other feeds keep their own poll intervals.
 - Postgres session storage: fetching a stored torrent by id uses the Postgres `$1` placeholder instead of `?`, so the query no longer fails (#449).
+- RSS no longer crashes on feed titles with non-ASCII characters, and finds season and episode numbers written as `1x02`.
+- The qBittorrent API reports this session's transfers in the `*_session` fields.
+- The web UI shows all-time uploaded bytes and ratio.
+- Restarting with fast resume now runs a full recheck when a sampled piece no longer matches its hash, instead of reporting the corrupted piece as downloaded.
+- The startup banner reports authentication as enabled, with the username, when credentials are stored in `credentials.json`.
+- Adding a `.torrent` by URL works when the URL is exactly 40 characters long, instead of treating it as a magnet hash.
+- The delete dialog opened from the right-click menu stays open when you click inside it.
+
+### Added
+
+- Settings > Speed: download and upload rate limits can be entered in Mbps as well as bytes per second.
 
 ## [0.2.0-beta.11] - 2026-12-25
 
