@@ -115,9 +115,12 @@ export const RtbitWebUI = (props: {
       }
 
       // Determine polling interval based on torrent states
-      // Fast poll (1s) if any torrent is live/initializing, slow poll (5s) otherwise
+      // Fast poll (1s) if any torrent is live/initializing/moving, slow poll (5s) otherwise
       const hasActiveTorrents = response.torrents.some(
-        (t) => t.stats?.state === "live" || t.stats?.state === "initializing",
+        (t) =>
+          t.stats?.state === "live" ||
+          t.stats?.state === "initializing" ||
+          t.stats?.moving != null,
       );
       return hasActiveTorrents ? 1000 : 5000;
     } catch (e) {

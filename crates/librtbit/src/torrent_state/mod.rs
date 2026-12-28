@@ -329,6 +329,8 @@ pub struct ManagedTorrentShared {
     pub(crate) pending_save_path: RwLock<Option<std::path::PathBuf>>,
     /// Progress of an in-flight storage move; `None` when not moving.
     pub(crate) move_progress: parking_lot::Mutex<Option<stats::MoveProgress>>,
+    /// Why the last storage move failed; cleared by the next one. Not persisted.
+    pub(crate) move_error: parking_lot::Mutex<Option<String>>,
 
     /// Live per-tracker announce status (seeds/peers per tracker etc).
     pub tracker_status: Arc<tracker_comms::TrackerStatusRegistry>,
@@ -1169,6 +1171,7 @@ impl ManagedTorrent {
             live: None,
             queued_for_init: None,
             moving: self.shared.move_progress.lock().clone(),
+            move_error: self.shared.move_error.lock().clone(),
         };
 
         self.with_state(|s| {

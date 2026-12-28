@@ -1371,7 +1371,34 @@ pub async fn h_set_torrent_location(
     state
         .api
         .session()
-        .spawn_set_location(&handle, location)
+        .move_torrent(&handle, location)
+        .await
+        .with_status(StatusCode::CONFLICT)?;
+    Ok(axum::Json(crate::api::EmptyJsonResponse::default()))
+}
+
+#[derive(Deserialize)]
+pub struct SetTorrentSavePathRequest {
+    /// The folder to keep the torrent in. A multi-file torrent keeps its own
+    /// subfolder inside it.
+    pub path: String,
+}
+
+pub async fn h_set_torrent_save_path(
+    State(state): State<ApiState>,
+    Path(idx): Path<TorrentIdOrHash>,
+    axum::Json(req): axum::Json<SetTorrentSavePathRequest>,
+) -> Result<impl IntoResponse> {
+    let folder = req.path.trim();
+    if folder.is_empty() {
+        return Err(anyhow::anyhow!("path is required").into());
+    }
+    let folder = PathBuf::from(folder);
+    state.api.validate_download_location(&folder)?;
+    let handle = state.api.mgr_handle(idx)?;
+    let session = state.api.session();
+    session
+        .move_torrent(&handle, session.folder_within(&handle, &folder))
         .await
         .with_status(StatusCode::CONFLICT)?;
     Ok(axum::Json(crate::api::EmptyJsonResponse::default()))

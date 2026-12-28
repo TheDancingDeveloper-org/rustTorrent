@@ -1781,6 +1781,7 @@ impl Session {
                 download_path: RwLock::new(download_path),
                 pending_save_path: RwLock::new(pending_save_path),
                 move_progress: parking_lot::Mutex::new(None),
+                move_error: parking_lot::Mutex::new(None),
                 tracker_status,
                 added_on: opts.added_on.unwrap_or_else(|| {
                     std::time::SystemTime::now()
@@ -2040,6 +2041,7 @@ impl Session {
     }
 
     pub async fn unpause(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+        ensure_not_moving(handle)?;
         if handle
             .shared()
             .share_paused
@@ -2063,7 +2065,8 @@ impl Session {
     /// On one filesystem the files are renamed. Across filesystems they are
     /// copied, checked by size, the storage is re-opened at the new root and
     /// only then are the sources deleted, so no recheck is needed. Progress
-    /// shows in the stats as `moving` while the move runs.
+    /// shows in the stats as `moving` while the move runs, and a failure as
+    /// `move_error` until the next move.
     pub async fn set_location(
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
@@ -2072,28 +2075,85 @@ impl Session {
         if handle.output_folder() == new_root {
             return Ok(());
         }
-        let total_bytes = handle
-            .with_metadata(|m| m.info.lengths().total_length())
-            .unwrap_or_default();
-        {
-            let mut progress = handle.shared().move_progress.lock();
-            if progress.is_some() {
-                bail!("the torrent's storage is already being moved");
-            }
-            *progress = Some(crate::torrent_state::stats::MoveProgress {
-                destination: new_root.clone(),
-                total_bytes,
-                moved_bytes: 0,
-            });
-        }
-        struct ClearProgress<'a>(&'a ManagedTorrentHandle);
-        impl Drop for ClearProgress<'_> {
-            fn drop(&mut self) {
-                *self.0.shared().move_progress.lock() = None;
-            }
-        }
-        let _clear = ClearProgress(handle);
+        let guard = begin_move(handle, &new_root)?;
+        self.run_move(handle, new_root, guard).await
+    }
 
+    /// A move the user asked for. It turns automatic torrent management off,
+    /// so a later category change doesn't move the torrent again. While an
+    /// unfinished torrent waits in its download path only the save path is
+    /// retargeted; otherwise the data moves now to `new_root`, and any
+    /// pending completion move is dropped.
+    ///
+    /// Returns once the move has started when it has to copy across
+    /// filesystems; the copy then runs in the background. A same-filesystem
+    /// move completes before returning.
+    pub async fn move_torrent(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        new_root: PathBuf,
+    ) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        if handle.shared().move_progress.lock().is_some() {
+            bail!("the torrent's storage is already being moved");
+        }
+        let waiting = handle.shared().pending_save_path.read().is_some();
+        if waiting && !handle.stats().finished {
+            *handle.shared().move_error.lock() = None;
+            handle.shared().auto_management.store(false, Relaxed);
+            return self.set_save_path(handle, new_root).await;
+        }
+
+        let current = handle.output_folder();
+        if current == new_root {
+            handle.shared().auto_management.store(false, Relaxed);
+            *handle.shared().move_error.lock() = None;
+            *handle.shared().pending_save_path.write() = None;
+            self.try_update_persistence_metadata(handle).await;
+            return Ok(());
+        }
+
+        let guard = begin_move(handle, &new_root)?;
+        let was_auto = handle.shared().auto_management.swap(false, Relaxed);
+        let background = self.forces_copy() || !same_filesystem(&current, &new_root);
+        let session = self.clone();
+        let handle = handle.clone();
+        let id = handle.id();
+        let finish = async move {
+            let result = session.run_move(&handle, new_root, guard).await;
+            match &result {
+                Ok(()) => {
+                    *handle.shared().pending_save_path.write() = None;
+                }
+                Err(_) => handle.shared().auto_management.store(was_auto, Relaxed),
+            }
+            session.try_update_persistence_metadata(&handle).await;
+            result
+        };
+        if !background {
+            return finish.await;
+        }
+        self.spawn(
+            debug_span!(parent: self.rs(), "move_storage", id),
+            "move_storage",
+            async move {
+                if let Err(e) = finish.await {
+                    error!(id, "error moving torrent storage: {e:#}");
+                }
+                Ok(())
+            },
+        );
+        Ok(())
+    }
+
+    /// The move itself, once [`begin_move`] has claimed the torrent.
+    async fn run_move(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        new_root: PathBuf,
+        _guard: MoveGuard,
+    ) -> anyhow::Result<()> {
         let was_live = handle.live().is_some();
         if was_live {
             handle.pause()?;
@@ -2105,40 +2165,21 @@ impl Session {
                 warn!(?error, "error resuming torrent after moving its files");
             }
         }
-        if result.is_ok() {
-            self.try_update_persistence_metadata(handle).await;
+        match &result {
+            Ok(()) => self.try_update_persistence_metadata(handle).await,
+            Err(e) => *handle.shared().move_error.lock() = Some(format!("{e:#}")),
         }
         result
     }
 
-    /// Like [`Self::set_location`], but returns once the move has started when
-    /// it has to copy across filesystems; the copy then runs in the
-    /// background. A same-filesystem move still completes before returning.
-    pub async fn spawn_set_location(
-        self: &Arc<Self>,
-        handle: &ManagedTorrentHandle,
-        new_root: PathBuf,
-    ) -> anyhow::Result<()> {
-        if handle.shared().move_progress.lock().is_some() {
-            bail!("the torrent's storage is already being moved");
-        }
-        if same_filesystem(&handle.output_folder(), &new_root) {
-            return self.set_location(handle, new_root).await;
-        }
-        let session = self.clone();
-        let handle = handle.clone();
-        let id = handle.id();
-        self.spawn(
-            debug_span!(parent: self.rs(), "move_storage", id),
-            "move_storage",
-            async move {
-                if let Err(e) = session.set_location(&handle, new_root).await {
-                    error!(id, "error moving torrent storage: {e:#}");
-                }
-                Ok(())
-            },
-        );
-        Ok(())
+    /// Tests only: act as if every move crossed filesystems.
+    fn forces_copy(&self) -> bool {
+        #[cfg(test)]
+        return self
+            .force_copy_fallback
+            .load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        false
     }
 
     /// Move a stopped torrent's files to `new_root`: a rename when possible,
@@ -2148,12 +2189,8 @@ impl Session {
         handle: &ManagedTorrentHandle,
         new_root: PathBuf,
     ) -> anyhow::Result<()> {
-        #[cfg(test)]
-        let skip_rename = self
-            .force_copy_fallback
-            .load(std::sync::atomic::Ordering::Relaxed);
-        #[cfg(not(test))]
-        let skip_rename = false;
+        ensure_move_target_free(handle, &new_root).await?;
+        let skip_rename = self.forces_copy();
         if !skip_rename {
             match handle.set_location(new_root.clone()) {
                 Ok(()) => return Ok(()),
@@ -2337,6 +2374,7 @@ impl Session {
         handle: &ManagedTorrentHandle,
         op: impl FnOnce(&ManagedTorrentHandle) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
+        ensure_not_moving(handle)?;
         let was_live = handle.live().is_some();
         if was_live {
             handle.pause()?;
@@ -2358,6 +2396,7 @@ impl Session {
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
     ) -> anyhow::Result<()> {
+        ensure_not_moving(handle)?;
         let resume_after_check = handle.prepare_force_recheck()?;
         let peer_rx = resume_after_check
             .then(|| self.make_peer_rx_managed_torrent(handle, true))
@@ -3154,6 +3193,12 @@ impl Session {
         self.set_location(handle, new_root).await
     }
 
+    /// Where this torrent's files go when the user picks `folder` to keep it
+    /// in: a multi-file torrent keeps its own subfolder.
+    pub fn folder_within(&self, handle: &ManagedTorrentHandle, folder: &Path) -> PathBuf {
+        folder.join(self.torrent_subfolder(handle))
+    }
+
     /// Where automatic torrent management puts this torrent: its category's
     /// save path (else the session's default folder) plus its subfolder.
     fn auto_managed_save_path(&self, handle: &ManagedTorrentHandle) -> PathBuf {
@@ -3257,6 +3302,64 @@ fn is_cross_device(e: &anyhow::Error) -> bool {
         c.downcast_ref::<std::io::Error>()
             .is_some_and(|io| io.kind() == std::io::ErrorKind::CrossesDevices)
     })
+}
+
+/// Clears the torrent's move progress when the move ends, however it ends.
+struct MoveGuard(ManagedTorrentHandle);
+
+impl Drop for MoveGuard {
+    fn drop(&mut self) {
+        *self.0.shared().move_progress.lock() = None;
+    }
+}
+
+/// Claim the torrent for one storage move.
+fn begin_move(handle: &ManagedTorrentHandle, new_root: &Path) -> anyhow::Result<MoveGuard> {
+    let total_bytes = handle
+        .with_metadata(|m| m.info.lengths().total_length())
+        .unwrap_or_default();
+    let mut progress = handle.shared().move_progress.lock();
+    if progress.is_some() {
+        anyhow::bail!("the torrent's storage is already being moved");
+    }
+    *progress = Some(crate::torrent_state::stats::MoveProgress {
+        destination: new_root.to_owned(),
+        total_bytes,
+        moved_bytes: 0,
+    });
+    *handle.shared().move_error.lock() = None;
+    Ok(MoveGuard(handle.clone()))
+}
+
+/// Refuse anything that would write to or rename files a move is working on.
+fn ensure_not_moving(handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+    if handle.shared().move_progress.lock().is_some() {
+        anyhow::bail!("the torrent's storage is being moved");
+    }
+    Ok(())
+}
+
+/// Refuse a move when the destination already holds one of the torrent's
+/// files, finished or partial. Renaming or copying next to such a file would
+/// let a later start adopt it and write over it.
+async fn ensure_move_target_free(
+    handle: &ManagedTorrentHandle,
+    new_root: &Path,
+) -> anyhow::Result<()> {
+    let metadata = handle
+        .metadata
+        .load_full()
+        .context("torrent metadata not loaded")?;
+    for fi in metadata.file_infos.iter().filter(|fi| !fi.attrs.padding) {
+        let dest = new_root.join(&fi.relative_filename);
+        let part = crate::storage::filesystem::part_path(&dest);
+        for candidate in [&dest, &part] {
+            ensure_destination_absent(candidate)
+                .await
+                .with_context(|| format!("cannot move torrent to {new_root:?}"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether `a` and `b` (or their nearest existing ancestors) are on one

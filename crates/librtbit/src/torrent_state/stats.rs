@@ -83,6 +83,9 @@ pub struct TorrentStats {
     /// Set while the torrent's storage is being moved; I/O is paused meanwhile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moving: Option<MoveProgress>,
+    /// Why the last storage move failed. Cleared when another move starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub move_error: Option<String>,
 }
 
 /// Progress of a storage move (`set_location`, category or completion move).

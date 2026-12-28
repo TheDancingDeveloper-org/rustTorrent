@@ -517,6 +517,21 @@ mod tests {
         assert!(file1_path.exists());
     }
 
+    /// BEP 47 padding files have no file on disk; they must not stop a move.
+    #[test]
+    fn move_root_skips_padding_files() {
+        let (mut storage, dir) = make_test_storage(2);
+        storage.opened_files.insert(1, OpenedFile::new_dummy());
+        let new_root = dir.path().join("moved");
+        std::fs::create_dir_all(&new_root).unwrap();
+
+        storage.move_root(&new_root).unwrap();
+
+        assert!(new_root.join("file_0.dat").exists());
+        assert!(new_root.join("file_1.dat").exists());
+        assert!(!dir.path().join("file_0.dat").exists());
+    }
+
     #[test]
     fn test_storage_rename_file_moves_and_keeps_handle_usable() {
         let (storage, dir) = make_test_storage(1);
