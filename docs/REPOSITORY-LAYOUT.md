@@ -52,6 +52,7 @@ repository. `benchv2/` replaces it. Neither is run by CI.
 |------|----------|
 | `README.md` | User overview, quick start and attribution. |
 | `CHANGELOG.md` | Summary of changes by release. |
+| `changes/` | Changelog fragments, one file per pull request, assembled into `CHANGELOG.md` by the release pull request. See [changes/README.md](../changes/README.md). |
 | `docs/releases/` | Full release notes for each tag, one file per tag. The release workflow publishes `docs/releases/<tag>.md` as the GitHub release body. |
 | `docs/ReleaseProcess.md` | How releases are cut and published. |
 | `docs/TESTING.md` | The test layers and how to run them. |

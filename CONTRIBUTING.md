@@ -42,7 +42,9 @@ Playwright browser suite, and the deterministic mock tracker used by the tests.
 - User-facing documentation lives in `README.md`. Keep it accurate for the
   current release; release-specific detail belongs in `CHANGELOG.md` and the
   `docs/releases/<tag>.md` files.
-- Add a `CHANGELOG.md` entry under **Unreleased** for any user-visible change.
+- For any user-visible change, add a changelog fragment under
+  [`changes/`](changes/README.md). Do not edit `CHANGELOG.md` in a feature
+  pull request; the release pull request assembles the fragments.
 - Architecture and design notes live under `docs/`.
 
 ## Code conventions
