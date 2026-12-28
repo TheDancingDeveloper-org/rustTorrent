@@ -36,6 +36,9 @@ export interface RssStore {
     direction: SortToggleDirection,
   ) => void;
 
+  searchQuery: string;
+  setSearchQuery: (query: string) => void;
+
   loading: boolean;
   setLoading: (loading: boolean) => void;
 }
@@ -63,6 +66,9 @@ export const useRssStore = create<RssStore>((set) => ({
   itemsSortDirection: "desc",
   setItemsSort: (column, direction) =>
     set({ itemsSortColumn: column, itemsSortDirection: direction }),
+
+  searchQuery: "",
+  setSearchQuery: (query) => set({ searchQuery: query }),
 
   loading: false,
   setLoading: (loading) => set({ loading }),
