@@ -181,6 +181,14 @@ impl Magnet {
     }
 }
 
+/// Percent-encode a magnet parameter value so that `Magnet::parse` decodes it
+/// back unchanged, even when it contains `&`, `#`, `+` or `%`. A space is
+/// written as `%20` rather than `+`, which not every magnet parser decodes.
+fn write_query_value(f: &mut std::fmt::Formatter<'_>, value: &str) -> core::fmt::Result {
+    url::form_urlencoded::byte_serialize(value.as_bytes())
+        .try_for_each(|s| f.write_str(if s == "+" { "%20" } else { s }))
+}
+
 impl std::fmt::Display for Magnet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "magnet:")?;
@@ -204,9 +212,17 @@ impl std::fmt::Display for Magnet {
             write_ampersand(f)?;
             write!(f, "xt=urn:btmh:1220{}", id32.as_string(),)?;
         }
+        if let Some(name) = &self.name
+            && !name.is_empty()
+        {
+            write_ampersand(f)?;
+            write!(f, "dn=")?;
+            write_query_value(f, name)?;
+        }
         for tracker in self.trackers.iter() {
             write_ampersand(f)?;
-            write!(f, "tr={tracker}")?;
+            write!(f, "tr=")?;
+            write_query_value(f, tracker)?;
         }
         if let Some(select_only) = &self.select_only
             && !select_only.is_empty()
@@ -269,6 +285,24 @@ mod tests {
             &Magnet::from_id20(id20, Default::default(), Some(vec![1, 2, 3])).to_string(),
             "magnet:?xt=urn:btih:a621779b5e3d486e127c3efbca9b6f8d135f52e5&so=1,2,3"
         );
+    }
+
+    #[test]
+    fn test_magnet_to_string_round_trips_trackers_and_name() {
+        let id20 = Id20::from_str("a621779b5e3d486e127c3efbca9b6f8d135f52e5").unwrap();
+        let trackers = vec![
+            "http://tracker.example.com/announce?passkey=abc&uid=7".to_string(),
+            "http://tracker.example.net/announce?key=a+b%2Fc".to_string(),
+            "udp://tracker.example.org:6969/announce#x".to_string(),
+        ];
+        let mut magnet = Magnet::from_id20(id20, trackers.clone(), Some(vec![0, 2]));
+        magnet.name = Some("Café S01 & Extras+Bonus 100%".to_string());
+
+        let parsed = Magnet::parse(&magnet.to_string()).unwrap();
+        assert_eq!(parsed.as_id20(), Some(id20));
+        assert_eq!(parsed.trackers, trackers);
+        assert_eq!(parsed.name, magnet.name);
+        assert_eq!(parsed.get_select_only(), Some(vec![0, 2]));
     }
 
     #[test]
