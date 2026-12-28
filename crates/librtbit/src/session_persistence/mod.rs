@@ -537,6 +537,9 @@ impl RestoredState {
         shared
             .uploaded_bytes_base
             .store(self.uploaded_bytes, std::sync::atomic::Ordering::Relaxed);
+        shared
+            .uploaded_bytes_at_load
+            .store(self.uploaded_bytes, std::sync::atomic::Ordering::Relaxed);
         if let Some(position) = self.queue_position {
             shared
                 .queue_position
