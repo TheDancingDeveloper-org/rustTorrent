@@ -93,15 +93,22 @@ The runner-policy gate only requires a literal `self-hosted` and no dynamic
 ## Fork pull requests
 
 A fork pull request fails `policy` and skips `ci.yml` until a maintainer
-approves one commit of it:
+approves one commit of it. The code will run on self-hosted runners, both on
+the pull request and later in the merge queue (including container and interop
+jobs).
 
-1. Review the head commit, including any change under `.github/`, `ci/`, build
-   scripts and tests. It will run on self-hosted runners.
-2. Approve the waiting workflow runs, then add the `safe-to-test` label.
+1. Review the head commit and note its SHA. Read any change to `.github/`,
+   `ci/`, `Dockerfile*`, build scripts and tests. A fork can edit the workflows
+   themselves, so GitHub's run approval is the real gate.
+2. Add the `safe-to-test` label. Add no other label at the same time.
+3. Check that the new runs are for the SHA you reviewed, then approve them.
+4. Wait for those runs to finish, then land through the merge queue. Never
+   merge directly: skipped checks from earlier runs also count as success.
 
 The label counts only on the event that adds it. After a new push, review again,
-then remove and re-add the label. Adding any other label to a fork pull request
-afterwards fails `policy` again; re-add `safe-to-test` to clear it.
+then remove and re-add the label. Removing the label does not withdraw an
+approval; close or dequeue the pull request instead. Adding any other label to a
+fork pull request afterwards fails `policy` again; re-add `safe-to-test`.
 
 ## MSE interop runs in the merge queue and on dispatch only
 
