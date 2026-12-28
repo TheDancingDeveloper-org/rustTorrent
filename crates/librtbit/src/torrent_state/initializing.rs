@@ -87,7 +87,7 @@ impl TorrentStateInitializing {
         have_pieces: Option<Box<dyn BitV>>,
         cancellation_token: &CancellationToken,
     ) -> anyhow::Result<Option<Box<dyn BitV>>> {
-        let hp = match have_pieces {
+        let mut hp = match have_pieces {
             Some(hp) => hp,
             None => return Ok(None),
         };
@@ -99,6 +99,7 @@ impl TorrentStateInitializing {
                 expected,
                 "the bitfield loaded isn't of correct length, ignoring it, will do full check"
             );
+            hp.discard_on_drop();
             return Ok(None);
         }
 
@@ -175,7 +176,13 @@ impl TorrentStateInitializing {
                         return Err(librtbit_core::spawn_utils::Cancelled.into());
                     }
 
-                    if fo.check_piece(piece_id).is_err() {
+                    // Ok(false) is a hash mismatch: only Ok(true) proves the piece.
+                    if !matches!(fo.check_piece(piece_id), Ok(true)) {
+                        // A pause cancels the token and then takes the files, so
+                        // a read failing after that says nothing about the data.
+                        if token.is_cancelled() {
+                            return Err(librtbit_core::spawn_utils::Cancelled.into());
+                        }
                         return Ok(true);
                     }
 
@@ -199,6 +206,9 @@ impl TorrentStateInitializing {
                 info_hash = ?self.shared.info_hash,
                 "data corrupted, ignoring fastresume data"
             );
+            // Otherwise dropping it rewrites the rejected bits in the
+            // background, over the result of the full check.
+            hp.discard_on_drop();
             if let Err(e) = bitv_factory.clear(self.shared.id.into()).await {
                 warn!(id=?self.shared.id, info_hash = ?self.shared.info_hash, "error clearing bitfield: {e:#}");
             }

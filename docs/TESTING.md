@@ -40,6 +40,7 @@ npm run build
 ```sh
 bash scripts/check-repo-hygiene.sh
 bash scripts/test-publish.sh
+bash scripts/test-runner-policy.sh
 bash packaging/scripts/test-render.sh
 ```
 
