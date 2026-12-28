@@ -166,11 +166,7 @@ pub(super) async fn h_torrents_set_location(
             continue;
         };
         // A cross-filesystem move copies in the background, shown as moving.
-        if let Err(error) = api
-            .session()
-            .spawn_set_location(&handle, new_root.clone())
-            .await
-        {
+        if let Err(error) = api.session().move_torrent(&handle, new_root.clone()).await {
             last_error = Some(error);
         }
     }
@@ -180,8 +176,8 @@ pub(super) async fn h_torrents_set_location(
     }
 }
 
-/// `torrents/setSavePath`: like `setLocation`, but a torrent still in its
-/// download path only has its save path retargeted.
+/// `torrents/setSavePath`: the same manual move as `setLocation`. A torrent
+/// still in its download path only has its save path retargeted.
 pub(super) async fn h_torrents_set_save_path(
     State(state): State<Arc<QbitState>>,
     body: Bytes,
@@ -201,7 +197,7 @@ pub(super) async fn h_torrents_set_save_path(
         let Ok(handle) = api.mgr_handle(idx) else {
             continue;
         };
-        if let Err(error) = api.session().set_save_path(&handle, new_root.clone()).await {
+        if let Err(error) = api.session().move_torrent(&handle, new_root.clone()).await {
             last_error = Some(error);
         }
     }

@@ -211,6 +211,10 @@ impl OpenedFile {
         new_root: &std::path::Path,
     ) -> anyhow::Result<()> {
         let mut g = self.file.write();
+        // A padding file has no path and nothing on disk.
+        if g.path.as_os_str().is_empty() {
+            return Ok(());
+        }
         let relative = g
             .path
             .strip_prefix(old_root)

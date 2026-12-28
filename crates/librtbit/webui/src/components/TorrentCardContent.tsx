@@ -13,6 +13,7 @@ import { StatusIcon } from "./StatusIcon";
 import { Button } from "./buttons/Button";
 import { API } from "../http-api";
 import { isMissingFilesError } from "../helper/missingFiles.js";
+import { MoveStatus } from "./MoveStatus";
 
 export const TorrentCardContent: React.FC<{
   torrent: TorrentListItem;
@@ -86,6 +87,10 @@ export const TorrentCardContent: React.FC<{
               {torrent.name}
             </div>
           </div>
+          <MoveStatus
+            stats={statsResponse}
+            className="text-xs sm:text-sm break-all"
+          />
           {error ? (
             <div className="text-error">
               <p>

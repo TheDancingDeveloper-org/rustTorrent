@@ -4,6 +4,8 @@ import {
   STATE_INITIALIZING,
 } from "../../api-types";
 import { StatusIcon } from "../StatusIcon";
+import { MoveStatus } from "../MoveStatus";
+import { moveLabel } from "../../helper/moveLabel";
 import { uploadedTotal, uploadRatio } from "../../helper/uploadTotals";
 import { formatBytes } from "../../helper/formatBytes";
 import { formatRateLimit } from "../../helper/formatRateLimit";
@@ -210,6 +212,7 @@ const TorrentTableRowUnmemoized: React.FC<TorrentTableRowProps> = ({
                 {error}
               </div>
             )}
+            <MoveStatus stats={stats} className="truncate text-sm" />
           </td>
         );
       case "size":
@@ -333,12 +336,13 @@ const TorrentTableRowUnmemoized: React.FC<TorrentTableRowProps> = ({
           </td>
         );
       case "state": {
-        const badge = stateBadge(
-          state,
-          finished,
-          error,
-          stats?.queue_state === "Queued",
-        );
+        // The torrent is paused while it moves; say what is really happening.
+        const badge = stats?.moving
+          ? {
+              label: moveLabel(stats.moving),
+              cls: "bg-primary/15 text-primary",
+            }
+          : stateBadge(state, finished, error, stats?.queue_state === "Queued");
         return (
           <td
             role="gridcell"

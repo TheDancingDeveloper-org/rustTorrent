@@ -13,6 +13,7 @@ import { useErrorStore } from "../stores/errorStore";
 import { useTorrentStore } from "../stores/torrentStore";
 import { useUIStore } from "../stores/uiStore";
 import { DeleteTorrentModal } from "./modal/DeleteTorrentModal";
+import { MoveTorrentModal } from "./modal/MoveTorrentModal";
 import {
   FaPlay,
   FaPause,
@@ -28,6 +29,7 @@ import {
   FaTachometerAlt,
   FaSeedling,
   FaSyncAlt,
+  FaFolderOpen,
 } from "react-icons/fa";
 import { BsCheckSquareFill, BsSquare } from "react-icons/bs";
 import { KEY_HINT } from "../helper/shortcutList";
@@ -66,6 +68,7 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
     top: number;
   } | null>(null);
   const [showDelete, setShowDelete] = useState(false);
+  const [showMove, setShowMove] = useState(false);
   const [showCategoryMenu, setShowCategoryMenu] = useState(false);
   const [showNewCategoryInput, setShowNewCategoryInput] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
@@ -109,8 +112,11 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
   const isBulk = targets.length > 1;
 
   const hasLive = targets.some((t) => t.stats?.state === "live");
+  // A moving torrent is paused only until the move ends, and can't be resumed.
   const hasResumable = targets.some(
-    (t) => t.stats?.state === "paused" || t.stats?.state === "error",
+    (t) =>
+      !t.stats?.moving &&
+      (t.stats?.state === "paused" || t.stats?.state === "error"),
   );
   const singleTarget = targets.length === 1 ? targets[0] : null;
   const canConfigure =
@@ -175,10 +181,11 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
     }
   }, [showSeedLimits, singleTarget]);
 
+  const dialogOpen = showDelete || showMove;
   useEffect(() => {
-    // DeleteTorrentModal is portaled outside menuRef; let the modal own
-    // outside-clicks, Escape, and scrolling while it is open.
-    if (showDelete) return;
+    // The dialogs are portaled outside menuRef; let the open one own
+    // outside-clicks, Escape, and scrolling.
+    if (dialogOpen) return;
     const handleMouseDown = (e: MouseEvent) => {
       // Ignore right-clicks — those are handled by the contextmenu event
       if (e.button === 2) return;
@@ -199,7 +206,7 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
       document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [onClose, showDelete]);
+  }, [onClose, dialogOpen]);
 
   // Place the menu after mount, when its real height is known, so it stays on screen
   useLayoutEffect(() => {
@@ -268,7 +275,10 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
   const handleResume = async () => {
     setActionInProgress(true);
     for (const t of targets) {
-      if (t.stats?.state === "paused" || t.stats?.state === "error") {
+      if (
+        !t.stats?.moving &&
+        (t.stats?.state === "paused" || t.stats?.state === "error")
+      ) {
         try {
           await API.start(t.id);
         } catch (e: any) {
@@ -933,6 +943,16 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
           )}
         </div>
 
+        <button
+          role="menuitem"
+          className={itemCls}
+          onClick={() => setShowMove(true)}
+          disabled={actionInProgress}
+        >
+          <FaFolderOpen className={`${iconCls} text-secondary`} />
+          Move…
+        </button>
+
         {separator}
 
         <button role="menuitem" className={itemCls} onClick={handleCopyName}>
@@ -969,6 +989,16 @@ export const TorrentContextMenu: React.FC<TorrentContextMenuProps> = ({
           <span className={keyHintCls}>{KEY_HINT.remove}</span>
         </button>
       </div>
+
+      {showMove && (
+        <MoveTorrentModal
+          onHide={() => {
+            setShowMove(false);
+            onClose();
+          }}
+          torrents={targets.map((t) => ({ id: t.id, name: t.name }))}
+        />
+      )}
 
       <DeleteTorrentModal
         show={showDelete}

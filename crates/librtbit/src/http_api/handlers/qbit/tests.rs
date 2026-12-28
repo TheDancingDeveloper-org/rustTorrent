@@ -2244,6 +2244,7 @@ fn incomplete_read_only_payload_reports_missing_files() {
         live: None,
         queued_for_init: None,
         moving: None,
+        move_error: None,
     };
     let mut checking = stats(None);
     checking.state = TorrentStatsState::Initializing;
@@ -3560,4 +3561,279 @@ async fn properties_report_this_sessions_transfers() {
             session.pause(&handle).await.unwrap();
         }
     }
+}
+
+// Manual moves (issue #452).
+
+async fn create_test_torrent(root: &Path) -> Vec<u8> {
+    create_torrent(
+        root,
+        CreateTorrentOptions {
+            piece_length: Some(16_384),
+            ..Default::default()
+        },
+        &BlockingSpawner::new(1),
+    )
+    .await
+    .unwrap()
+    .as_bytes()
+    .unwrap()
+    .to_vec()
+}
+
+async fn set_location_request(
+    state: &Arc<QbitState>,
+    handle: &crate::torrent_state::ManagedTorrentHandle,
+    location: &Path,
+) -> Result<(), String> {
+    use crate::http_api::handlers::torrents::{SetTorrentLocationRequest, h_set_torrent_location};
+    h_set_torrent_location(
+        axum::extract::State(state.api_state.clone()),
+        axum::extract::Path(crate::api::TorrentIdOrHash::Id(handle.id())),
+        axum::Json(SetTorrentLocationRequest {
+            location: location.to_string_lossy().into_owned(),
+        }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("{e:?}"))
+}
+
+#[tokio::test]
+async fn manual_move_of_staged_torrent_retargets_the_completion_move() {
+    let (state, session, output) = qbit_state().await;
+    let src = output.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("payload.bin"), vec![0x33; 32 * 1024]).unwrap();
+    let torrent = create_test_torrent(&src).await;
+    let incomplete_root = output.path().join("incomplete");
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent),
+            Some(AddTorrentOptions {
+                paused: true,
+                overwrite: true,
+                output_folder: Some(output.path().join("save").to_string_lossy().into_owned()),
+                download_path: Some(incomplete_root.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    let staged = handle.output_folder();
+    handle
+        .shared()
+        .auto_management
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+
+    let target = output.path().join("elsewhere");
+    set_location_request(&state, &handle, &target)
+        .await
+        .unwrap();
+
+    // The data stays in the download path until the torrent completes, and
+    // then goes to the folder the user picked, not the old save path.
+    assert_eq!(handle.output_folder(), staged);
+    assert_eq!(
+        handle.shared().pending_save_path.read().clone(),
+        Some(target)
+    );
+    assert!(
+        !handle
+            .shared()
+            .auto_management
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
+#[tokio::test]
+async fn manual_move_turns_off_automatic_management() {
+    let (state, session, output) = qbit_state().await;
+    let data = output.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("payload.bin"), vec![0x44; 32 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, &data, true, Vec::new()).await;
+    let api = &state.api_state.api;
+    api.api_create_or_edit_category(
+        "movies".into(),
+        Some(output.path().join("movies")),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    *handle.shared().category.write() = Some("movies".into());
+    session.set_auto_management(&handle, true).await.unwrap();
+
+    let manual = output.path().join("manual");
+    set_location_request(&state, &handle, &manual)
+        .await
+        .unwrap();
+    api.api_create_or_edit_category(
+        "movies".into(),
+        Some(output.path().join("films")),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(handle.output_folder(), manual);
+    assert!(
+        !handle
+            .shared()
+            .auto_management
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+}
+
+#[tokio::test]
+async fn move_refuses_a_destination_holding_the_finished_file_of_a_partial_one() {
+    let (state, session, output) = qbit_state().await;
+    let src = output.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
+    let torrent = create_test_torrent(&src).await;
+    // The torrent's file is incomplete, so it lives under `.part`.
+    std::fs::rename(src.join("payload.bin"), src.join("payload.bin.part")).unwrap();
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent),
+            Some(AddTorrentOptions {
+                paused: true,
+                overwrite: true,
+                output_folder: Some(src.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    // Someone else's file of the same name is already at the destination.
+    let dest = output.path().join("dest");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("payload.bin"), b"someone else's").unwrap();
+
+    assert!(set_location_request(&state, &handle, &dest).await.is_err());
+
+    assert_eq!(handle.output_folder(), src);
+    assert!(src.join("payload.bin.part").exists());
+    assert!(!dest.join("payload.bin.part").exists());
+    assert_eq!(
+        std::fs::read(dest.join("payload.bin")).unwrap(),
+        b"someone else's"
+    );
+}
+
+#[tokio::test]
+async fn a_moving_torrent_cannot_be_resumed() {
+    let (_state, session, output) = qbit_state().await;
+    std::fs::write(output.path().join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, output.path(), true, Vec::new()).await;
+    *handle.shared().move_progress.lock() = Some(Default::default());
+
+    assert!(session.unpause(&handle).await.is_err());
+    assert!(session.force_recheck(&handle).await.is_err());
+    assert!(handle.is_paused());
+}
+
+#[tokio::test]
+async fn set_save_path_copies_across_filesystems_in_the_background() {
+    use crate::http_api::handlers::torrents::{SetTorrentSavePathRequest, h_set_torrent_save_path};
+    let (state, session, output) = qbit_state().await;
+    let data = output.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let payload = vec![0x5a; 48 * 1024];
+    std::fs::write(data.join("payload.bin"), &payload).unwrap();
+    let handle = add_single_file_torrent(&session, &data, false, Vec::new()).await;
+    let rel = handle
+        .with_metadata(|m| m.file_infos[0].relative_filename.clone())
+        .unwrap();
+    session
+        .force_copy_fallback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+
+    let folder = output.path().join("other-volume");
+    h_set_torrent_save_path(
+        axum::extract::State(state.api_state.clone()),
+        axum::extract::Path(crate::api::TorrentIdOrHash::Id(handle.id())),
+        axum::Json(SetTorrentSavePathRequest {
+            path: folder.to_string_lossy().into_owned(),
+        }),
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("{e:?}"))
+    .unwrap();
+    // The request returned before the copy ran.
+    assert!(handle.stats().moving.is_some());
+    assert!(data.join(&rel).exists());
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while handle.stats().moving.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // A multi-file torrent keeps its own folder inside the chosen one.
+    let moved = folder.join("data");
+    assert_eq!(handle.output_folder(), moved);
+    assert_eq!(std::fs::read(moved.join(&rel)).unwrap(), payload);
+    assert!(!data.join(&rel).exists());
+    assert_eq!(handle.stats().move_error, None);
+}
+
+#[tokio::test]
+async fn a_failed_move_is_reported_and_keeps_the_data() {
+    let (_state, session, output) = qbit_state().await;
+    let data = output.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, &data, true, Vec::new()).await;
+    let rel = handle
+        .with_metadata(|m| m.file_infos[0].relative_filename.clone())
+        .unwrap();
+    handle
+        .shared()
+        .auto_management
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    session
+        .force_copy_fallback
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let dest = output.path().join("dest");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join(&rel), b"someone else's").unwrap();
+
+    session.move_torrent(&handle, dest.clone()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while handle.stats().moving.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let error = handle.stats().move_error.expect("the failure is reported");
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(handle.output_folder(), data);
+    assert!(data.join(&rel).exists());
+    assert_eq!(std::fs::read(dest.join(&rel)).unwrap(), b"someone else's");
+    assert!(
+        handle
+            .shared()
+            .auto_management
+            .load(std::sync::atomic::Ordering::Relaxed),
+        "a failed move leaves automatic management as it was"
+    );
+
+    // The next move clears the error.
+    session
+        .move_torrent(&handle, output.path().join("free"))
+        .await
+        .unwrap();
+    assert_eq!(handle.stats().move_error, None);
 }

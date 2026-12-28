@@ -59,6 +59,9 @@ export const APIContext = createContext<RtbitAPI>({
   recheck: () => {
     throw new Error("Function not implemented.");
   },
+  setSavePath: () => {
+    throw new Error("Function not implemented.");
+  },
   setLocation: () => {
     throw new Error("Function not implemented.");
   },
