@@ -33,7 +33,15 @@ import {
   seriesQualityLabel,
 } from "../helper/rssEpisodes";
 import { Spinner } from "./Spinner";
+import { SortIcon } from "./SortIcon";
 import { formatBytes } from "../helper/formatBytes";
+import {
+  RSS_ITEM_SORT_COLUMNS,
+  RSS_ITEM_SORT_LABELS,
+  RssItemSortColumn,
+  sortRssItems,
+} from "../helper/rssItemsSort";
+import { nextSort, SortToggleDirection } from "../helper/sortToggle";
 
 // ---------------------------------------------------------------------------
 // Shared styles
@@ -1284,6 +1292,9 @@ export const RSSPage: React.FC = () => {
   const setNotifications = useRssStore((s) => s.setNotifications);
   const selectedFeedFilter = useRssStore((s) => s.selectedFeedFilter);
   const setSelectedFeedFilter = useRssStore((s) => s.setSelectedFeedFilter);
+  const itemsSortColumn = useRssStore((s) => s.itemsSortColumn);
+  const itemsSortDirection = useRssStore((s) => s.itemsSortDirection);
+  const setItemsSort = useRssStore((s) => s.setItemsSort);
   const loading = useRssStore((s) => s.loading);
   const setLoading = useRssStore((s) => s.setLoading);
   const setCloseableError = useErrorStore((s) => s.setCloseableError);
@@ -1396,6 +1407,48 @@ export const RSSPage: React.FC = () => {
   };
 
   const feedNames = useMemo(() => feeds.map((f) => f.name), [feeds]);
+
+  const sortedItems = useMemo(
+    () => sortRssItems(items, itemsSortColumn, itemsSortDirection),
+    [items, itemsSortColumn, itemsSortDirection],
+  );
+
+  const handleItemSort = useCallback(
+    (column: RssItemSortColumn) => {
+      const next = nextSort(
+        { column: itemsSortColumn, direction: itemsSortDirection },
+        column,
+      );
+      setItemsSort(next.column, next.direction);
+    },
+    [itemsSortColumn, itemsSortDirection, setItemsSort],
+  );
+
+  const itemSortHeader = (column: RssItemSortColumn, extraCls = "") => (
+    <th
+      aria-sort={
+        itemsSortColumn !== column
+          ? "none"
+          : itemsSortDirection === "asc"
+            ? "ascending"
+            : "descending"
+      }
+      className={`${thCls} select-none ${extraCls}`}
+    >
+      <button
+        type="button"
+        onClick={() => handleItemSort(column)}
+        className="flex w-full items-center gap-0.5 uppercase tracking-wider rounded focus-ring cursor-pointer hover:text-text"
+      >
+        {RSS_ITEM_SORT_LABELS[column]}
+        <SortIcon
+          column={column}
+          sortColumn={itemsSortColumn}
+          sortDirection={itemsSortDirection}
+        />
+      </button>
+    </th>
+  );
 
   const formatDate = (s?: string | null) => {
     if (!s) return "-";
@@ -1673,19 +1726,42 @@ export const RSSPage: React.FC = () => {
       <div className="flex-1 min-h-0 overflow-auto">
         {tab === "items" && (
           <>
+            <div className="sm:hidden flex items-center justify-end px-3 py-2 border-b border-divider">
+              <select
+                className={selectSmCls}
+                aria-label="Sort items by"
+                value={`${itemsSortColumn}:${itemsSortDirection}`}
+                onChange={(e) => {
+                  const [col, dir] = e.target.value.split(":") as [
+                    RssItemSortColumn,
+                    SortToggleDirection,
+                  ];
+                  setItemsSort(col, dir);
+                }}
+              >
+                {RSS_ITEM_SORT_COLUMNS.flatMap((col) => [
+                  <option key={`${col}:desc`} value={`${col}:desc`}>
+                    {RSS_ITEM_SORT_LABELS[col]} ↓
+                  </option>,
+                  <option key={`${col}:asc`} value={`${col}:asc`}>
+                    {RSS_ITEM_SORT_LABELS[col]} ↑
+                  </option>,
+                ])}
+              </select>
+            </div>
             <table className="w-full hidden sm:table">
               <thead className="sticky top-0 bg-surface-raised z-10">
                 <tr className="border-b border-divider">
-                  <th className={thCls}>Title</th>
-                  <th className={`${thCls} hidden lg:table-cell`}>Feed</th>
-                  <th className={`${thCls} hidden lg:table-cell`}>Published</th>
-                  <th className={`${thCls} hidden md:table-cell`}>Size</th>
-                  <th className={thCls}>Status</th>
+                  {itemSortHeader("title")}
+                  {itemSortHeader("feed", "hidden lg:table-cell")}
+                  {itemSortHeader("published", "hidden lg:table-cell")}
+                  {itemSortHeader("size", "hidden md:table-cell")}
+                  {itemSortHeader("status")}
                   <th className={thCls} style={{ width: 40 }}></th>
                 </tr>
               </thead>
               <tbody>
-                {items.map((item) => (
+                {sortedItems.map((item) => (
                   <tr
                     key={item.id}
                     className="border-b border-divider hover:bg-surface/50"
@@ -1715,7 +1791,7 @@ export const RSSPage: React.FC = () => {
                     <td className={tdCls}>{itemActions(item)}</td>
                   </tr>
                 ))}
-                {items.length === 0 && (
+                {sortedItems.length === 0 && (
                   <tr>
                     <td colSpan={6} className={emptyCls}>
                       {itemsEmpty}
@@ -1725,7 +1801,7 @@ export const RSSPage: React.FC = () => {
               </tbody>
             </table>
             <StackedList label="RSS items" empty={itemsEmpty}>
-              {items.map((item) => (
+              {sortedItems.map((item) => (
                 <StackedRow
                   key={item.id}
                   title={item.title}
