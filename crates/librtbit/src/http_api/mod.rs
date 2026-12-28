@@ -116,6 +116,8 @@ pub struct HttpApiOptions {
     pub indexarr: indexarr_config::IndexarrStore,
     /// RSS database for feed management. None = RSS disabled.
     pub rss_db: Option<Arc<parking_lot::Mutex<RssDatabase>>>,
+    /// Wakes the background RSS monitor when feeds are added or updated.
+    pub rss_notify: Option<Arc<tokio::sync::Notify>>,
     /// RSS feed history limit (max items to keep) until one is saved in `rss_db`. None = 500.
     pub rss_history_limit: Option<usize>,
     /// Native autobrr service. None = autobrr disabled.

@@ -25,7 +25,7 @@ export const BehaviourTab: React.FC<QueueTabProps> = (queueProps) => {
   const [doubleClick, setDoubleClick] = useState(loadDoubleClickAction);
 
   return (
-    <div className="py-2">
+    <div className="py-2 xl:columns-2 xl:gap-8 [&>*]:break-inside-avoid">
       <QueueTab {...queueProps} />
       <SeedingTab />
 

@@ -1,6 +1,6 @@
 [package]
 name = "swarmforge-sha1-wrapper"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 edition = "2024"
 rust-version.workspace = true
 description = "Pluggable SHA1/SHA256 abstraction for the rtbit BitTorrent client"

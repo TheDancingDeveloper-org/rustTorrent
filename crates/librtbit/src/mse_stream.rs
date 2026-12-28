@@ -123,6 +123,11 @@ impl MseContext {
         self.mode.0.store(mode.to_u8(), Ordering::Relaxed);
     }
 
+    /// Undo [`Self::mark_unsupported`] for a mark that proved unfounded.
+    pub fn forget_unsupported(&self, addr: SocketAddr) {
+        self.unsupported.lock().remove(&addr);
+    }
+
     pub fn outgoing_plan(&self, addr: SocketAddr) -> OutgoingPlan {
         self.outgoing_plan_at(addr, Instant::now())
     }

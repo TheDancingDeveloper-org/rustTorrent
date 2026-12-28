@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// RSS feed configuration for automatic torrent downloading.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RssFeedConfig {
     /// Display name for the feed
     pub name: String,

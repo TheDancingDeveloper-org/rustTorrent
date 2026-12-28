@@ -83,6 +83,9 @@ pub async fn h_rss_feed_add(
     }
     validate_feed(&feed)?;
     db.feed_upsert(&feed).map_err(ApiError::from)?;
+    if let Some(notify) = &state.opts.rss_notify {
+        notify.notify_one();
+    }
     Ok(Json(serde_json::json!({"status": true})))
 }
 
@@ -100,6 +103,9 @@ pub async fn h_rss_feed_update(
     }
     validate_feed(&feed)?;
     db.feed_upsert(&feed).map_err(ApiError::from)?;
+    if let Some(notify) = &state.opts.rss_notify {
+        notify.notify_one();
+    }
     Ok(Json(serde_json::json!({"status": true})))
 }
 
@@ -110,6 +116,10 @@ pub async fn h_rss_feed_delete(
 ) -> Result<impl IntoResponse> {
     let db = rss_db(&state)?;
     db.lock().feed_delete(&name).map_err(ApiError::from)?;
+    // So a feed added again under this name is polled at once.
+    if let Some(notify) = &state.opts.rss_notify {
+        notify.notify_one();
+    }
     Ok(Json(serde_json::json!({"status": true})))
 }
 

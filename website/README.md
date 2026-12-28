@@ -23,11 +23,9 @@ ci/tasks/website-check
 
 ## Deployment
 
-The GitHub Actions website workflow owns website CI/CD. Every pipeline validates the
-site's entry points and local assets. A push to `main` synchronizes
-`website/` to `/root/websites/rusttorrent` on the Vultr web host and verifies
-the deployed entry points. The standalone repository pipelines are retained
-only in the imported Git history and must not be re-enabled.
+The web host pulls `website/` from `main` every 10 minutes; see
+[scripts/website-pull](../scripts/website-pull/README.md). The GitHub Actions
+website workflow only validates the site's entry points and local assets.
 
 Application releases are published through the project's GitHub Releases page
 and remain separate from this static site deployment.

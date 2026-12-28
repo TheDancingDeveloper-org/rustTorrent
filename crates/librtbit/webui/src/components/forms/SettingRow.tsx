@@ -20,14 +20,16 @@ export interface SettingRowProps {
   control?: "default" | "compact" | "wide";
 }
 
+// Every control starts at the same x: one fixed control column
+const controlColumns = "sm:grid-cols-[minmax(0,1fr)_14rem]";
 const columns = {
-  default: "sm:grid-cols-[minmax(0,1fr)_minmax(12rem,18rem)]",
-  compact: "grid-cols-[minmax(0,1fr)_auto]",
+  default: controlColumns,
+  compact: `grid-cols-[minmax(0,1fr)_auto] ${controlColumns}`,
   wide: "",
 };
 
 // One setting per row: label and description on the left, the control
-// aligned on the right.
+// in a column on the right.
 export const SettingRow: React.FC<SettingRowProps> = ({
   label,
   htmlFor,
@@ -42,7 +44,7 @@ export const SettingRow: React.FC<SettingRowProps> = ({
   return (
     <div
       data-setting-id={setting}
-      className={`grid items-center gap-x-6 gap-y-2 py-3 border-t border-divider ${columns[control]}`}
+      className={`grid items-center gap-x-6 gap-y-1 py-1.5 border-t border-divider ${columns[control]}`}
     >
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -52,22 +54,18 @@ export const SettingRow: React.FC<SettingRowProps> = ({
           {badge}
         </div>
         {description && (
-          <div className="mt-0.5 text-sm text-secondary">{description}</div>
+          <div className="text-sm leading-snug text-secondary">
+            {description}
+          </div>
         )}
       </div>
       <div
         className={`flex min-w-0 flex-col gap-1 ${
-          control === "wide" ? "" : "sm:items-end"
-        } ${control === "compact" ? "items-end" : ""}`}
+          control === "compact" ? "items-end sm:items-start" : ""
+        }`}
       >
         {children}
-        {footer && (
-          <div
-            className={`text-xs ${control === "wide" ? "" : "sm:text-right"}`}
-          >
-            {footer}
-          </div>
-        )}
+        {footer && <div className="text-xs">{footer}</div>}
       </div>
     </div>
   );
@@ -80,6 +78,6 @@ export const InfoRow: React.FC<{
   description?: ReactNode;
 }> = ({ label, value, description }) => (
   <SettingRow label={label} description={description} control="compact">
-    <span className={`${settingValueClass} text-right break-all`}>{value}</span>
+    <span className={`${settingValueClass} break-all`}>{value}</span>
   </SettingRow>
 );

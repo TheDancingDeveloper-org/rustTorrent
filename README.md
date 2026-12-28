@@ -45,7 +45,7 @@ docker run -d --name rusttorrent \
   -v rtbit-cache:/home/rtbit/cache \
   -v ~/downloads:/home/rtbit/downloads \
   -v ~/completed:/home/rtbit/completed \
-  ghcr.io/thedancingdeveloper-org/rusttorrent:latest
+  ghcr.io/thedancingdeveloper-org/rusttorrent:beta
 ```
 
 Or build from the repository:
@@ -72,8 +72,10 @@ across container upgrades and removal.
 | `/home/rtbit/downloads` | Default download folder for new torrents. |
 | `/home/rtbit/completed` | Folder for completed torrents, when a completed folder is configured. |
 
-**Image tags:** `latest` and `beta` both point at the most recent `v*` release tag,
-and `<tag>` (for example `v0.1.0-rc.1`) is that release. Pin an exact tag when you
+**Image tags:** `beta` is the newest pre-release and `latest` is the newest
+stable release. There is no stable release of the current series yet, so use
+`beta`: `latest` is still `v0.1.0-rc.1`. `<tag>` (for example
+`v0.2.0-beta.11`) is that release. Pin an exact tag when you
 need reproducible deployments. Other tags are used for development:
 `staging` tracks `main` and `sha-<commit>` is an immutable build of one commit.
 Container images are published for `linux/amd64` and `linux/arm64` for release
@@ -81,13 +83,14 @@ tags only; `main` builds are `linux/amd64`.
 
 ### Prebuilt binaries
 
-Static binaries for Linux and Windows, with SHA256 checksums, are published at
-[dl.rusttorrent.dev/latest](https://dl.rusttorrent.dev/latest/):
+Static binaries for Linux and Windows, with SHA256 checksums, are attached to
+each [GitHub release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases):
 
 ```bash
-curl -LO https://dl.rusttorrent.dev/latest/rtbit-linux-x86_64
-chmod +x rtbit-linux-x86_64
-./rtbit-linux-x86_64 server start ~/Downloads
+VERSION=v0.2.0-beta.11 # the newest version on the releases page
+curl -LO https://github.com/TheDancingDeveloper-org/rustTorrent/releases/download/$VERSION/rtbit-$VERSION-linux-x86_64
+chmod +x rtbit-$VERSION-linux-x86_64
+./rtbit-$VERSION-linux-x86_64 server start ~/Downloads
 ```
 
 The web UI comes up at [http://localhost:3030](http://localhost:3030).

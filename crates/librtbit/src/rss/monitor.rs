@@ -1,7 +1,8 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc, time::Duration};
 
 use jiff::Timestamp;
 use parking_lot::Mutex;
+use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::config::RssFeedConfig;
@@ -19,6 +20,7 @@ pub struct RssMonitor {
     db: Arc<Mutex<RssDatabase>>,
     api: Api,
     rss_history_limit: Option<usize>,
+    notify: Arc<tokio::sync::Notify>,
 }
 
 impl RssMonitor {
@@ -27,50 +29,77 @@ impl RssMonitor {
             db,
             api,
             rss_history_limit,
+            notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
-    /// Run the monitor loop forever, polling feeds at their configured intervals.
+    /// Returns a handle that wakes the monitor loop so it sees feed changes
+    /// immediately.
+    pub fn notify_handle(&self) -> Arc<tokio::sync::Notify> {
+        self.notify.clone()
+    }
+
+    /// Run the monitor loop forever, polling each feed at its configured
+    /// interval. A feed that was added or changed is polled as soon as the
+    /// loop is woken through [`Self::notify_handle`].
     pub async fn run(self) {
         info!("Starting RSS monitor");
 
         let client = pinned_client().expect("Failed to create HTTP client");
+        let (monitor, client) = (&self, &client);
+        self.schedule(|feed| async move { monitor.check_feed(client, &feed).await })
+            .await;
+    }
+
+    /// The loop behind [`Self::run`], with the feed check passed in.
+    async fn schedule<F>(&self, check: impl Fn(RssFeedConfig) -> F)
+    where
+        F: Future<Output = anyhow::Result<()>>,
+    {
+        // What each feed looked like when it was last polled, and when.
+        let mut polled: HashMap<String, (RssFeedConfig, Instant)> = HashMap::new();
 
         loop {
             // Load feeds from the database each iteration so API changes are picked up
-            let feeds = {
+            let mut feeds = {
                 let db = self.db.lock();
                 db.feed_list().unwrap_or_default()
             };
-
-            if feeds.is_empty() {
-                // No feeds configured, sleep and check again
-                tokio::time::sleep(tokio::time::Duration::from_secs(60)).await;
-                continue;
-            }
+            feeds.retain(|f| f.enabled);
+            // Forget removed and disabled feeds, so they poll at once if they return.
+            polled.retain(|name, _| feeds.iter().any(|f| &f.name == name));
 
             for feed in &feeds {
-                if !feed.enabled {
+                let due = polled.get(&feed.name).is_none_or(|(seen, at)| {
+                    seen != feed || at.elapsed() >= Duration::from_secs(feed.poll_interval_secs)
+                });
+                if !due {
                     continue;
                 }
 
-                if let Err(e) = self.check_feed(&client, feed).await {
+                if let Err(e) = check(feed.clone()).await {
                     warn!(feed = %feed.name, error = %e, "RSS feed check failed");
                 }
+                polled.insert(feed.name.clone(), (feed.clone(), Instant::now()));
             }
 
             // Prune old items based on config
             self.prune_items();
 
-            // Use the minimum poll interval across all enabled feeds, defaulting to 15 min
-            let interval = feeds
-                .iter()
-                .filter(|f| f.enabled)
-                .map(|f| f.poll_interval_secs)
+            // Sleep until the next feed is due, or check again in a minute when
+            // there is none.
+            let wait = polled
+                .values()
+                .map(|(feed, at)| {
+                    Duration::from_secs(feed.poll_interval_secs).saturating_sub(at.elapsed())
+                })
                 .min()
-                .unwrap_or(900);
+                .unwrap_or(Duration::from_secs(60));
 
-            tokio::time::sleep(tokio::time::Duration::from_secs(interval)).await;
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = self.notify.notified() => {}
+            }
         }
     }
 
@@ -111,7 +140,17 @@ impl RssMonitor {
             max_bytes: fetch::MAX_FEED_BYTES,
             ..Default::default()
         };
-        crate::safe_fetch::fetch_bytes(url, &limits).await
+        let headers = [
+            (
+                reqwest::header::USER_AGENT.as_str().to_owned(),
+                format!("rustTorrent/{}", env!("CARGO_PKG_VERSION")),
+            ),
+            (
+                reqwest::header::ACCEPT.as_str().to_owned(),
+                "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8".to_owned(),
+            ),
+        ];
+        crate::safe_fetch::fetch_bytes_with_headers(url, &headers, &limits).await
     }
 
     async fn check_feed(
@@ -494,5 +533,123 @@ mod tests {
                 "{location}"
             );
         }
+    }
+
+    #[test]
+    fn parses_nyaa_and_subsplease_rss_entries() {
+        let nyaa_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:atom="http://www.w3.org/2005/Atom" xmlns:nyaa="https://nyaa.si/xmlns/nyaa" version="2.0">
+  <channel>
+    <title>Nyaa - Home - Torrent File RSS</title>
+    <link>https://nyaa.si/</link>
+    <item>
+      <title>[SubsPlease] Sample Show - 01 (1080p) [ABCDEF12].mkv</title>
+      <link>https://nyaa.si/download/1234567.torrent</link>
+      <guid isPermaLink="true">https://nyaa.si/view/1234567</guid>
+      <pubDate>Sun, 27 Dec 2026 02:00:00 -0000</pubDate>
+      <nyaa:size>1.4 GiB</nyaa:size>
+    </item>
+  </channel>
+</rss>"#;
+
+        let nyaa = feed_rs::parser::parse(&nyaa_xml[..]).expect("nyaa RSS should parse");
+        assert_eq!(nyaa.entries.len(), 1);
+        assert_eq!(
+            RssMonitor::extract_torrent_url(&nyaa.entries[0]).as_deref(),
+            Some("https://nyaa.si/download/1234567.torrent")
+        );
+
+        let subsplease_magnet = br#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:subsplease="https://subsplease.org/rss">
+  <channel>
+    <title>SubsPlease RSS</title>
+    <link>https://subsplease.org/</link>
+    <item>
+      <title>[SubsPlease] Sample Show - 01 (1080p) [ABCDEF12].mkv</title>
+      <link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=Sample</link>
+      <guid isPermaLink="false">ABCDEF1234567890</guid>
+      <pubDate>Sun, 27 Dec 2026 02:00:00 +0000</pubDate>
+      <subsplease:size>1.40 GiB</subsplease:size>
+    </item>
+  </channel>
+</rss>"#;
+
+        let sp = feed_rs::parser::parse(&subsplease_magnet[..])
+            .expect("subsplease magnet RSS should parse");
+        assert_eq!(sp.entries.len(), 1);
+        assert!(
+            RssMonitor::extract_torrent_url(&sp.entries[0])
+                .as_deref()
+                .is_some_and(|u| u.starts_with("magnet:"))
+        );
+    }
+
+    #[cfg(feature = "http-api")]
+    #[tokio::test]
+    async fn waking_the_monitor_polls_only_new_or_changed_feeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let session =
+            crate::http_api::handlers::remote_add_guard_tests::session_in(dir.path()).await;
+        let api = Api::new(
+            session,
+            None,
+            #[cfg(feature = "tracing-subscriber-utils")]
+            None,
+        );
+        let db = Arc::new(Mutex::new(
+            RssDatabase::open(&dir.path().join("rss.db")).unwrap(),
+        ));
+        let monitor = RssMonitor::new(db.clone(), api, Some(500));
+        let notify = monitor.notify_handle();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let handle = tokio::spawn(async move {
+            monitor
+                .schedule(|feed| {
+                    let tx = tx.clone();
+                    async move {
+                        tx.send(feed.name)?;
+                        Ok(())
+                    }
+                })
+                .await
+        });
+        // Far shorter than the loop's own 60 s and hourly sleeps, so a poll
+        // seen in time can only come from the wake-up.
+        let soon = Duration::from_secs(5);
+        let quiet = Duration::from_millis(200);
+        let feed = |name: &str, url: &str| RssFeedConfig {
+            name: name.into(),
+            url: url.into(),
+            poll_interval_secs: 3600,
+            category: None,
+            filter_regex: None,
+            enabled: true,
+            auto_download: false,
+        };
+        let save = |config: RssFeedConfig| {
+            db.lock().feed_upsert(&config).unwrap();
+            notify.notify_one();
+        };
+
+        // Let the monitor go to sleep with no feeds.
+        assert!(tokio::time::timeout(quiet, rx.recv()).await.is_err());
+
+        save(feed("a", "https://example.invalid/a.xml"));
+        let polled = tokio::time::timeout(soon, rx.recv()).await.unwrap();
+        assert_eq!(polled.as_deref(), Some("a"));
+
+        // Adding a second feed polls it, and not the first one again.
+        save(feed("b", "https://example.invalid/b.xml"));
+        let polled = tokio::time::timeout(soon, rx.recv()).await.unwrap();
+        assert_eq!(polled.as_deref(), Some("b"));
+        assert!(tokio::time::timeout(quiet, rx.recv()).await.is_err());
+
+        // So does editing one.
+        save(feed("a", "https://example.invalid/a2.xml"));
+        let polled = tokio::time::timeout(soon, rx.recv()).await.unwrap();
+        assert_eq!(polled.as_deref(), Some("a"));
+        assert!(tokio::time::timeout(quiet, rx.recv()).await.is_err());
+
+        handle.abort();
     }
 }

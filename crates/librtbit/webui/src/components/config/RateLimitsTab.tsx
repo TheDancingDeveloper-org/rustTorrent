@@ -266,7 +266,7 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
                   <div
                     role="group"
                     aria-label="Days"
-                    className="flex gap-3 flex-wrap sm:justify-end"
+                    className="flex gap-3 flex-wrap sm:justify-start"
                   >
                     {DAY_LABELS.map((day, i) => (
                       <label

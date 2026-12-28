@@ -93,7 +93,7 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={title}
-      className="sm:max-w-4xl lg:max-w-5xl xl:max-w-6xl 2xl:max-w-7xl"
+      className="sm:my-4! sm:max-w-[min(80rem,calc(100vw-2rem))]"
     >
       <ModalBody>
         <ErrorComponent error={error ?? null} />
@@ -136,7 +136,7 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
         <div className="flex flex-col gap-4 md:flex-row md:gap-6">
           {hasTabs && (
             <TabList
-              className="md:w-52 md:shrink-0 md:max-h-[min(70vh,48rem)] md:pr-1"
+              className="md:w-52 md:shrink-0 md:max-h-[min(calc(100dvh-14rem),48rem)] md:pr-1"
               label={title}
               idPrefix={tabIdPrefix}
               orientation="responsive"
@@ -154,7 +154,7 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
           )}
           <div
             ref={tabsRef}
-            className="min-w-0 flex-1 h-[60vh] md:h-[min(70vh,48rem)] overflow-y-auto overscroll-contain pr-1"
+            className="min-w-0 flex-1 h-[60vh] md:h-[min(calc(100dvh-14rem),48rem)] overflow-y-auto overscroll-contain pr-3"
           >
             <SettingRowsContext.Provider value={true}>
               {tabs.map((tab) =>

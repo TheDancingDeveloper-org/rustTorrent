@@ -1,4 +1,4 @@
-name: Website deployment
+name: Website check
 
 on:
   push:
@@ -6,7 +6,6 @@ on:
     paths:
       - website/**
       - ci/tasks/website-check
-      - ci/tasks/deploy-website
       - .github/workflows/website.yml
   workflow_dispatch:
 
@@ -14,13 +13,9 @@ permissions:
   contents: read
 
 jobs:
-  deploy:
+  check:
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Validate website
         run: ci/tasks/website-check
-      - name: Deploy website
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-        run: ci/tasks/deploy-website

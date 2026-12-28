@@ -240,6 +240,15 @@ pub struct TorrentStateLive {
     pub(crate) ratelimits: Limits,
 }
 
+const SPEED_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
+const SPEED_WINDOW: Duration = Duration::from_secs(5);
+
+/// `SpeedEstimator` counts snapshots, not time, so it needs one per sample in
+/// the window.
+fn per_torrent_speed_estimator() -> SpeedEstimator {
+    SpeedEstimator::new((SPEED_WINDOW.as_millis() / SPEED_SAMPLE_INTERVAL.as_millis()) as usize)
+}
+
 impl TorrentStateLive {
     pub(crate) fn new(
         paused: TorrentStatePaused,
@@ -255,8 +264,8 @@ impl TorrentStateLive {
             .upgrade()
             .context("session is dead, cannot start torrent")?;
         let session_stats = session.stats.clone();
-        let down_speed_estimator = SpeedEstimator::default();
-        let up_speed_estimator = SpeedEstimator::default();
+        let down_speed_estimator = per_torrent_speed_estimator();
+        let up_speed_estimator = per_torrent_speed_estimator();
 
         let have_bytes = paused.chunk_tracker.get_hns().have_bytes;
         let lengths = *paused.chunk_tracker.get_lengths();
@@ -367,7 +376,7 @@ impl TorrentStateLive {
                         state
                             .up_speed_estimator
                             .add_snapshot(stats.uploaded_bytes, None, now);
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        tokio::time::sleep(SPEED_SAMPLE_INTERVAL).await;
                     }
                 }
             },
@@ -928,6 +937,30 @@ impl TorrentStateLive {
                 id = self.shared.id,
                 requeued, "re-queued dead peers during rediscovery"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod speed_window_tests {
+    use super::*;
+
+    // One 1 MiB burst per second is a steady 1 MiB/s (#413).
+    #[test]
+    fn per_torrent_speed_is_steady_under_bursty_transfer() {
+        const MIB: u64 = 1024 * 1024;
+        let estimator = per_torrent_speed_estimator();
+        let start = Instant::now();
+        for tick in 0..200u32 {
+            let bytes = u64::from(tick / 10) * MIB;
+            estimator.add_snapshot(bytes, None, start + SPEED_SAMPLE_INTERVAL * tick);
+            if tick >= 60 {
+                let bps = estimator.bps();
+                assert!(
+                    (MIB * 8 / 10..=MIB * 12 / 10).contains(&bps),
+                    "tick {tick}: {bps} B/s"
+                );
+            }
         }
     }
 }

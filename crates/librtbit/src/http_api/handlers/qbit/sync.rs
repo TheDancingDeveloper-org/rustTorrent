@@ -21,6 +21,19 @@ pub(super) struct QbitServerState {
     pub(super) refresh_interval: u64,
     pub(super) free_space_on_disk: u64,
     pub(super) global_ratio: String,
+    pub(super) alltime_dl: u64,
+    pub(super) alltime_ul: u64,
+    pub(super) total_peer_connections: u64,
+    pub(super) total_wasted_session: u64,
+    // libtorrent disk cache statistics; rtbit has no equivalent, but clients
+    // such as qBitController refuse a reply without them.
+    pub(super) average_time_queue: u64,
+    pub(super) queued_io_jobs: u64,
+    pub(super) read_cache_hits: &'static str,
+    pub(super) read_cache_overload: &'static str,
+    pub(super) total_buffers_size: u64,
+    pub(super) total_queued_size: u64,
+    pub(super) write_cache_overload: &'static str,
 }
 
 #[derive(Serialize)]
@@ -111,6 +124,18 @@ pub(super) async fn h_sync_maindata(
         refresh_interval: 1500,
         free_space_on_disk: free_space_on_save_volume(api),
         global_ratio,
+        // Lifetime totals are not persisted, so these are the session's.
+        alltime_dl: downloaded,
+        alltime_ul: uploaded,
+        total_peer_connections: session_stats.peers.live as u64,
+        total_wasted_session: 0,
+        average_time_queue: 0,
+        queued_io_jobs: 0,
+        read_cache_hits: "0",
+        read_cache_overload: "0",
+        total_buffers_size: 0,
+        total_queued_size: 0,
+        write_cache_overload: "0",
     };
 
     let snapshot = to_json_map(&QbitMainData {

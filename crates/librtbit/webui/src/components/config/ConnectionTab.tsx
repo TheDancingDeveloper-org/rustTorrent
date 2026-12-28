@@ -48,8 +48,8 @@ const ConnectionRow = ({
 
   return (
     <tr className="border-t border-divider">
-      <td className="px-2 py-1 text-text font-medium">{protocol}</td>
-      <td className="px-2 py-1 text-text">{family}</td>
+      <td className="px-2 py-0.5 text-text font-medium">{protocol}</td>
+      <td className="px-2 py-0.5 text-text">{family}</td>
       <td className={numericCell}>{stat.attempts.toLocaleString()}</td>
       <td className={numericCell}>{stat.successes.toLocaleString()}</td>
       <td className={numericCell}>{stat.errors.toLocaleString()}</td>
@@ -284,8 +284,8 @@ export const ConnectionTab: React.FC = () => {
   useEffect(load, [load]);
 
   return (
-    <div className="py-2">
-      <p className="text-secondary text-sm mb-3">
+    <div className="py-2 xl:columns-2 xl:gap-8 [&>*]:break-inside-avoid">
+      <p className="text-secondary text-sm mb-1">
         Connection statistics from the current session.
       </p>
       <table className="w-full text-sm">
@@ -311,7 +311,7 @@ export const ConnectionTab: React.FC = () => {
           )}
         </tbody>
       </table>
-      <Fieldset label="Running now" className="mt-6">
+      <Fieldset label="Running now" className="mt-3">
         <StatusRow
           label="Listen address"
           value={
@@ -349,7 +349,7 @@ export const ConnectionTab: React.FC = () => {
 
       {network && (
         <Fieldset label="Peer listener">
-          <p className="text-sm text-secondary mb-2">
+          <p className="text-sm leading-snug text-secondary mb-1">
             Saved values apply at the next start and replace the --listen-ip,
             --listen-port and --disable-upnp-port-forward flags.
           </p>
@@ -361,7 +361,7 @@ export const ConnectionTab: React.FC = () => {
         </Fieldset>
       )}
       <RestartNotes tab="connections" />
-      <div className="mt-4 text-secondary text-xs">
+      <div className="mt-1 text-secondary text-xs">
         The web UI bind address is not editable here.
       </div>
     </div>

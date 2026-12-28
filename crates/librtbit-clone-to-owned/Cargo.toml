@@ -1,6 +1,6 @@
 [package]
 name = "swarmforge-clone-to-owned"
-version = "0.2.0-beta.10"
+version = "0.2.0-beta.11"
 edition = "2024"
 rust-version.workspace = true
 description = "Util traits to represent something that can be made owned and change type at the same time"

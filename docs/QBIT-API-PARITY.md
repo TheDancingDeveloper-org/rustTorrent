@@ -359,7 +359,7 @@ Durable testing is scoped as a ladder; tiers 1 and 2 are in place (WI-25),
 2. **Behavioral lifecycle** (done): `torrent_lifecycle_through_compat_router`.
 3. **Client-replay fixtures** (WI-26): recorded Sonarr / qbittorrent-api
    request sequences replayed against the router.
-4. **Differential harness** (WI-26, nightly): identical requests against a
+4. **Differential harness** (WI-26, on demand): identical requests against a
    real qBittorrent container and rustTorrent, responses diffed field-by-field
    with an allowlist for intentionally-stubbed fields.
 
