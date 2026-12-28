@@ -596,14 +596,16 @@ mod tests {
     async fn redirect_chain_is_capped() {
         let _g = SERIAL.lock().await;
         let port = serve(redirect("/again")).await;
-        set_allowlist(["127.0.0.1".to_string()]);
+        // Thread-local, as in `cookie_is_sent_to_the_origin_host_only`: this
+        // test is slow enough for a `Session::new` elsewhere to reset the list.
+        TEST_ALLOWLIST.with(|l| *l.borrow_mut() = vec!["127.0.0.1".to_string()]);
         let err = fetch_bytes(
             &format!("http://127.0.0.1:{port}/"),
             &FetchLimits::default(),
         )
         .await
         .unwrap_err();
-        set_allowlist([]);
+        TEST_ALLOWLIST.with(|l| l.borrow_mut().clear());
         assert!(
             format!("{err:#}").contains("redirected more than 5"),
             "{err:#}"

@@ -94,7 +94,7 @@ use librtbit_core::{
 };
 use librtbit_lsd::LocalServiceDiscovery;
 use parking_lot::RwLock;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{Instrument, debug, debug_span, error, info, trace, warn};
 use tracker_comms::UdpTrackerClient;
@@ -1888,11 +1888,15 @@ impl Session {
                 .map(|(id, _)| id)
                 .context("no such torrent in db")?,
         };
-        let removed = self
-            .db
-            .write()
-            .remove_torrent(&id)
-            .with_context(|| format!("torrent with id {id} did not exist"))?;
+        let removed = {
+            // Checked and removed under one lock, which `begin_move` also takes.
+            let mut db = self.db.write();
+            if let Some(handle) = db.torrents.get(&id) {
+                ensure_not_moving(handle)?;
+            }
+            db.remove_torrent(&id)
+                .with_context(|| format!("torrent with id {id} did not exist"))?
+        };
 
         self.spawn_event_hook(TorrentEvent::REMOVED, &removed, |h| &h.on_removed);
 
@@ -2019,7 +2023,18 @@ impl Session {
         );
     }
 
+    /// Whether this very handle is still a torrent of the session.
+    fn contains(db: &SessionDatabase, handle: &ManagedTorrentHandle) -> bool {
+        db.torrents
+            .get(&handle.id())
+            .is_some_and(|h| Arc::ptr_eq(h, handle))
+    }
+
     pub(crate) async fn try_update_persistence_metadata(&self, handle: &ManagedTorrentHandle) {
+        // A deleted torrent must not be written back.
+        if !Self::contains(&self.db.read(), handle) {
+            return;
+        }
         if let Some(p) = self.persistence.as_ref()
             && let Err(e) = p.update_metadata(handle.id(), handle).await
         {
@@ -2028,6 +2043,8 @@ impl Session {
     }
 
     pub async fn pause(&self, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+        // Before anything is changed: a moving torrent keeps its queue flags.
+        ensure_not_moving(handle)?;
         // A user pause takes the torrent out of the queue and off the disk guard's
         // hands; it stays paused until the user resumes it.
         PolicyFlags::default().store(handle.shared());
@@ -2075,8 +2092,13 @@ impl Session {
         if handle.output_folder() == new_root {
             return Ok(());
         }
-        let guard = begin_move(handle, &new_root)?;
-        self.run_move(handle, new_root, guard).await
+        let guard = self.begin_move(handle, &new_root)?;
+        let session = self.clone();
+        let moved = handle.clone();
+        move_result(self.spawn_move(handle.id(), async move {
+            session.run_move(&moved, new_root, guard).await
+        }))
+        .await
     }
 
     /// A move the user asked for. It turns automatic torrent management off,
@@ -2086,8 +2108,8 @@ impl Session {
     /// pending completion move is dropped.
     ///
     /// Returns once the move has started when it has to copy across
-    /// filesystems; the copy then runs in the background. A same-filesystem
-    /// move completes before returning.
+    /// filesystems, else when the move is done. Either way the move runs in
+    /// its own task, so dropping this future doesn't stop it.
     pub async fn move_torrent(
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
@@ -2114,7 +2136,7 @@ impl Session {
             return Ok(());
         }
 
-        let guard = begin_move(handle, &new_root)?;
+        let guard = self.begin_move(handle, &new_root)?;
         let was_auto = handle.shared().auto_management.swap(false, Relaxed);
         let background = self.forces_copy() || !same_filesystem(&current, &new_root);
         let session = self.clone();
@@ -2131,23 +2153,66 @@ impl Session {
             session.try_update_persistence_metadata(&handle).await;
             result
         };
-        if !background {
-            return finish.await;
+        let done = self.spawn_move(id, finish);
+        if background {
+            return Ok(());
         }
+        move_result(done).await
+    }
+
+    /// Claim the torrent for one storage move.
+    fn begin_move(
+        &self,
+        handle: &ManagedTorrentHandle,
+        new_root: &Path,
+    ) -> anyhow::Result<MoveGuard> {
+        let total_bytes = handle
+            .with_metadata(|m| m.info.lengths().total_length())
+            .unwrap_or_default();
+        // Held until the claim is made, so `delete` can't slip in between.
+        let db = self.db.read();
+        if !Self::contains(&db, handle) {
+            bail!("the torrent is no longer in the session");
+        }
+        let mut progress = handle.shared().move_progress.lock();
+        if progress.is_some() {
+            bail!("the torrent's storage is already being moved");
+        }
+        *progress = Some(crate::torrent_state::stats::MoveProgress {
+            destination: new_root.to_owned(),
+            total_bytes,
+            moved_bytes: 0,
+        });
+        *handle.shared().move_error.lock() = None;
+        Ok(MoveGuard(handle.clone()))
+    }
+
+    /// Run a claimed move in a task of its own. A caller that goes away (a
+    /// dropped HTTP request) must not stop a move half way: nothing would roll
+    /// it back. The receiver gets the result.
+    fn spawn_move(
+        &self,
+        id: TorrentId,
+        work: impl Future<Output = anyhow::Result<()>> + Send + 'static,
+    ) -> oneshot::Receiver<anyhow::Result<()>> {
+        let (tx, rx) = oneshot::channel();
         self.spawn(
             debug_span!(parent: self.rs(), "move_storage", id),
             "move_storage",
             async move {
-                if let Err(e) = finish.await {
+                let result = work.await;
+                if let Err(e) = &result {
                     error!(id, "error moving torrent storage: {e:#}");
                 }
+                // Nobody may be waiting.
+                let _ = tx.send(result);
                 Ok(())
             },
         );
-        Ok(())
+        rx
     }
 
-    /// The move itself, once [`begin_move`] has claimed the torrent.
+    /// The move itself, once [`Self::begin_move`] has claimed the torrent.
     async fn run_move(
         self: &Arc<Self>,
         handle: &ManagedTorrentHandle,
@@ -2155,10 +2220,18 @@ impl Session {
         _guard: MoveGuard,
     ) -> anyhow::Result<()> {
         let was_live = handle.live().is_some();
-        if was_live {
-            handle.pause()?;
+        let result = async {
+            if was_live {
+                handle.pause()?;
+            }
+            // Anything but a stopped, checked torrent may still write to the
+            // files: a running check goes live by itself when it ends.
+            if !handle.with_state(|s| matches!(s, ManagedTorrentState::Paused(_))) {
+                bail!("the torrent can only move once it has been checked and stopped");
+            }
+            self.relocate_stopped(handle, new_root).await
         }
-        let result = self.relocate_stopped(handle, new_root).await;
+        .await;
         if was_live {
             let peer_rx = self.make_peer_rx_managed_torrent(handle, true);
             if let Err(error) = handle.start(peer_rx, false) {
@@ -3313,22 +3386,9 @@ impl Drop for MoveGuard {
     }
 }
 
-/// Claim the torrent for one storage move.
-fn begin_move(handle: &ManagedTorrentHandle, new_root: &Path) -> anyhow::Result<MoveGuard> {
-    let total_bytes = handle
-        .with_metadata(|m| m.info.lengths().total_length())
-        .unwrap_or_default();
-    let mut progress = handle.shared().move_progress.lock();
-    if progress.is_some() {
-        anyhow::bail!("the torrent's storage is already being moved");
-    }
-    *progress = Some(crate::torrent_state::stats::MoveProgress {
-        destination: new_root.to_owned(),
-        total_bytes,
-        moved_bytes: 0,
-    });
-    *handle.shared().move_error.lock() = None;
-    Ok(MoveGuard(handle.clone()))
+/// The result of a move run by `spawn_move`.
+async fn move_result(done: oneshot::Receiver<anyhow::Result<()>>) -> anyhow::Result<()> {
+    done.await.context("the move was interrupted")?
 }
 
 /// Refuse anything that would write to or rename files a move is working on.
