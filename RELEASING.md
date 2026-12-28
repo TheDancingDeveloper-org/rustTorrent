@@ -83,6 +83,16 @@ Release notes: a tag with a checked-in `docs/releases/<tag>.md` uses that file
 verbatim. A tag without one, such as a promoted stable tag, gets
 GitHub-generated notes.
 
+Check in a notes file for every tag you push, in the release pull request.
+Each entry in it, and in the `CHANGELOG.md` section it is built from, links the
+pull request and the commits that made the change, as full URLs:
+
+```md
+- Per-torrent speeds and ETA no longer jump between refreshes
+  ([#413](https://github.com/TheDancingDeveloper-org/rustTorrent/pull/413),
+  [`abc1234`](https://github.com/TheDancingDeveloper-org/rustTorrent/commit/<full sha>)).
+```
+
 ## Rollback
 
 Do not move or replace a published tag. Revert the faulty change on `main`,
