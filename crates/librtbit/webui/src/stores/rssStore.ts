@@ -7,6 +7,9 @@ import {
   RssSeries,
 } from "../api-types";
 
+import { RssItemSortColumn } from "../helper/rssItemsSort";
+import { SortToggleDirection } from "../helper/sortToggle";
+
 export interface RssStore {
   feeds: RssFeedConfig[];
   setFeeds: (feeds: RssFeedConfig[]) => void;
@@ -25,6 +28,13 @@ export interface RssStore {
 
   selectedFeedFilter: string | null; // null = show all
   setSelectedFeedFilter: (feed: string | null) => void;
+
+  itemsSortColumn: RssItemSortColumn;
+  itemsSortDirection: SortToggleDirection;
+  setItemsSort: (
+    column: RssItemSortColumn,
+    direction: SortToggleDirection,
+  ) => void;
 
   loading: boolean;
   setLoading: (loading: boolean) => void;
@@ -48,6 +58,11 @@ export const useRssStore = create<RssStore>((set) => ({
 
   selectedFeedFilter: null,
   setSelectedFeedFilter: (feed) => set({ selectedFeedFilter: feed }),
+
+  itemsSortColumn: "published",
+  itemsSortDirection: "desc",
+  setItemsSort: (column, direction) =>
+    set({ itemsSortColumn: column, itemsSortDirection: direction }),
 
   loading: false,
   setLoading: (loading) => set({ loading }),
