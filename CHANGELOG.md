@@ -11,6 +11,7 @@ upgrade notes in each release describe what to back up and check.
 
 ### Fixed
 
+- Magnet links that rtbit writes now percent-encode tracker URLs, so a tracker URL containing `&`, `#` or `+` is no longer cut short or changed, and include the torrent name as `dn=`.
 - qBittorrent apps such as qBitController and Captain qBit list torrents again: `sync/maindata` now includes the `server_state` fields they require, and torrents report `private` and `popularity`.
 - RSS feeds are fetched with a `User-Agent` and `Accept` header, and a feed host with several addresses is tried at all of them instead of only the last.
 - Adding or editing an RSS feed polls it straight away. Other feeds keep their own poll intervals.
@@ -25,6 +26,7 @@ upgrade notes in each release describe what to back up and check.
 
 ### Added
 
+- A "Move…" entry in the torrent right-click menu moves the selected torrents to a chosen folder and shows move progress and failures. A manual move now turns off automatic management and keeps unfinished torrents from moving back on completion.
 - Settings > Speed: download and upload rate limits can be entered in Mbps as well as bytes per second.
 
 ## [0.2.0-beta.11] - 2026-12-25
