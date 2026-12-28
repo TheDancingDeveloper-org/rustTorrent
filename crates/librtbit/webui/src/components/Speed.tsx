@@ -4,6 +4,7 @@ import {
   STATE_PAUSED,
   STATE_ERROR,
 } from "../api-types";
+import { uploadedTotal } from "../helper/uploadTotals";
 import { formatBytes } from "../helper/formatBytes";
 
 export const Speed: React.FC<{ statsResponse: TorrentStats }> = ({
@@ -31,9 +32,9 @@ export const Speed: React.FC<{ statsResponse: TorrentStats }> = ({
       )}
       <span className="text-primary">
         ↑ {statsResponse.live.upload_speed?.human_readable}
-        {statsResponse.live.snapshot.uploaded_bytes > 0 && (
+        {uploadedTotal(statsResponse) > 0 && (
           <span className="text-secondary">
-            ({formatBytes(statsResponse.live.snapshot.uploaded_bytes)})
+            ({formatBytes(uploadedTotal(statsResponse))})
           </span>
         )}
       </span>

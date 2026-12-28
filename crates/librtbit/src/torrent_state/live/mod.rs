@@ -556,6 +556,20 @@ impl TorrentStateLive {
     pub fn get_uploaded_bytes(&self) -> u64 {
         self.stats.uploaded_bytes.load(Ordering::Relaxed)
     }
+    #[cfg(test)]
+    pub(crate) fn add_transferred_for_test(&self, fetched: u64, uploaded: u64) {
+        self.stats
+            .fetched_bytes
+            .fetch_add(fetched, Ordering::Relaxed);
+        self.stats
+            .uploaded_bytes
+            .fetch_add(uploaded, Ordering::Relaxed);
+    }
+
+    pub(crate) fn get_fetched_bytes(&self) -> u64 {
+        self.stats.fetched_bytes.load(Ordering::Relaxed)
+    }
+
     pub fn get_downloaded_bytes(&self) -> u64 {
         self.stats
             .downloaded_and_checked_bytes
@@ -662,10 +676,21 @@ impl TorrentStateLive {
         // into_chunks() will requeue any in-flight pieces
         let chunk_tracker = piece_tracker.into_chunks();
 
+        let files = self.files.take()?;
+
+        // Carry this run's counters over. Done here so that every way a run
+        // ends (pause, recheck, fatal error) keeps them.
+        self.shared
+            .uploaded_bytes_base
+            .fetch_add(self.get_uploaded_bytes(), Ordering::Relaxed);
+        self.shared
+            .session_fetched_bytes_base
+            .fetch_add(self.get_fetched_bytes(), Ordering::Relaxed);
+
         Ok(TorrentStatePaused {
             shared: self.shared.clone(),
             metadata: self.metadata.clone(),
-            files: self.files.take()?,
+            files,
             chunk_tracker,
             file_priority_levels: g.file_priority_levels.clone(),
             streams: self.streams.clone(),

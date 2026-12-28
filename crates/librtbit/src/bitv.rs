@@ -57,6 +57,9 @@ pub trait BitV: Send + Sync {
     fn into_dyn(self) -> Box<dyn BitV>;
     fn as_bytes(&self) -> &[u8];
     fn flush(&mut self, flush_async: bool) -> anyhow::Result<()>;
+    /// Stop this bitfield from being written back when dropped, for one that
+    /// was rejected and must not overwrite its replacement.
+    fn discard_on_drop(&mut self) {}
 }
 
 pub type BoxBitV = Box<dyn BitV>;
@@ -68,10 +71,14 @@ struct DiskFlushRequest {
 pub struct DiskBackedBitV {
     bv: BitBox<u8, Msb0>,
     flush_tx: tokio::sync::mpsc::UnboundedSender<DiskFlushRequest>,
+    discarded: bool,
 }
 
 impl Drop for DiskBackedBitV {
     fn drop(&mut self) {
+        if self.discarded {
+            return;
+        }
         if self
             .flush_tx
             .send(DiskFlushRequest {
@@ -155,7 +162,11 @@ impl DiskBackedBitV {
                 Ok::<_, anyhow::Error>(())
             },
         );
-        Ok(Self { bv, flush_tx: tx })
+        Ok(Self {
+            bv,
+            flush_tx: tx,
+            discarded: false,
+        })
     }
 }
 
@@ -202,6 +213,10 @@ impl BitV for DiskBackedBitV {
         self.flush_tx.send(req).context("flusher task is dead")
     }
 
+    fn discard_on_drop(&mut self) {
+        self.discarded = true;
+    }
+
     fn into_dyn(self) -> Box<dyn BitV> {
         Box::new(self)
     }
@@ -224,7 +239,34 @@ impl BitV for Box<dyn BitV> {
         (**self).flush(flush_async)
     }
 
+    fn discard_on_drop(&mut self) {
+        (**self).discard_on_drop()
+    }
+
     fn into_dyn(self) -> Box<dyn BitV> {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn discarded_bitv_is_not_written_back_on_drop() -> anyhow::Result<()> {
+        let dir = tempfile::TempDir::with_prefix("bitv_discard")?;
+        let filename = dir.path().join("a.bitv");
+        std::fs::write(&filename, bitv_with_header(&[0xf0]))?;
+
+        let mut bitv = DiskBackedBitV::new(filename.clone(), BlockingSpawner::new(1))
+            .await?
+            .into_dyn();
+        bitv.discard_on_drop();
+        std::fs::remove_file(&filename)?;
+        drop(bitv);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        assert!(!filename.exists(), "the rejected bitfield was written back");
+        Ok(())
     }
 }

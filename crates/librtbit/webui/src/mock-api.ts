@@ -311,6 +311,8 @@ function generateTorrentStats(id: number): TorrentStats {
     error: state === "error" ? "Connection timed out" : null,
     file_progress: fileProgress,
     progress_bytes: progressBytes,
+    // All-time, so larger than the live run's counter and kept when paused.
+    uploaded_bytes: Math.floor(progressBytes * (0.5 + rand())),
     finished,
     total_bytes: totalBytes,
     live:

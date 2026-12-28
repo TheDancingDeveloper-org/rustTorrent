@@ -1,3 +1,4 @@
 .github/CODEOWNERS @thedancingdeveloper
 .github/workflows/ @thedancingdeveloper
+ci/check-runners.py @thedancingdeveloper
 ci/migration-policy.sh @thedancingdeveloper

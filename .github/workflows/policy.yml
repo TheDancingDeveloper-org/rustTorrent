@@ -5,6 +5,8 @@ on:
     # The queue pushes gh-readonly-queue/main/* refs; its merge_group run covers them.
     branches-ignore: ['gh-readonly-queue/**']
   pull_request:
+    # `labeled` lets a maintainer run a reviewed fork commit (docs/ci.md).
+    types: [opened, synchronize, reopened, labeled]
   merge_group:
   workflow_dispatch:
 
@@ -20,11 +22,16 @@ jobs:
     runs-on: [self-hosted, linux]
     steps:
       # Required check: a skipped job would count as passing, so fork pull
-      # requests fail here instead, before any fork code is checked out.
-      - name: Refuse fork pull requests
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+      # requests fail here instead, before any fork code is checked out. The
+      # approval covers one commit: a later push is a `synchronize` event and
+      # fails again until the label is removed and added back.
+      - name: Refuse unapproved fork pull requests
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name != github.repository &&
+          !(github.event.action == 'labeled' && github.event.label.name == 'safe-to-test')
         run: |
-          echo "::error::Fork pull requests do not run on self-hosted runners. Push the branch to this repository to get policy checks."
+          echo "::error::A maintainer must review this commit and then add the safe-to-test label. See docs/ci.md."
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
