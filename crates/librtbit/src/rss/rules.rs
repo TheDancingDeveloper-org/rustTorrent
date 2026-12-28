@@ -274,7 +274,8 @@ pub fn series_key(title: &str) -> String {
 
 fn find_crossed(lower: &str) -> Option<usize> {
     let bytes = lower.as_bytes();
-    bytes.iter().enumerate().find_map(|(index, _)| {
+    // `char_indices`: slicing inside a multi-byte character would panic.
+    lower.char_indices().find_map(|(index, _)| {
         let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
         (at_boundary && parse_crossed(&lower[index..]).is_some()).then_some(index)
     })
@@ -283,6 +284,14 @@ fn find_crossed(lower: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Feed titles are untrusted text, and a panic aborts the process.
+    #[test]
+    fn series_key_accepts_non_ascii_titles() {
+        assert_eq!(series_key("Show 2x05 Pok\u{e9}mon"), "show");
+        series_key("Pok\u{e9}mon S01E01 1080p");
+        series_key("[G] \u{846c}\u{9001} - 05");
+    }
 
     fn rule(pattern: &str, category: &str) -> RssRule {
         RssRule {
