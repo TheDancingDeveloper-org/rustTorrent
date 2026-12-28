@@ -22,7 +22,8 @@ export function bpsToDisplayValue(
 ): string {
   if (bps == null || bps <= 0) return "";
   if (unit === "mbps") {
-    return String(parseFloat((bps / BYTES_PER_MEGABIT).toFixed(3)));
+    // Six places resolve a single byte per second (0.000008 Mbps).
+    return String(parseFloat((bps / BYTES_PER_MEGABIT).toFixed(6)));
   }
   return String(bps);
 }

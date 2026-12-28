@@ -18,6 +18,7 @@ export const FormInput: React.FC<{
   help?: string;
   disabled?: boolean;
   onChange?: ChangeEventHandler<HTMLInputElement>;
+  onBlur?: React.FocusEventHandler<HTMLInputElement>;
   // Validation or status text under the input (settings rows only)
   footer?: ReactNode;
 }> = ({
@@ -26,6 +27,7 @@ export const FormInput: React.FC<{
   name,
   disabled,
   onChange,
+  onBlur,
   onKeyDown,
   setting,
   label,
@@ -61,6 +63,7 @@ export const FormInput: React.FC<{
           value={value}
           onKeyDown={onKeyDown}
           onChange={onChange}
+          onBlur={onBlur}
         />
       </SettingRow>
     );
@@ -82,6 +85,7 @@ export const FormInput: React.FC<{
         value={value}
         onKeyDown={onKeyDown}
         onChange={onChange}
+        onBlur={onBlur}
       />
       {help && <div className="text-sm text-secondary">{help}</div>}
       {footer}

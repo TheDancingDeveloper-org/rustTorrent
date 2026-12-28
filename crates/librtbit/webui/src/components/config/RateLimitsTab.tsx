@@ -47,6 +47,36 @@ const timeStrToMinutes = (time: string): number => {
   return (h || 0) * 60 + (m || 0);
 };
 
+const SpeedLimitInput: React.FC<{
+  setting: string;
+  name: string;
+  direction: string;
+  unit: SpeedLimitUnit;
+  bps: number | null | undefined;
+  onBpsChange: (value: number | null) => void;
+}> = ({ setting, name, direction, unit, bps, onBpsChange }) => {
+  // The typed text is kept while editing: re-deriving it from bytes/s on every
+  // keystroke would turn "10.0" into "10" and the next "5" into 105.
+  const [draft, setDraft] = useState<string | null>(null);
+
+  return (
+    <FormInput
+      setting={setting}
+      name={name}
+      inputType="number"
+      step={unit === "mbps" ? "any" : "1"}
+      min="0"
+      value={draft ?? bpsToDisplayValue(bps, unit)}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        onBpsChange(displayValueToBps(e.target.valueAsNumber, unit));
+      }}
+      onBlur={() => setDraft(null)}
+      help={formatSpeedLimitHelp(bps, direction, unit, formatBytes)}
+    />
+  );
+};
+
 export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
   downloadBps,
   uploadBps,
@@ -149,43 +179,21 @@ export const RateLimitsTab: React.FC<RateLimitsTabProps> = ({
             ))}
           </select>
         </SettingRow>
-        <FormInput
+        <SpeedLimitInput
           setting="download-rate-limit"
           name="download_bps"
-          inputType="number"
-          step={speedUnit === "mbps" ? "any" : "1"}
-          min="0"
-          value={bpsToDisplayValue(downloadBps, speedUnit)}
-          onChange={(e) => {
-            onDownloadBpsChange(
-              displayValueToBps(e.target.valueAsNumber, speedUnit),
-            );
-          }}
-          help={formatSpeedLimitHelp(
-            downloadBps,
-            "download",
-            speedUnit,
-            formatBytes,
-          )}
+          direction="download"
+          unit={speedUnit}
+          bps={downloadBps}
+          onBpsChange={onDownloadBpsChange}
         />
-        <FormInput
+        <SpeedLimitInput
           setting="upload-rate-limit"
           name="upload_bps"
-          inputType="number"
-          step={speedUnit === "mbps" ? "any" : "1"}
-          min="0"
-          value={bpsToDisplayValue(uploadBps, speedUnit)}
-          onChange={(e) => {
-            onUploadBpsChange(
-              displayValueToBps(e.target.valueAsNumber, speedUnit),
-            );
-          }}
-          help={formatSpeedLimitHelp(
-            uploadBps,
-            "upload",
-            speedUnit,
-            formatBytes,
-          )}
+          direction="upload"
+          unit={speedUnit}
+          bps={uploadBps}
+          onBpsChange={onUploadBpsChange}
         />
         <FormInput
           setting="peer-limit"
