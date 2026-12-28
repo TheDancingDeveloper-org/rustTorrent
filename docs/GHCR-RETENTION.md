@@ -1,9 +1,9 @@
 # GHCR retention
 
-Container retention for this repository is governed by the organization-wide
-policy in [github-policy](https://github.com/TheDancingDeveloper-org/github-policy/blob/main/docs/GHCR-RETENTION.md).
-The local workflow only declares this repository's package names; it does not
-define separate retention numbers or cleanup rules.
+`.github/workflows/ghcr-retention.yml` cleans up untagged versions of the
+`rusttorrent` container package. It keeps every tagged version, every manifest
+a tagged image references, and the 20 newest untagged versions.
 
-The scheduled run is a dry run and uploads before/after counts and a deletion
-plan. Applying a plan requires an explicit workflow dispatch after review.
+The workflow runs only on manual dispatch. It defaults to a dry run that lists
+the versions it would delete in the job log; dispatch it again with
+`apply=true` to delete them.

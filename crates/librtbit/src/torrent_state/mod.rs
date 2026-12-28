@@ -375,8 +375,16 @@ pub struct ManagedTorrentShared {
     pub(crate) share_paused: AtomicBool,
 
     /// Bytes uploaded in earlier runs of this torrent. Each live run starts its
-    /// own counter at zero, so a pause adds that run's total here.
+    /// own counter at zero, so ending a run adds its total here.
     pub(crate) uploaded_bytes_base: std::sync::atomic::AtomicU64,
+
+    /// The part of `uploaded_bytes_base` that was restored from persistence,
+    /// so was not uploaded by this process.
+    pub(crate) uploaded_bytes_at_load: std::sync::atomic::AtomicU64,
+
+    /// Bytes fetched by this process in earlier live runs of this torrent.
+    /// Not persisted.
+    pub(crate) session_fetched_bytes_base: std::sync::atomic::AtomicU64,
 }
 
 impl ManagedTorrentShared {
@@ -1032,9 +1040,6 @@ impl ManagedTorrent {
         match &g.state {
             ManagedTorrentState::Live(live) => {
                 let paused = live.pause()?;
-                self.shared
-                    .uploaded_bytes_base
-                    .fetch_add(live.get_uploaded_bytes(), Ordering::Relaxed);
                 g.state = ManagedTorrentState::Paused(paused);
                 g.paused = true;
                 self.state_change_notify.notify_waiters();
@@ -1114,11 +1119,35 @@ impl ManagedTorrent {
 
     /// Bytes uploaded across every run of this torrent, including the current one.
     pub fn uploaded_bytes(&self) -> u64 {
-        let live = self.with_state(|s| match s {
-            ManagedTorrentState::Live(l) => l.get_uploaded_bytes(),
-            _ => 0,
-        });
-        self.shared.uploaded_bytes_base.load(Ordering::Relaxed) + live
+        // The base is read under the state lock so that a run ending
+        // concurrently is not counted twice.
+        self.with_state(|s| {
+            let live = match s {
+                ManagedTorrentState::Live(l) => l.get_uploaded_bytes(),
+                _ => 0,
+            };
+            self.shared.uploaded_bytes_base.load(Ordering::Relaxed) + live
+        })
+    }
+
+    /// Bytes uploaded since this process loaded the torrent.
+    pub fn session_uploaded_bytes(&self) -> u64 {
+        self.uploaded_bytes()
+            .saturating_sub(self.shared.uploaded_bytes_at_load.load(Ordering::Relaxed))
+    }
+
+    /// Bytes fetched from peers since this process loaded the torrent.
+    pub fn session_downloaded_bytes(&self) -> u64 {
+        self.with_state(|s| {
+            let live = match s {
+                ManagedTorrentState::Live(l) => l.get_fetched_bytes(),
+                _ => 0,
+            };
+            self.shared
+                .session_fetched_bytes_base
+                .load(Ordering::Relaxed)
+                + live
+        })
     }
 
     /// Get stats.
@@ -1142,8 +1171,8 @@ impl ManagedTorrent {
             moving: self.shared.move_progress.lock().clone(),
         };
 
-        resp.uploaded_bytes = self.shared.uploaded_bytes_base.load(Ordering::Relaxed);
         self.with_state(|s| {
+            resp.uploaded_bytes = self.shared.uploaded_bytes_base.load(Ordering::Relaxed);
             match s {
                 // Stopped before its check: nothing is verified yet.
                 ManagedTorrentState::Initializing(i) if i.is_deferred() => {
