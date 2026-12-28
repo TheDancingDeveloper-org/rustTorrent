@@ -2013,6 +2013,7 @@ async fn arr_test_connection_and_grab_flow() {
         magnet.starts_with(&format!("magnet:?xt=urn:btih:{hash}")),
         "{magnet}"
     );
+    assert!(magnet.contains("&dn="), "{magnet}");
     assert_eq!(
         get(&router, "/torrents/info?category=other").await.json(),
         serde_json::json!([])
