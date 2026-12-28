@@ -4027,3 +4027,62 @@ async fn set_save_path_rejects_a_folder_outside_the_download_roots() {
     assert_eq!(handle.output_folder(), output.path());
     assert!(handle.stats().moving.is_none());
 }
+
+#[tokio::test]
+async fn refused_delete_is_reported_to_the_client() {
+    let (state, session, output) = qbit_state().await;
+    std::fs::write(output.path().join("payload.bin"), vec![0x71; 32 * 1024]).unwrap();
+    let handle = add_single_file_torrent(&session, output.path(), true, Vec::new()).await;
+    *handle.shared().move_progress.lock() = Some(Default::default());
+    let body = format!("hashes={}&deleteFiles=true", handle.info_hash().as_string());
+
+    let response = super::torrent_actions::h_torrents_delete(
+        axum::extract::State(state.clone()),
+        Bytes::from(body),
+    )
+    .await
+    .into_response();
+
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(session.get(handle.id().into()).is_some());
+    assert!(output.path().join("payload.bin").exists());
+}
+
+#[tokio::test]
+async fn dropped_set_download_path_still_records_the_save_path() {
+    use futures::FutureExt;
+    let (_state, session, output) = qbit_state().await;
+    let src = output.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("payload.bin"), vec![0x33; 32 * 1024]).unwrap();
+    let torrent = create_test_torrent(&src).await;
+    // Added where there is no data, so it is unfinished.
+    let save = output.path().join("save");
+    let handle = session
+        .add_torrent(
+            AddTorrent::from_bytes(torrent),
+            Some(AddTorrentOptions {
+                paused: true,
+                overwrite: true,
+                output_folder: Some(save.to_string_lossy().into_owned()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .into_handle()
+        .unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    let incomplete = output.path().join("incomplete");
+
+    assert!(
+        session
+            .set_download_path(&handle, Some(incomplete.clone()))
+            .now_or_never()
+            .is_none()
+    );
+    wait_for_move(&handle).await;
+
+    assert_eq!(handle.output_folder(), incomplete.join("src"));
+    assert_eq!(handle.shared().pending_save_path.read().clone(), Some(save));
+}

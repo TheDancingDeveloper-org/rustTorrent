@@ -878,7 +878,7 @@ pub(super) struct DeleteForm {
 pub(super) async fn h_torrents_delete(
     State(state): State<Arc<QbitState>>,
     body: Bytes,
-) -> &'static str {
+) -> axum::response::Response {
     let form: DeleteForm = serde_urlencoded::from_bytes(&body).unwrap_or_default();
     let api = &state.api_state.api;
     let hashes = resolve_hashes(api, &form.hashes);
@@ -887,6 +887,7 @@ pub(super) async fn h_torrents_delete(
         .as_deref()
         .is_some_and(|s| s.eq_ignore_ascii_case("true"));
 
+    let mut last_error = None;
     for idx in hashes {
         let result = if delete_files {
             api.api_torrent_action_delete(idx).await
@@ -895,10 +896,15 @@ pub(super) async fn h_torrents_delete(
         };
         if let Err(e) = result {
             warn!("qbit compat: error deleting torrent {idx}: {e:#}");
+            // A client told "Ok." would forget a torrent that is still here.
+            last_error = Some(e.into());
         }
     }
 
-    "Ok."
+    match last_error {
+        Some(error) => rename_conflict(error),
+        None => (StatusCode::OK, "Ok.").into_response(),
+    }
 }
 
 #[derive(Deserialize, Default)]
