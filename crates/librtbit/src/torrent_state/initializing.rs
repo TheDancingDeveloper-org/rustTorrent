@@ -178,6 +178,11 @@ impl TorrentStateInitializing {
 
                     // Ok(false) is a hash mismatch: only Ok(true) proves the piece.
                     if !matches!(fo.check_piece(piece_id), Ok(true)) {
+                        // A pause cancels the token and then takes the files, so
+                        // a read failing after that says nothing about the data.
+                        if token.is_cancelled() {
+                            return Err(librtbit_core::spawn_utils::Cancelled.into());
+                        }
                         return Ok(true);
                     }
 
