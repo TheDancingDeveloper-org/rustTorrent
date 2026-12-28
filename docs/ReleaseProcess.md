@@ -76,7 +76,7 @@ Known permission failure modes:
   `prod-mydevenv2` from outside the active session; restarting the current
   container terminates the agent session.
 - Binary releases use the workflow-scoped `GITHUB_TOKEN` with `contents: write`.
-- Container publication and the weekly GHCR retention job use the
+- Container publication and the manually dispatched GHCR retention job use the
   workflow-scoped `GITHUB_TOKEN` with `packages: write`. If GHCR login or
   publication fails, check that the package grants this repository write
   (retention: admin) access under the package's Actions access settings.

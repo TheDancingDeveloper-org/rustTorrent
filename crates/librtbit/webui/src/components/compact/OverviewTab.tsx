@@ -5,6 +5,7 @@ import {
   STATE_LIVE,
   STATE_PAUSED,
 } from "../../api-types";
+import { uploadedTotal, uploadRatio } from "../../helper/uploadTotals";
 import { formatBytes } from "../../helper/formatBytes";
 import { getCompletionETA } from "../../helper/getCompletionETA";
 import { PiecesCanvas } from "./PiecesCanvas";
@@ -78,7 +79,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ torrent }) => {
     : (statsResponse.live?.snapshot.have_pieces ?? 0);
   const pieceSize = totalPieces > 0 ? totalBytes / totalPieces : 0;
 
-  const totalUploadedBytes = statsResponse.live?.snapshot.uploaded_bytes ?? 0;
+  const totalUploadedBytes = uploadedTotal(statsResponse);
 
   const progressPct = error
     ? 100
@@ -159,7 +160,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({ torrent }) => {
           <LV label="Ratio" value={
               (
                 statsResponse.ratio ??
-                (totalBytes > 0 ? totalUploadedBytes / totalBytes : 0)
+                uploadRatio(statsResponse)
               ).toFixed(2)
             }
           />

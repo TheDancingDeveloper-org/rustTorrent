@@ -65,8 +65,8 @@ skip today; if a doctest gains assertions, add a `cargo test --doc` step rather
 than assume nextest covered it.
 
 The `scripts` job is not path-scoped: it runs `scripts/check-repo-hygiene.sh`,
-`scripts/test-publish.sh`, `packaging/scripts/test-render.sh` and
-`scripts/test_import_qbit.py` on every run,
+`scripts/test-publish.sh`, `scripts/test-runner-policy.sh`,
+`packaging/scripts/test-render.sh` and `scripts/test_import_qbit.py` on every run,
 because they take seconds and guard files outside every scoped path.
 
 `ci.yml` no longer uses `paths-ignore`. A required check that never starts
@@ -82,13 +82,33 @@ cannot cancel the required `merge_group` run. Each queue entry has its own
 
 ### Runners
 
-Queue runs use the same `self-hosted` label as PR runs. The `rust` job runs on
-the local tailnet runners, `[self-hosted, Linux, X64, tailnet]`, the same
-idle node-f runners the other jobs use. It used to target the GCP spot pool
-(`gcp-rust`), which scales from zero; jobs waited up to 68 minutes for it, so
-that label was retired on 2026-10-21. No workflow targets GCP or spot labels.
-The runner-policy gate only requires a literal `self-hosted` and no dynamic
-`runs-on`, so the new labels need no allowlist change.
+The `classify changes`, `scripts` and `website` jobs in `ci.yml`, and
+`website.yml`, run on `ci-small`: no Docker and no Rust toolchain, with 500m
+CPU and 1 GiB requested (limits 2 CPU, 4 GiB). `ci-small` is an ARC scale set
+selected by its name alone, which both policy gates allow. The `rust` job runs
+on `[self-hosted, linux, rust-heavy]`. The other jobs use `self-hosted`
+runners; `policy` stays there because `cargo deny` needs cargo. No workflow
+targets GCP or spot labels.
+
+## Fork pull requests
+
+A fork pull request fails `policy` and skips `ci.yml` until a maintainer
+approves one commit of it. The code will run on self-hosted runners, both on
+the pull request and later in the merge queue (including container and interop
+jobs).
+
+1. Review the head commit and note its SHA. Read any change to `.github/`,
+   `ci/`, `Dockerfile*`, build scripts and tests. A fork can edit the workflows
+   themselves, so GitHub's run approval is the real gate.
+2. Add the `safe-to-test` label. Add no other label at the same time.
+3. Check that the new runs are for the SHA you reviewed, then approve them.
+4. Wait for those runs to finish, then land through the merge queue. Never
+   merge directly: skipped checks from earlier runs also count as success.
+
+The label counts only on the event that adds it. After a new push, review again,
+then remove and re-add the label. Removing the label does not withdraw an
+approval; close or dequeue the pull request instead. Adding any other label to a
+fork pull request afterwards fails `policy` again; re-add `safe-to-test`.
 
 ## MSE interop runs in the merge queue and on dispatch only
 
