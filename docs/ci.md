@@ -65,8 +65,8 @@ skip today; if a doctest gains assertions, add a `cargo test --doc` step rather
 than assume nextest covered it.
 
 The `scripts` job is not path-scoped: it runs `scripts/check-repo-hygiene.sh`,
-`scripts/test-publish.sh`, `packaging/scripts/test-render.sh` and
-`scripts/test_import_qbit.py` on every run,
+`scripts/test-publish.sh`, `scripts/test-runner-policy.sh`,
+`packaging/scripts/test-render.sh` and `scripts/test_import_qbit.py` on every run,
 because they take seconds and guard files outside every scoped path.
 
 `ci.yml` no longer uses `paths-ignore`. A required check that never starts
@@ -82,13 +82,13 @@ cannot cancel the required `merge_group` run. Each queue entry has its own
 
 ### Runners
 
-Queue runs use the same `self-hosted` label as PR runs. The `rust` job runs on
-the local tailnet runners, `[self-hosted, Linux, X64, tailnet]`, the same
-idle node-f runners the other jobs use. It used to target the GCP spot pool
-(`gcp-rust`), which scales from zero; jobs waited up to 68 minutes for it, so
-that label was retired on 2026-10-21. No workflow targets GCP or spot labels.
-The runner-policy gate only requires a literal `self-hosted` and no dynamic
-`runs-on`, so the new labels need no allowlist change.
+The `classify changes`, `scripts` and `website` jobs in `ci.yml`, and
+`website.yml`, run on `ci-small`: no Docker and no Rust toolchain, with 500m
+CPU and 1 GiB requested (limits 2 CPU, 4 GiB). `ci-small` is an ARC scale set
+selected by its name alone, which both policy gates allow. The `rust` job runs
+on `[self-hosted, linux, rust-heavy]`. The other jobs use `self-hosted`
+runners; `policy` stays there because `cargo deny` needs cargo. No workflow
+targets GCP or spot labels.
 
 ## MSE interop runs in the merge queue and on dispatch only
 

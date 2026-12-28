@@ -3438,3 +3438,126 @@ async fn read_endpoint_post_body_handling() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// `*_session` fields count this process's transfers only, and the all-time
+/// upload total survives a pause and resume.
+#[tokio::test(flavor = "multi_thread")]
+async fn session_fields_exclude_restored_totals() {
+    use std::sync::atomic::Ordering;
+
+    let (_state, session, output) = qbit_state().await;
+    let handle = add_paused_torrent(&session, &output, 7).await;
+    // As restored from a previous run.
+    handle
+        .shared()
+        .uploaded_bytes_base
+        .store(1000, Ordering::Relaxed);
+    handle
+        .shared()
+        .uploaded_bytes_at_load
+        .store(1000, Ordering::Relaxed);
+
+    session.unpause(&handle).await.unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    let live = handle.live().expect("torrent should be live");
+    live.add_transferred_for_test(30, 70);
+    let check = |label: &str| {
+        let info = super::torrents::build_torrent_info(&handle, &handle.stats(), 0);
+        assert_eq!(info.uploaded, 1070, "{label}");
+        assert_eq!(info.uploaded_session, 70, "{label}");
+        assert_eq!(info.downloaded_session, 30, "{label}");
+    };
+    check("live");
+    session.pause(&handle).await.unwrap();
+    check("paused");
+    session.unpause(&handle).await.unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    check("resumed");
+}
+
+/// A paused torrent with 1000 bytes uploaded in a previous run, then started
+/// and given 30 bytes downloaded and 70 uploaded in this one.
+async fn live_torrent_with_transfers(
+    session: &Arc<Session>,
+    output: &tempfile::TempDir,
+    byte: u8,
+) -> crate::torrent_state::ManagedTorrentHandle {
+    use std::sync::atomic::Ordering;
+
+    let handle = add_paused_torrent(session, output, byte).await;
+    let shared = handle.shared();
+    shared.uploaded_bytes_base.store(1000, Ordering::Relaxed);
+    shared.uploaded_bytes_at_load.store(1000, Ordering::Relaxed);
+    session.unpause(&handle).await.unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    handle
+        .live()
+        .expect("torrent should be live")
+        .add_transferred_for_test(30, 70);
+    handle
+}
+
+fn assert_transfers(handle: &crate::torrent_state::ManagedTorrentHandle, label: &str) {
+    let info = super::torrents::build_torrent_info(handle, &handle.stats(), 0);
+    assert_eq!(info.uploaded, 1070, "{label}");
+    assert_eq!(info.uploaded_session, 70, "{label}");
+    assert_eq!(info.downloaded_session, 30, "{label}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transfer_counters_survive_a_forced_recheck() {
+    let (_state, session, output) = qbit_state().await;
+    let handle = live_torrent_with_transfers(&session, &output, 8).await;
+
+    session.force_recheck(&handle).await.unwrap();
+    assert_transfers(&handle, "checking");
+    handle.wait_until_initialized().await.unwrap();
+    assert!(handle.live().is_some(), "should resume after the check");
+    assert_transfers(&handle, "rechecked");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transfer_counters_survive_a_fatal_error() {
+    let (_state, session, output) = qbit_state().await;
+    let handle = live_torrent_with_transfers(&session, &output, 9).await;
+
+    let live = handle.live().unwrap();
+    assert!(live.on_fatal_error(anyhow::anyhow!("disk gone")).is_err());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(handle.stats().state, TorrentStatsState::Error) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("torrent should stop with an error");
+    assert_transfers(&handle, "errored");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn properties_report_this_sessions_transfers() {
+    let (state, session, output) = qbit_state().await;
+    let handle = live_torrent_with_transfers(&session, &output, 10).await;
+    let router = super::make_qbit_router(state.api_state.clone());
+
+    for label in ["live", "paused"] {
+        let request = http::Request::builder()
+            .uri(format!(
+                "/torrents/properties?hash={}",
+                handle.info_hash().as_string()
+            ))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{label}");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let properties: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(properties["total_uploaded"], 1070, "{label}");
+        assert_eq!(properties["total_uploaded_session"], 70, "{label}");
+        assert_eq!(properties["total_downloaded_session"], 30, "{label}");
+        if label == "live" {
+            session.pause(&handle).await.unwrap();
+        }
+    }
+}
