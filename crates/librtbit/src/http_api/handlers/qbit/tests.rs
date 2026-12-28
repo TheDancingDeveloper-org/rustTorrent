@@ -3440,7 +3440,7 @@ async fn read_endpoint_post_body_handling() {
 }
 
 /// `*_session` fields count this process's transfers only, and the all-time
-/// upload total survives every way a live run ends.
+/// upload total survives a pause and resume.
 #[tokio::test(flavor = "multi_thread")]
 async fn session_fields_exclude_restored_totals() {
     use std::sync::atomic::Ordering;
