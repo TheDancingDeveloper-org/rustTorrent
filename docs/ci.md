@@ -90,6 +90,19 @@ that label was retired on 2026-10-21. No workflow targets GCP or spot labels.
 The runner-policy gate only requires a literal `self-hosted` and no dynamic
 `runs-on`, so the new labels need no allowlist change.
 
+## Fork pull requests
+
+A fork pull request fails `policy` and skips `ci.yml` until a maintainer
+approves one commit of it:
+
+1. Review the head commit, including any change under `.github/`, `ci/`, build
+   scripts and tests. It will run on self-hosted runners.
+2. Approve the waiting workflow runs, then add the `safe-to-test` label.
+
+The label counts only on the event that adds it. After a new push, review again,
+then remove and re-add the label. Adding any other label to a fork pull request
+afterwards fails `policy` again; re-add `safe-to-test` to clear it.
+
 ## MSE interop runs in the merge queue and on dispatch only
 
 `mse-interop.yml` runs `tests/mse-interop/run.sh` (rtbit against qBittorrent in

@@ -6,6 +6,8 @@ name: CI
 # success, so a required check never stays pending. See docs/ci.md.
 on:
   pull_request:
+    # `labeled` lets a maintainer run a reviewed fork commit (docs/ci.md).
+    types: [opened, synchronize, reopened, labeled]
   merge_group:
   workflow_dispatch:
 
@@ -21,9 +23,13 @@ concurrency:
 jobs:
   changes:
     name: classify changes
-    # Fork pull requests must not reach self-hosted runners. Every other job
-    # needs this one, so skipping it here skips the whole fork run.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork pull requests reach self-hosted runners only on the event where a
+    # maintainer adds `safe-to-test`. Every other job needs this one, so
+    # skipping it here skips the whole fork run.
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository ||
+      (github.event.action == 'labeled' && github.event.label.name == 'safe-to-test')
     runs-on: [self-hosted, linux]
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
