@@ -3438,3 +3438,39 @@ async fn read_endpoint_post_body_handling() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+/// `*_session` fields count this process's transfers only, and the all-time
+/// upload total survives every way a live run ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn session_fields_exclude_restored_totals() {
+    use std::sync::atomic::Ordering;
+
+    let (_state, session, output) = qbit_state().await;
+    let handle = add_paused_torrent(&session, &output, 7).await;
+    // As restored from a previous run.
+    handle
+        .shared()
+        .uploaded_bytes_base
+        .store(1000, Ordering::Relaxed);
+    handle
+        .shared()
+        .uploaded_bytes_at_load
+        .store(1000, Ordering::Relaxed);
+
+    session.unpause(&handle).await.unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    let live = handle.live().expect("torrent should be live");
+    live.add_transferred_for_test(30, 70);
+    let check = |label: &str| {
+        let info = super::torrents::build_torrent_info(&handle, &handle.stats(), 0);
+        assert_eq!(info.uploaded, 1070, "{label}");
+        assert_eq!(info.uploaded_session, 70, "{label}");
+        assert_eq!(info.downloaded_session, 30, "{label}");
+    };
+    check("live");
+    session.pause(&handle).await.unwrap();
+    check("paused");
+    session.unpause(&handle).await.unwrap();
+    handle.wait_until_initialized().await.unwrap();
+    check("resumed");
+}
