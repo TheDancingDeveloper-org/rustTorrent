@@ -194,6 +194,13 @@ jobs:
           if [[ "$RUST_FLUENT" == true ]]; then
             cargo nextest run -p rtbit-fluent --all-targets --locked
           fi
+      # The default features leave the Postgres store out, so its tests (which
+      # need no database) are compiled and run here.
+      - name: Postgres persistence tests
+        if: steps.scope.outputs.full == 'true' || contains(format(' {0} ', needs.changes.outputs.rust_packages), ' swarmforge ')
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: cargo nextest run -p swarmforge --lib --locked --no-default-features --features default-tls,postgres session_persistence::postgres
       - name: API E2E tests
         if: steps.scope.outputs.full == 'true'
         env:
