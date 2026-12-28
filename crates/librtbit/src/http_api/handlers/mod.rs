@@ -336,6 +336,10 @@ pub fn make_api_router(state: ApiState) -> Router {
                 post(torrents::h_set_torrent_location),
             )
             .route(
+                "/torrents/{id}/set_save_path",
+                post(torrents::h_set_torrent_save_path),
+            )
+            .route(
                 "/torrents/{id}/set_download_path",
                 post(torrents::h_set_torrent_download_path),
             )

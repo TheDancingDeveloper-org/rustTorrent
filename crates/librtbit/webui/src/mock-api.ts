@@ -885,6 +885,7 @@ export const MockAPI: RtbitAPI & { getVersion: () => Promise<string> } = {
   },
 
   setLocation: async (): Promise<void> => {},
+  setSavePath: async (): Promise<void> => {},
 
   recheck: async (index: number): Promise<void> => {
     await new Promise((r) => setTimeout(r, 50));

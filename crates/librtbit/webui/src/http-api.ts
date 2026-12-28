@@ -317,6 +317,15 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
     );
   },
 
+  setSavePath: (index: number, path: string): Promise<void> => {
+    return makeRequest(
+      "POST",
+      `/torrents/${index}/set_save_path`,
+      { path },
+      true,
+    );
+  },
+
   addTrackers: (index: number, trackers: string[]): Promise<void> => {
     return makeRequest(
       "POST",
