@@ -3319,6 +3319,36 @@ fn apply_file_renames(metadata: TorrentMetadata, renames: &[(usize, PathBuf)]) -
 
 #[cfg(test)]
 mod tests {
+    /// A 40-character URL is a URL, not a bare info hash.
+    #[tokio::test]
+    async fn forty_char_url_is_not_treated_as_info_hash() {
+        use crate::{AddTorrent, SessionOptions};
+
+        let tempdir = tempfile::TempDir::new().unwrap();
+        let session = super::Session::new_with_opts(
+            tempdir.path().to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let url = format!("http://127.0.0.1/{}.torrent", "a".repeat(15));
+        assert_eq!(url.len(), 40);
+        // The loopback fetch fails; what matters is that a fetch was attempted.
+        let err = session
+            .add_torrent(AddTorrent::from_url(url.as_str()), None)
+            .await
+            .err()
+            .expect("loopback fetch must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("error downloading torrent metadata"), "{msg}");
+    }
+
     #[tokio::test]
     async fn destination_precheck_reports_the_real_cause() {
         let dir = tempfile::TempDir::with_prefix("dest_precheck").unwrap();
