@@ -3233,21 +3233,42 @@ impl Session {
                 Some(root) => {
                     let dest = root.join(self.torrent_subfolder(handle));
                     let save_path = pending.unwrap_or_else(|| handle.output_folder());
-                    if dest != handle.output_folder() {
-                        self.set_location(handle, dest).await?;
-                    }
-                    *handle.shared().pending_save_path.write() = Some(save_path);
+                    self.move_and_set_pending(handle, dest, Some(save_path))
+                        .await?;
                 }
                 None => {
                     if let Some(save_path) = pending {
-                        self.set_location(handle, save_path).await?;
-                        *handle.shared().pending_save_path.write() = None;
+                        self.move_and_set_pending(handle, save_path, None).await?;
                     }
                 }
             }
         }
         self.try_update_persistence_metadata(handle).await;
         Ok(())
+    }
+
+    /// Move to `dest`, then record where the torrent goes on completion. Both
+    /// happen in the move's task, so a dropped caller can't lose the second.
+    async fn move_and_set_pending(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        dest: PathBuf,
+        pending: Option<PathBuf>,
+    ) -> anyhow::Result<()> {
+        if handle.output_folder() == dest {
+            *handle.shared().pending_save_path.write() = pending;
+            return Ok(());
+        }
+        let guard = self.begin_move(handle, &dest)?;
+        let session = self.clone();
+        let handle = handle.clone();
+        move_result(self.spawn_move(handle.id(), async move {
+            session.run_move(&handle, dest, guard).await?;
+            *handle.shared().pending_save_path.write() = pending;
+            session.try_update_persistence_metadata(&handle).await;
+            Ok(())
+        }))
+        .await
     }
 
     /// Change the torrent's save path. While it waits in its download path
