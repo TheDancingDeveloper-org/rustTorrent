@@ -7,6 +7,8 @@ import {
   BsCheckCircleFill,
   BsBell,
 } from "react-icons/bs";
+import { GoSearch, GoX } from "react-icons/go";
+import debounce from "lodash.debounce";
 import { RssAPI } from "../http-api";
 import { formatDuration } from "../helper/formatDuration.js";
 import { useRssStore } from "../stores/rssStore";
@@ -32,6 +34,13 @@ import {
   seriesLatestLabel,
   seriesQualityLabel,
 } from "../helper/rssEpisodes";
+import {
+  matchesRssFeedSearch,
+  matchesRssItemSearch,
+  matchesRssNotificationSearch,
+  matchesRssRuleSearch,
+  matchesRssSeriesSearch,
+} from "../helper/rssFilters";
 import { Spinner } from "./Spinner";
 import { SortIcon } from "./SortIcon";
 import { formatBytes } from "../helper/formatBytes";
@@ -1295,11 +1304,14 @@ export const RSSPage: React.FC = () => {
   const itemsSortColumn = useRssStore((s) => s.itemsSortColumn);
   const itemsSortDirection = useRssStore((s) => s.itemsSortDirection);
   const setItemsSort = useRssStore((s) => s.setItemsSort);
+  const searchQuery = useRssStore((s) => s.searchQuery);
+  const setSearchQuery = useRssStore((s) => s.setSearchQuery);
   const loading = useRssStore((s) => s.loading);
   const setLoading = useRssStore((s) => s.setLoading);
   const setCloseableError = useErrorStore((s) => s.setCloseableError);
 
   const [tab, setTab] = useState<RssTab>("items");
+  const [localSearch, setLocalSearch] = useState(searchQuery);
   const [feedModalOpen, setFeedModalOpen] = useState(false);
   const [editingFeed, setEditingFeed] = useState<RssFeedConfig | null>(null);
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
@@ -1314,6 +1326,31 @@ export const RSSPage: React.FC = () => {
     string | null
   >(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  // Debounced search matching Toolbar / ActionBar behavior
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const debouncedSetSearch = useCallback(
+    debounce((value: string) => setSearchQuery(value), 150),
+    [setSearchQuery],
+  );
+
+  useEffect(() => {
+    return () => {
+      debouncedSetSearch.cancel();
+    };
+  }, [debouncedSetSearch]);
+
+  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const value = e.target.value;
+    setLocalSearch(value);
+    debouncedSetSearch(value);
+  };
+
+  const clearSearch = () => {
+    debouncedSetSearch.cancel();
+    setLocalSearch("");
+    setSearchQuery("");
+  };
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -1408,9 +1445,38 @@ export const RSSPage: React.FC = () => {
 
   const feedNames = useMemo(() => feeds.map((f) => f.name), [feeds]);
 
+  const hasSearch = searchQuery.trim().length > 0;
+  const filteredItems = useMemo(
+    () => items.filter((item) => matchesRssItemSearch(item, searchQuery)),
+    [items, searchQuery],
+  );
+  const filteredFeeds = useMemo(
+    () => feeds.filter((feed) => matchesRssFeedSearch(feed, searchQuery)),
+    [feeds, searchQuery],
+  );
+  const filteredRules = useMemo(
+    () => rules.filter((rule) => matchesRssRuleSearch(rule, searchQuery)),
+    [rules, searchQuery],
+  );
+  const filteredSeries = useMemo(
+    () => series.filter((entry) => matchesRssSeriesSearch(entry, searchQuery)),
+    [series, searchQuery],
+  );
+  const filteredNotifications = useMemo(
+    () =>
+      notifications.filter((target) =>
+        matchesRssNotificationSearch(
+          target,
+          notificationSummary(target),
+          searchQuery,
+        ),
+      ),
+    [notifications, searchQuery],
+  );
+
   const sortedItems = useMemo(
-    () => sortRssItems(items, itemsSortColumn, itemsSortDirection),
-    [items, itemsSortColumn, itemsSortDirection],
+    () => sortRssItems(filteredItems, itemsSortColumn, itemsSortDirection),
+    [filteredItems, itemsSortColumn, itemsSortDirection],
   );
 
   const handleItemSort = useCallback(
@@ -1475,12 +1541,21 @@ export const RSSPage: React.FC = () => {
   const tdCls = "px-2 py-1.5 text-sm whitespace-nowrap";
 
   const emptyCls = "px-4 py-8 text-center text-secondary text-sm";
-  const itemsEmpty = "No RSS items found. Add a feed to get started.";
-  const feedsEmpty = 'No RSS feeds configured. Click "Add Feed" to add one.';
-  const rulesEmpty = 'No download rules. Click "Add Rule" to create one.';
-  const seriesEmpty = 'No tracked series. Click "Add Series" to track a show.';
-  const notificationsEmpty =
-    'No notifications configured. Click "Add Notification" to add a Webhook, Pushover, or Pushbullet target.';
+  const itemsEmpty = hasSearch
+    ? "No RSS items match your filter."
+    : "No RSS items found. Add a feed to get started.";
+  const feedsEmpty = hasSearch
+    ? "No RSS feeds match your filter."
+    : 'No RSS feeds configured. Click "Add Feed" to add one.';
+  const rulesEmpty = hasSearch
+    ? "No download rules match your filter."
+    : 'No download rules. Click "Add Rule" to create one.';
+  const seriesEmpty = hasSearch
+    ? "No tracked series match your filter."
+    : 'No tracked series. Click "Add Series" to track a show.';
+  const notificationsEmpty = hasSearch
+    ? "No notifications match your filter."
+    : 'No notifications configured. Click "Add Notification" to add a Webhook, Pushover, or Pushbullet target.';
 
   const itemSize = (item: RssItem) =>
     item.size_bytes > 0 ? formatBytes(item.size_bytes) : "-";
@@ -1638,8 +1713,8 @@ export const RSSPage: React.FC = () => {
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className="flex items-center justify-between px-3 py-2 border-b border-divider">
-        <div className="flex items-center gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-divider">
+        <div className="flex items-center gap-1 overflow-x-auto">
           <button onClick={() => setTab("items")} className={tabCls("items")}>
             Items
           </button>
@@ -1659,7 +1734,29 @@ export const RSSPage: React.FC = () => {
             Notifications ({notifications.length})
           </button>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-44 max-w-full min-w-0 shrink">
+            <GoSearch className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-tertiary" />
+            <input
+              type="text"
+              data-search-input
+              aria-label="Filter RSS"
+              value={localSearch}
+              onChange={handleSearchChange}
+              placeholder="Filter RSS…"
+              className="pl-7 pr-7 py-1 w-full text-xs bg-surface border border-divider rounded focus-ring focus:border-primary placeholder:text-tertiary"
+            />
+            {localSearch && (
+              <button
+                type="button"
+                onClick={clearSearch}
+                aria-label="Clear search"
+                className="absolute right-1 top-1/2 -translate-y-1/2 p-1 text-tertiary hover:text-secondary rounded cursor-pointer focus-ring"
+              >
+                <GoX className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
           {tab === "items" && (
             <select
               className={selectSmCls}
@@ -1832,7 +1929,7 @@ export const RSSPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {feeds.map((feed) => (
+                {filteredFeeds.map((feed) => (
                   <tr
                     key={feed.name}
                     className="border-b border-divider hover:bg-surface/50"
@@ -1860,7 +1957,7 @@ export const RSSPage: React.FC = () => {
                     </td>
                   </tr>
                 ))}
-                {feeds.length === 0 && (
+                {filteredFeeds.length === 0 && (
                   <tr>
                     <td colSpan={6} className={emptyCls}>
                       {feedsEmpty}
@@ -1870,7 +1967,7 @@ export const RSSPage: React.FC = () => {
               </tbody>
             </table>
             <StackedList label="RSS feeds" empty={feedsEmpty}>
-              {feeds.map((feed) => (
+              {filteredFeeds.map((feed) => (
                 <StackedRow
                   key={feed.name}
                   title={feed.name}
@@ -1901,7 +1998,7 @@ export const RSSPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {rules.map((rule) => (
+                {filteredRules.map((rule) => (
                   <tr
                     key={rule.id}
                     className="border-b border-divider hover:bg-surface/50"
@@ -1929,7 +2026,7 @@ export const RSSPage: React.FC = () => {
                     </td>
                   </tr>
                 ))}
-                {rules.length === 0 && (
+                {filteredRules.length === 0 && (
                   <tr>
                     <td colSpan={6} className={emptyCls}>
                       {rulesEmpty}
@@ -1939,7 +2036,7 @@ export const RSSPage: React.FC = () => {
               </tbody>
             </table>
             <StackedList label="RSS rules" empty={rulesEmpty}>
-              {rules.map((rule) => (
+              {filteredRules.map((rule) => (
                 <StackedRow
                   key={rule.id}
                   title={rule.name}
@@ -1971,7 +2068,7 @@ export const RSSPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {series.map((entry) => (
+                {filteredSeries.map((entry) => (
                   <tr
                     key={entry.id}
                     className="border-b border-divider hover:bg-surface/50"
@@ -2007,7 +2104,7 @@ export const RSSPage: React.FC = () => {
                     </td>
                   </tr>
                 ))}
-                {series.length === 0 && (
+                {filteredSeries.length === 0 && (
                   <tr>
                     <td colSpan={7} className={emptyCls}>
                       {seriesEmpty}
@@ -2017,7 +2114,7 @@ export const RSSPage: React.FC = () => {
               </tbody>
             </table>
             <StackedList label="RSS series" empty={seriesEmpty}>
-              {series.map((entry) => (
+              {filteredSeries.map((entry) => (
                 <StackedRow
                   key={entry.id}
                   title={entry.name}
@@ -2049,7 +2146,7 @@ export const RSSPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {notifications.map((target) => (
+                {filteredNotifications.map((target) => (
                   <tr
                     key={target.id}
                     className="border-b border-divider hover:bg-surface/50"
@@ -2070,7 +2167,7 @@ export const RSSPage: React.FC = () => {
                     </td>
                   </tr>
                 ))}
-                {notifications.length === 0 && (
+                {filteredNotifications.length === 0 && (
                   <tr>
                     <td colSpan={5} className={emptyCls}>
                       {notificationsEmpty}
@@ -2080,7 +2177,7 @@ export const RSSPage: React.FC = () => {
               </tbody>
             </table>
             <StackedList label="RSS notifications" empty={notificationsEmpty}>
-              {notifications.map((target) => (
+              {filteredNotifications.map((target) => (
                 <StackedRow
                   key={target.id}
                   title={target.name}
