@@ -157,6 +157,16 @@ impl JsonSessionPersistenceStore {
         // Read the torrent and store it under one lock. Otherwise two updates can read
         // before they lock and store in the reverse order, and the older state wins.
         let mut db_content = self.db_content.write().await;
+        // Only `store` adds a record. An update arriving after the torrent was
+        // deleted must not write it back.
+        if !write_torrent_file
+            && db_content
+                .torrents
+                .get(&id)
+                .is_none_or(|t| *t.info_hash() != torrent.info_hash())
+        {
+            return Ok(());
+        }
         let (policy, share_limits, uploaded_bytes, part_files) = runtime_fields(torrent);
         let (output_folder, output_folder_root) = super::location_fields(torrent);
         let st = SerializedTorrent {
@@ -562,6 +572,45 @@ fn quarantine_corrupt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A late update (from a move that outlived the torrent, say) must not
+    /// bring a deleted record back.
+    #[tokio::test]
+    async fn update_metadata_does_not_restore_a_deleted_torrent() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("payload.bin"), vec![0x11; 32 * 1024]).unwrap();
+        let torrent = crate::create_torrent(&data, Default::default(), &BlockingSpawner::new(1))
+            .await
+            .unwrap()
+            .as_bytes()
+            .unwrap();
+        let session = crate::Session::new(data.clone()).await.unwrap();
+        let handle = session
+            .add_torrent(
+                crate::AddTorrent::from_bytes(torrent),
+                Some(crate::AddTorrentOptions {
+                    paused: true,
+                    overwrite: true,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+            .into_handle()
+            .unwrap();
+
+        let store =
+            JsonSessionPersistenceStore::new(dir.path().join("db"), BlockingSpawner::new(1))
+                .await
+                .unwrap();
+        store.store(handle.id(), &handle).await.unwrap();
+        store.delete(handle.id()).await.unwrap();
+        store.update_metadata(handle.id(), &handle).await.unwrap();
+
+        assert!(store.get(handle.id()).await.is_err());
+    }
 
     #[tokio::test]
     async fn json_store_persists_session_settings() {
