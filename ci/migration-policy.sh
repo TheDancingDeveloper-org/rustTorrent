@@ -56,7 +56,9 @@ for path in sorted(pathlib.Path('.github/workflows').glob('*.y*ml')):
         if not re.match(r'^\s*runs-on\s*:', line, re.I):
             continue
         selected = values(number)
-        if not any(value.lower() == 'self-hosted' for value in selected):
+        # ARC scale set selected by name alone; GitHub gives it no self-hosted label.
+        arc = len(selected) == 1 and selected[0].lower() == 'ci-small'
+        if not arc and not any(value.lower() == 'self-hosted' for value in selected):
             print(f'{path}:{number + 1}: runner selection is not explicitly self-hosted', file=sys.stderr)
             failed = True
         if any('${{' in value for value in selected):
