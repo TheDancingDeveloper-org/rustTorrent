@@ -1804,6 +1804,8 @@ impl Session {
                 held_for_disk: std::sync::atomic::AtomicBool::new(false),
                 share_paused: std::sync::atomic::AtomicBool::new(false),
                 uploaded_bytes_base: std::sync::atomic::AtomicU64::new(0),
+                uploaded_bytes_at_load: std::sync::atomic::AtomicU64::new(0),
+                session_fetched_bytes_base: std::sync::atomic::AtomicU64::new(0),
             });
 
             let initializing = Arc::new(TorrentStateInitializing::new(

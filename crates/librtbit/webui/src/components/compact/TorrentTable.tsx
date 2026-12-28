@@ -1,3 +1,4 @@
+import { uploadedTotal, uploadRatio } from "../../helper/uploadTotals";
 import {
   useContext,
   useMemo,
@@ -88,7 +89,7 @@ function getTableSortValue(
     case "upLimit":
       return limits.get(t.id)?.upload_rate || Infinity;
     case "uploadedBytes":
-      return t.stats?.live?.snapshot.uploaded_bytes ?? 0;
+      return uploadedTotal(t.stats);
     case "eta": {
       if (!t.stats?.live) return Infinity;
       const remaining =
@@ -103,9 +104,7 @@ function getTableSortValue(
       return t.stats?.state ?? "";
     case "ratio": {
       if (t.stats?.ratio != null) return t.stats.ratio;
-      const uploaded = t.stats?.live?.snapshot.uploaded_bytes ?? 0;
-      const total = t.stats?.total_bytes ?? 1;
-      return total > 0 ? uploaded / total : 0;
+      return uploadRatio(t.stats);
     }
     case "category":
       return (t.category ?? "").toLowerCase();
