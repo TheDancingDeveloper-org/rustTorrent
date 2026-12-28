@@ -268,7 +268,7 @@ impl SessionPersistenceStore for PostgresSessionStorage {
     }
 
     async fn get(&self, id: TorrentId) -> anyhow::Result<SerializedTorrent> {
-        let row = sqlx::query_as::<_, TorrentsTableRecord>("SELECT * FROM torrents WHERE id = ?")
+        let row = sqlx::query_as::<_, TorrentsTableRecord>("SELECT * FROM torrents WHERE id = $1")
             .bind::<i32>(id.try_into()?)
             .fetch_one(&self.pool)
             .await
@@ -535,14 +535,16 @@ mod tests {
         assert_eq!(serialized.restored_state().web_seed_urls, Some(Vec::new()));
     }
 
-    /// Each query in `store` and `update_metadata` binds exactly one value per
-    /// placeholder. Postgres rejects a mismatch at runtime, and CI has no
-    /// Postgres, so check the source.
+    /// Each query in `store`, `delete`, `get` and `update_metadata` binds
+    /// exactly one value per placeholder. Postgres rejects a mismatch at
+    /// runtime, and CI has no Postgres, so check the source.
     #[test]
     fn binds_match_placeholders() {
         let src = include_str!("postgres.rs");
         for (start, end) in [
             ("async fn store(", "async fn delete("),
+            ("async fn delete(", "async fn get("),
+            ("async fn get(", "async fn update_metadata("),
             ("async fn update_metadata(", "async fn stream_all("),
         ] {
             let body = &src[src.find(start).unwrap()..src.find(end).unwrap()];
