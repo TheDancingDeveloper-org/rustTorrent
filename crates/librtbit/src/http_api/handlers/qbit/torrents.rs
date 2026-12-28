@@ -244,7 +244,7 @@ pub(super) fn build_torrent_info(
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
         downloaded: stats.progress_bytes,
-        downloaded_session: 0,
+        downloaded_session: handle.session_downloaded_bytes(),
         eta,
         f_l_piece_prio: handle.is_first_last_piece_priority(),
         force_start: forced,
@@ -299,7 +299,7 @@ pub(super) fn build_torrent_info(
         trackers_count,
         up_limit: qbit_torrent_limit(limits.upload_bps),
         uploaded: stats.uploaded_bytes,
-        uploaded_session: stats.uploaded_bytes,
+        uploaded_session: handle.session_uploaded_bytes(),
         upspeed: up_speed,
     }
 }
@@ -539,9 +539,9 @@ pub(super) async fn h_torrents_properties(
             .unwrap_or(meta.comment),
         total_wasted: 0,
         total_uploaded: stats.uploaded_bytes,
-        total_uploaded_session: stats.uploaded_bytes,
+        total_uploaded_session: handle.session_uploaded_bytes(),
         total_downloaded: stats.progress_bytes,
-        total_downloaded_session: stats.progress_bytes,
+        total_downloaded_session: handle.session_downloaded_bytes(),
         up_limit: qbit_torrent_limit(handle.rate_limits().upload_bps),
         dl_limit: qbit_torrent_limit(handle.rate_limits().download_bps),
         time_elapsed: now.saturating_sub(added_on),
