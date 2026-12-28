@@ -1136,8 +1136,7 @@ impl ManagedTorrent {
             .saturating_sub(self.shared.uploaded_bytes_at_load.load(Ordering::Relaxed))
     }
 
-    /// Bytes fetched from peers and web seeds since this process loaded the
-    /// torrent.
+    /// Bytes fetched from peers since this process loaded the torrent.
     pub fn session_downloaded_bytes(&self) -> u64 {
         self.with_state(|s| {
             let live = match s {
