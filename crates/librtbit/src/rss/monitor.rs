@@ -163,7 +163,15 @@ impl RssMonitor {
         fetch::check_feed_url(&feed.url).map_err(|e| anyhow::anyhow!("{e}"))?;
         let body = Self::read_feed_body(client, &feed.url).await?;
         let parsed = feed_rs::parser::parse(&body[..])?;
+        self.process_feed(feed, &parsed).await
+    }
 
+    /// Store the new entries of a fetched feed and download the wanted ones.
+    async fn process_feed(
+        &self,
+        feed: &RssFeedConfig,
+        parsed: &feed_rs::model::Feed,
+    ) -> anyhow::Result<()> {
         // Compile the feed filter if one is set. An oversized or invalid
         // pattern filters everything out rather than running unbounded.
         let filter = feed
@@ -308,6 +316,29 @@ impl RssMonitor {
                 continue;
             }
 
+            // Catch-up or a manual download may be fetching this item, or
+            // another release of the episode, right now. Claimed until the
+            // download is recorded below; a failure releases it.
+            let parsed_episode = rules::parse_episode(&title);
+            let series = rules::series_key(&title);
+            let skips_seen = matched_series_id.is_some()
+                || matched_rule.as_ref().is_some_and(|(_, track)| *track);
+            let episode_claim = parsed_episode
+                .filter(|_| skips_seen && !series.is_empty())
+                .map(|episode| (series.as_str(), episode));
+            let claim = self.db.lock().claim_new_download(&entry_id, episode_claim);
+            let _claim = match claim {
+                Ok(Some(claim)) => claim,
+                Ok(None) => {
+                    info!(title = %title, "RSS item is already downloaded or being downloaded");
+                    continue;
+                }
+                Err(e) => {
+                    warn!(title = %title, error = %e, "Failed to check RSS download history");
+                    continue;
+                }
+            };
+
             info!(feed = %feed.name, title = %title, url = %url, "Auto-downloading RSS item");
 
             match self.add_torrent(url, category.as_deref()).await {
@@ -316,9 +347,7 @@ impl RssMonitor {
                     if let Err(e) = db.rss_item_mark_downloaded(&entry_id, category.as_deref()) {
                         warn!(item = %entry_id, error = %e, "Failed to mark RSS item as downloaded");
                     }
-                    let parsed_episode = rules::parse_episode(&title);
                     if let Some(episode) = parsed_episode {
-                        let series = rules::series_key(&title);
                         let has_key = !series.is_empty();
                         let track = matched_rule.as_ref().is_none_or(|(_, track)| *track);
                         if track
@@ -346,7 +375,7 @@ impl RssMonitor {
                             && let Err(e) = db.series_episode_record(
                                 series_id,
                                 &super::models::RssRuleEpisode {
-                                    show: series,
+                                    show: series.clone(),
                                     season: episode.season,
                                     episode: episode.episode,
                                     title: title.clone(),
@@ -370,7 +399,7 @@ impl RssMonitor {
                             .and_then(|sid| series_list.iter().find(|s| s.id == sid));
                         let show_name = matched_series
                             .map(|s| s.name.clone())
-                            .unwrap_or_else(|| rules::series_key(&title));
+                            .unwrap_or_else(|| series.clone());
                         let quality = matched_series.and_then(|s| s.quality.clone());
                         let release_group = matched_series
                             .and_then(|s| s.release_group.clone())
@@ -614,6 +643,93 @@ mod tests {
 
     #[cfg(feature = "http-api")]
     #[tokio::test]
+    async fn an_episode_being_downloaded_elsewhere_is_not_added_twice() {
+        use crate::http_api::handlers::remote_add_guard_tests::{TorrentServer, session_in};
+
+        let dir = tempfile::tempdir().unwrap();
+        let session = session_in(dir.path()).await;
+        let server = TorrentServer::start(dir.path()).await;
+        let api = Api::new(
+            session.clone(),
+            None,
+            #[cfg(feature = "tracing-subscriber-utils")]
+            None,
+        );
+        let db = Arc::new(Mutex::new(
+            RssDatabase::open(&dir.path().join("rss.db")).unwrap(),
+        ));
+        db.lock()
+            .rss_series_insert(&crate::rss::models::RssSeries {
+                id: "s1".into(),
+                name: "Example Show".into(),
+                quality: None,
+                release_group: None,
+                feed_names: vec![],
+                category: None,
+                enabled: true,
+                latest_season: None,
+                latest_episode: None,
+                episode_count: 0,
+            })
+            .unwrap();
+        let monitor = RssMonitor::new(db.clone(), api, None);
+        let feed_config = RssFeedConfig {
+            name: "feed".into(),
+            url: "https://example.invalid/a.xml".into(),
+            poll_interval_secs: 3600,
+            category: None,
+            filter_regex: None,
+            enabled: true,
+            auto_download: false,
+        };
+        let feed = |id: &str| {
+            let xml = format!(
+                r#"<rss version="2.0"><channel><title>t</title><item>
+                   <title>Example Show S01E01 1080p {id}</title>
+                   <link>{}</link><guid isPermaLink="false">{id}</guid>
+                   </item></channel></rss>"#,
+                server.url
+            );
+            feed_rs::parser::parse(xml.as_bytes()).unwrap()
+        };
+        let episode = rules::Episode {
+            season: 1,
+            episode: 1,
+        };
+
+        // As catch-up holds it while its own release downloads.
+        let claim = db
+            .lock()
+            .claim_download("other", Some(("example show", episode)));
+        assert!(claim.is_some());
+        server.release();
+        monitor
+            .process_feed(&feed_config, &feed("one"))
+            .await
+            .unwrap();
+        assert_eq!(server.hits(), 0);
+        assert!(!db.lock().rss_item_get("one").unwrap().unwrap().downloaded);
+
+        // The other download failed, so the next release is taken.
+        drop(claim);
+        monitor
+            .process_feed(&feed_config, &feed("two"))
+            .await
+            .unwrap();
+        assert_eq!(server.hits(), 1);
+        assert!(db.lock().rss_item_get("two").unwrap().unwrap().downloaded);
+        assert_eq!(session.with_torrents(|t| t.count()), 1);
+
+        // Recorded now, so a third release is not.
+        monitor
+            .process_feed(&feed_config, &feed("three"))
+            .await
+            .unwrap();
+        assert_eq!(server.hits(), 1);
+    }
+
+    #[cfg(feature = "http-api")]
+    #[tokio::test]
     async fn monitor_refuses_a_feed_supplied_file_url() {
         use crate::http_api::handlers::remote_add_guard_tests::{
             REFUSAL, session_in, valid_torrent_file_url,
@@ -778,32 +894,44 @@ mod tests {
         handle.abort();
     }
 
+    fn link(href: &str) -> feed_rs::model::Link {
+        feed_rs::model::Link {
+            href: href.to_string(),
+            target: None,
+            rel: None,
+            media_type: None,
+            href_lang: None,
+            title: None,
+            length: None,
+        }
+    }
+
+    fn entry(id: &str, href: Option<&str>) -> feed_rs::model::Entry {
+        feed_rs::model::Entry {
+            id: id.to_string(),
+            links: href.map(link).into_iter().collect(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn extract_torrent_url_trims_magnet_and_handles_guid_fallback() {
-        let mut entry = feed_rs::model::Entry::default();
-        entry.links.push(feed_rs::model::Link {
-            href: "\n  magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&xl=123456\n"
-                .to_string(),
-            ..Default::default()
-        });
+        let padded = entry(
+            "",
+            Some("\n  magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&xl=123456\n"),
+        );
         assert_eq!(
-            RssMonitor::extract_torrent_url(&entry).as_deref(),
+            RssMonitor::extract_torrent_url(&padded).as_deref(),
             Some("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&xl=123456")
         );
 
-        let mut empty_link = feed_rs::model::Entry::default();
-        empty_link.id = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".to_string();
-        empty_link.links.push(feed_rs::model::Link {
-            href: "  \n  ".to_string(),
-            ..Default::default()
-        });
+        let empty_link = entry("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", Some("  \n  "));
         assert_eq!(
             RssMonitor::extract_torrent_url(&empty_link).as_deref(),
             Some("magnet:?xt=urn:btih:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
         );
 
-        let mut non_hash = feed_rs::model::Entry::default();
-        non_hash.id = "https://example.com/item/1".to_string();
+        let non_hash = entry("https://example.com/item/1", None);
         assert_eq!(RssMonitor::extract_torrent_url(&non_hash), None);
     }
 
@@ -828,13 +956,8 @@ mod tests {
     #[test]
     fn non_ascii_links_do_not_panic() {
         let link = "abcdef\u{00e9}gh";
-        let mut entry = feed_rs::model::Entry::default();
-        entry.links.push(feed_rs::model::Link {
-            href: link.to_string(),
-            ..Default::default()
-        });
         assert_eq!(
-            RssMonitor::extract_torrent_url(&entry).as_deref(),
+            RssMonitor::extract_torrent_url(&entry("", Some(link))).as_deref(),
             Some(link)
         );
         assert_eq!(extract_magnet_size(link), None);

@@ -1,12 +1,14 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use jiff::Timestamp;
+use parking_lot::Mutex;
 use rusqlite::{Connection, params};
 use tracing::info;
 
 use crate::timestamp::{parse_rfc3339, to_rfc3339_offset};
 
 use super::models::{RssItem, RssRule, RssRuleEpisode, RssSeries};
+use super::rules::{self, Episode};
 
 /// Matched-episode history kept per rule; older entries are pruned on insert.
 pub const RULE_EPISODES_KEEP: usize = 200;
@@ -22,6 +24,35 @@ pub const HISTORY_LIMIT_DEFAULT: usize = 500;
 /// Database handle for RSS feed item and rule persistence.
 pub struct RssDatabase {
     conn: Connection,
+    in_flight: Arc<Mutex<HashSet<ClaimKey>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ClaimKey {
+    Item(String),
+    Episode(String, Episode),
+}
+
+/// Holds an item, and its episode if one was named, for one download at a time.
+///
+/// The feed monitor, catch-up and the manual download share these through the
+/// database handle. Keep the claim until the download is recorded; dropping it
+/// (also on failure or when the request is cancelled) releases the item.
+#[derive(Debug)]
+#[must_use = "dropping the claim releases it"]
+pub struct DownloadClaim {
+    keys: Vec<ClaimKey>,
+    in_flight: Arc<Mutex<HashSet<ClaimKey>>>,
+}
+
+impl Drop for DownloadClaim {
+    fn drop(&mut self) {
+        // Never locks the database, so a claim may be dropped while it is locked.
+        let mut in_flight = self.in_flight.lock();
+        for key in &self.keys {
+            in_flight.remove(key);
+        }
+    }
 }
 
 impl RssDatabase {
@@ -31,7 +62,10 @@ impl RssDatabase {
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         restrict_db_permissions(path);
-        let db = Self { conn };
+        let db = Self {
+            conn,
+            in_flight: Arc::default(),
+        };
         db.migrate()?;
         restrict_db_permissions(path);
         Ok(db)
@@ -219,25 +253,7 @@ impl RssDatabase {
                 UPDATE schema_version SET version = 6;
                 ",
             )?;
-            let existing: Vec<(String, i64, i64)> = {
-                let mut stmt = tx.prepare("SELECT series, season, episode FROM rss_episodes")?;
-                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-                rows.collect::<Result<Vec<_>, _>>()?
-            };
-            for (old_series, season, episode) in existing {
-                let new_series = super::rules::series_key(&old_series);
-                if new_series.is_empty() || new_series == old_series {
-                    continue;
-                }
-                tx.execute(
-                    "INSERT OR IGNORE INTO rss_episodes (series, season, episode) VALUES (?1, ?2, ?3)",
-                    params![new_series, season, episode],
-                )?;
-                tx.execute(
-                    "DELETE FROM rss_episodes WHERE series = ?1 AND season = ?2 AND episode = ?3",
-                    params![old_series, season, episode],
-                )?;
-            }
+            migrate_episode_keys(&tx)?;
             tx.commit()?;
         }
 
@@ -602,6 +618,59 @@ impl RssDatabase {
         Ok(())
     }
 
+    fn episode_recorded(&self, series: &str, episode: Episode) -> anyhow::Result<bool> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM rss_episodes WHERE series = ?1 AND season = ?2 AND episode = ?3",
+            params![series, episode.season as i64, episode.episode as i64],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Claim an item for download, with the `(series key, episode)` it carries.
+    /// `None` when another download of the item or the episode is in flight.
+    pub fn claim_download(
+        &self,
+        item_id: &str,
+        episode: Option<(&str, Episode)>,
+    ) -> Option<DownloadClaim> {
+        let mut keys = vec![ClaimKey::Item(item_id.to_owned())];
+        if let Some((series, episode)) = episode.filter(|(series, _)| !series.is_empty()) {
+            keys.push(ClaimKey::Episode(series.to_owned(), episode));
+        }
+        let mut in_flight = self.in_flight.lock();
+        if keys.iter().any(|key| in_flight.contains(key)) {
+            return None;
+        }
+        in_flight.extend(keys.iter().cloned());
+        Some(DownloadClaim {
+            keys,
+            in_flight: self.in_flight.clone(),
+        })
+    }
+
+    /// [`Self::claim_download`] for automatic downloads: also `None` when the
+    /// item is already downloaded or the episode is already recorded. The caller
+    /// holds the database lock, so the check and the claim are one step.
+    pub fn claim_new_download(
+        &self,
+        item_id: &str,
+        episode: Option<(&str, Episode)>,
+    ) -> anyhow::Result<Option<DownloadClaim>> {
+        if self
+            .rss_item_get(item_id)?
+            .is_some_and(|item| item.downloaded)
+        {
+            return Ok(None);
+        }
+        if let Some((series, episode)) = episode
+            && self.episode_recorded(series, episode)?
+        {
+            return Ok(None);
+        }
+        Ok(self.claim_download(item_id, episode))
+    }
+
     /// Record that a rule matched and downloaded an episode, keeping only the
     /// newest [`RULE_EPISODES_KEEP`] entries for the rule.
     pub fn rule_episode_record(&self, rule_id: &str, entry: &RssRuleEpisode) -> anyhow::Result<()> {
@@ -807,14 +876,21 @@ impl RssDatabase {
     }
 
     /// Remove `feed_name` from any tracked series that references it.
+    ///
+    /// An empty feed list means every feed, so a series left without one keeps
+    /// the name of its last feed and is disabled instead.
     pub fn series_remove_feed(&self, feed_name: &str) -> anyhow::Result<()> {
         let list = self.rss_series_list()?;
         for mut series in list {
-            let before = series.feed_names.len();
-            series.feed_names.retain(|n| n != feed_name);
-            if series.feed_names.len() != before {
-                self.rss_series_update(&series)?;
+            if !series.feed_names.iter().any(|n| n == feed_name) {
+                continue;
             }
+            if series.feed_names.iter().all(|n| n == feed_name) {
+                series.enabled = false;
+            } else {
+                series.feed_names.retain(|n| n != feed_name);
+            }
+            self.rss_series_update(&series)?;
         }
         Ok(())
     }
@@ -974,6 +1050,51 @@ impl RssDatabase {
             .execute("DELETE FROM rss_notifications WHERE id=?1", params![id])?;
         Ok(())
     }
+}
+
+/// Bring the episode history written by older releases under today's series keys.
+///
+/// Stored keys are already normalized and mostly are the series name, so only a
+/// key that still holds its episode marker is changed. Keys that were cut short
+/// ("The Sandman" became "the") cannot be repaired; the titles still on file
+/// are used to add the right keys next to them.
+fn migrate_episode_keys(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
+    const INSERT: &str =
+        "INSERT OR IGNORE INTO rss_episodes (series, season, episode) VALUES (?1, ?2, ?3)";
+
+    let stored: Vec<(String, u32, u32)> = {
+        let mut stmt = tx.prepare("SELECT series, season, episode FROM rss_episodes")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for (old, season, episode) in stored {
+        let Some(new) = rules::rekey_stored_series(&old, Episode { season, episode }) else {
+            continue;
+        };
+        tx.execute(INSERT, params![new, season, episode])?;
+        tx.execute(
+            "DELETE FROM rss_episodes WHERE series = ?1 AND season = ?2 AND episode = ?3",
+            params![old, season, episode],
+        )?;
+    }
+
+    let titles: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT title FROM rss_items WHERE downloaded = 1
+             UNION SELECT title FROM rss_rule_episodes",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for title in titles {
+        let key = rules::series_key(&title);
+        if let Some(ep) = rules::parse_episode(&title)
+            && !key.is_empty()
+        {
+            tx.execute(INSERT, params![key, ep.season, ep.episode])?;
+        }
+    }
+    Ok(())
 }
 
 /// Parse a stored RFC 3339 text column, falling back to now for bad rows.
@@ -1222,32 +1343,111 @@ mod tests {
         RssDatabase::open(&path).unwrap();
     }
 
+    /// Every key here is one the release before v6 really stored.
     #[test]
-    fn rekeys_existing_episodes_during_v6_upgrade() {
+    fn v6_upgrade_keeps_history_and_adds_keys_from_stored_titles() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rss.db");
         drop(RssDatabase::open(&path).unwrap());
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
-                "DROP TABLE IF EXISTS rss_series;
-                 DROP TABLE IF EXISTS rss_series_episodes;
-                 DROP TABLE IF EXISTS rss_notifications;
-                 INSERT INTO rss_episodes (series, season, episode) VALUES ('[GroupA] Example Show', 1, 3);
+                "DROP TABLE rss_series;
+                 DROP TABLE rss_series_episodes;
+                 DROP TABLE rss_notifications;
+                 INSERT INTO rss_episodes (series, season, episode) VALUES
+                    ('the expanse', 1, 1),
+                    ('the', 1, 2),
+                    ('groupa example show', 1, 3),
+                    ('grey s anatomy', 21, 5),
+                    ('show name s01e02 1080p', 1, 2);
+                 INSERT INTO rss_items (id, feed_name, title, first_seen_at, downloaded) VALUES
+                    ('1', 'f', 'The Sandman S01E02 1080p', '2026-01-01T00:00:00Z', 1),
+                    ('2', 'f', '[GroupA] Example Show S01E03', '2026-01-01T00:00:00Z', 1),
+                    ('3', 'f', 'Not Fetched S01E09', '2026-01-01T00:00:00Z', 0),
+                    ('4', 'f', 'Distro - 24.04', '2026-01-01T00:00:00Z', 1);
+                 INSERT INTO rss_rule_episodes (rule_id, show, season, episode, title, matched_at)
+                    VALUES ('r', 'grey s anatomy', 21, 5, 'Grey''s Anatomy S21E05 720p',
+                            '2026-01-01T00:00:00Z');
                  UPDATE schema_version SET version = 5;",
             )
             .unwrap();
         }
 
         let db = RssDatabase::open(&path).unwrap();
-        let tracker = db.episodes_load().unwrap();
-        assert!(tracker.contains(
-            "example show",
-            super::super::rules::Episode {
-                season: 1,
-                episode: 3,
-            }
-        ));
+        let mut stmt = db
+            .conn
+            .prepare("SELECT series, season, episode FROM rss_episodes ORDER BY series")
+            .unwrap();
+        let rows: Vec<(String, u32, u32)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let expected = [
+            ("example show", 1, 3),
+            ("grey s anatomy", 21, 5),
+            ("greys anatomy", 21, 5),
+            ("groupa example show", 1, 3),
+            ("show name", 1, 2),
+            ("the", 1, 2),
+            ("the expanse", 1, 1),
+            ("the sandman", 1, 2),
+        ]
+        .map(|(series, season, episode)| (series.to_owned(), season, episode));
+        assert_eq!(rows, expected);
+    }
+
+    #[test]
+    fn a_claim_blocks_the_item_and_episode_until_it_is_dropped() {
+        let (_dir, db) = test_db();
+        let episode = Episode {
+            season: 1,
+            episode: 1,
+        };
+        let claim = db.claim_new_download("a", Some(("show", episode))).unwrap();
+        assert!(claim.is_some());
+        assert!(db.claim_download("a", None).is_none(), "same item");
+        assert!(
+            db.claim_download("b", Some(("show", episode))).is_none(),
+            "another release of the episode"
+        );
+        assert!(db.claim_download("b", None).is_some());
+
+        drop(claim);
+        assert!(db.claim_download("a", Some(("show", episode))).is_some());
+
+        db.episode_record("show", episode).unwrap();
+        assert!(
+            db.claim_new_download("b", Some(("show", episode)))
+                .unwrap()
+                .is_none(),
+            "recorded episode"
+        );
+    }
+
+    #[test]
+    fn removing_the_only_feed_of_a_series_disables_it() {
+        let (_dir, db) = test_db();
+        db.rss_series_insert(&RssSeries {
+            id: "s1".into(),
+            name: "Example Show".into(),
+            quality: None,
+            release_group: None,
+            feed_names: vec!["only".into()],
+            category: None,
+            enabled: true,
+            latest_season: None,
+            latest_episode: None,
+            episode_count: 0,
+        })
+        .unwrap();
+
+        db.series_remove_feed("only").unwrap();
+
+        let series = db.rss_series_get("s1").unwrap().unwrap();
+        assert!(!series.enabled);
+        assert_eq!(series.feed_names, ["only"], "still not every feed");
     }
 
     #[cfg(unix)]
@@ -1266,7 +1466,7 @@ mod tests {
         let (_dir, db) = test_db();
         db.episode_record(
             "",
-            super::super::rules::Episode {
+            Episode {
                 season: 1,
                 episode: 1,
             },

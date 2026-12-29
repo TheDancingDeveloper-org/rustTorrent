@@ -6,6 +6,15 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::ApiState;
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use futures::StreamExt;
+
 use crate::{
     ApiError,
     api::Result,
@@ -19,6 +28,7 @@ use crate::{
         },
         rules::{self, PatternError},
     },
+    session::{AddTorrent, AddTorrentOptions, AddTorrentResponse},
 };
 
 fn feed_url_error(err: FeedUrlError) -> ApiError {
@@ -99,14 +109,19 @@ pub async fn h_rss_feed_update(
     Json(feed): Json<RssFeedConfig>,
 ) -> Result<impl IntoResponse> {
     let db = rss_db(&state)?;
+    // Before the rename below deletes anything.
+    validate_feed(&feed)?;
     let db = db.lock();
     // If the name changed, delete the old one and update series references.
     if feed.name != name {
+        let feeds = db.feed_list().map_err(ApiError::from)?;
+        if feeds.iter().any(|f| f.name == feed.name) {
+            return Err(conflict(&format!("Feed '{}' already exists", feed.name)));
+        }
         db.feed_delete(&name).map_err(ApiError::from)?;
         db.series_rename_feed(&name, &feed.name)
             .map_err(ApiError::from)?;
     }
-    validate_feed(&feed)?;
     db.feed_upsert(&feed).map_err(ApiError::from)?;
     if let Some(notify) = &state.opts.rss_notify {
         notify.notify_one();
@@ -179,9 +194,14 @@ pub async fn h_rss_item_download(
     // The link came from a feed, so it is untrusted: no file:// and the like.
     crate::safe_fetch::check_remote_add_url(url).map_err(ApiError::from)?;
 
-    // Add the torrent via the session
-    use crate::session::{AddTorrent, AddTorrentOptions};
-    use std::borrow::Cow;
+    // Held until the download is recorded, so the monitor and catch-up leave
+    // this item and episode alone meanwhile.
+    let episode = rules::parse_episode(&item.title);
+    let show_key = rules::series_key(&item.title);
+    let _claim = rss
+        .lock()
+        .claim_download(&id, episode.map(|ep| (show_key.as_str(), ep)))
+        .ok_or_else(|| conflict("this item or episode is already being downloaded"))?;
 
     let opts = AddTorrentOptions {
         overwrite: true,
@@ -202,13 +222,10 @@ pub async fn h_rss_item_download(
         if let Err(e) = db.rss_item_mark_downloaded(&id, item.category.as_deref()) {
             tracing::warn!(item = %id, error = %e, "Failed to mark RSS item as downloaded");
         }
-        if let Some(ep) = rules::parse_episode(&item.title) {
-            let show_key = rules::series_key(&item.title);
-            if !show_key.is_empty()
-                && let Err(e) = db.episode_record(&show_key, ep)
-            {
-                tracing::warn!(series = %show_key, error = %e, "Failed to record RSS episode");
-            }
+        if let Some(ep) = episode
+            && let Err(e) = db.episode_record(&show_key, ep)
+        {
+            tracing::warn!(series = %show_key, error = %e, "Failed to record RSS episode");
         }
     }
 
@@ -357,6 +374,11 @@ fn validate_series_name(name: &str) -> Result<String> {
         return Err(ApiError::from((
             axum::http::StatusCode::BAD_REQUEST,
             anyhow::anyhow!("series name must not be empty"),
+        )));
+    }
+    if rules::normalize_series(trimmed).is_empty() {
+        return Err(bad_request(anyhow::anyhow!(
+            "series name must contain a letter or a digit"
         )));
     }
     Ok(trimmed.to_string())
@@ -515,56 +537,128 @@ pub async fn h_rss_series_matches(
     Ok(Json(matches))
 }
 
+/// Episodes catch-up downloads at the same time.
+const CATCH_UP_CONCURRENCY: usize = 8;
+/// How long catch-up waits for one magnet's metadata; a single download waits longer.
+const CATCH_UP_MAGNET_TIMEOUT_SECS: u64 = 15;
+/// Upper bound for one add, for `.torrent` links that answer slowly.
+const CATCH_UP_ITEM_TIMEOUT: Duration = Duration::from_secs(20);
+/// No add starts after this, so the request ends within budget + item timeout.
+const CATCH_UP_BUDGET: Duration = Duration::from_secs(40);
+
 /// POST /rss/series/{id}/catch-up -- Download all pending untracked matching episodes.
 pub async fn h_rss_series_catch_up(
     State(state): State<ApiState>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse> {
-    let rss = rss_db(&state)?;
+    catch_up(state, &id, CATCH_UP_BUDGET).await.map(Json)
+}
+
+async fn catch_up(state: ApiState, id: &str, budget: Duration) -> Result<RssSeriesCatchUpResult> {
     let (series, matches) = {
-        let db = rss.lock();
+        let db = rss_db(&state)?.lock();
         let series = db
-            .rss_series_get(&id)
+            .rss_series_get(id)
             .map_err(ApiError::from)?
-            .ok_or_else(|| {
-                ApiError::from((
-                    axum::http::StatusCode::NOT_FOUND,
-                    anyhow::anyhow!("RSS series not found"),
-                ))
-            })?;
+            .ok_or_else(|| not_found("RSS series not found"))?;
         let matches = collect_series_matches(&db, &series).map_err(ApiError::from)?;
-        (series, matches)
+        (Arc::new(series), matches)
     };
 
-    use crate::session::{AddTorrent, AddTorrentOptions, AddTorrentResponse};
-    use std::borrow::Cow;
-    use std::collections::BTreeSet;
-
-    let mut queued_episodes: BTreeSet<(u32, u32)> = BTreeSet::new();
-    let mut downloaded = 0usize;
-    let mut skipped = 0usize;
-    let mut errors = Vec::new();
-
+    // Releases of one episode are tried in turn, different episodes side by side.
+    let mut episodes: BTreeMap<_, Vec<RssSeriesMatch>> = BTreeMap::new();
     for entry in matches {
-        let ep_key = (entry.season, entry.episode);
-        if entry.item.downloaded || entry.already_tracked || queued_episodes.contains(&ep_key) {
-            skipped += 1;
+        episodes
+            .entry((entry.season, entry.episode))
+            .or_default()
+            .push(entry);
+    }
+
+    let deadline = Instant::now() + budget;
+    let results: Vec<EpisodeCatchUp> = futures::stream::iter(episodes.into_values())
+        .map(|releases| catch_up_episode(state.clone(), series.clone(), releases, deadline))
+        .buffered(CATCH_UP_CONCURRENCY)
+        .collect()
+        .await;
+
+    let mut total = RssSeriesCatchUpResult {
+        downloaded: 0,
+        skipped: 0,
+        errors: Vec::new(),
+    };
+    let mut not_started = 0usize;
+    for result in results {
+        total.downloaded += usize::from(result.downloaded);
+        total.skipped += result.skipped;
+        total.errors.extend(result.errors);
+        not_started += usize::from(result.out_of_time);
+    }
+    if not_started > 0 {
+        total.errors.push(format!(
+            "ran out of time with {not_started} episode(s) left; catch up again to continue"
+        ));
+    }
+    Ok(total)
+}
+
+#[derive(Default)]
+struct EpisodeCatchUp {
+    downloaded: bool,
+    skipped: usize,
+    errors: Vec<String>,
+    out_of_time: bool,
+}
+
+/// Download the first release of one episode that can be added.
+async fn catch_up_episode(
+    state: ApiState,
+    series: Arc<RssSeries>,
+    releases: Vec<RssSeriesMatch>,
+    deadline: Instant,
+) -> EpisodeCatchUp {
+    let mut result = EpisodeCatchUp::default();
+    let Some(rss) = state.opts.rss_db.as_ref() else {
+        return result;
+    };
+    let mut done = false;
+    for entry in releases {
+        let url = entry.item.url.as_deref().map(str::trim).unwrap_or_default();
+        if done || entry.item.downloaded || entry.already_tracked || url.is_empty() {
+            result.skipped += 1;
             continue;
         }
-        let Some(url) = entry
-            .item
-            .url
-            .as_deref()
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
-        else {
-            skipped += 1;
-            continue;
-        };
+        let title = &entry.item.title;
         if let Err(err) = crate::safe_fetch::check_remote_add_url(url) {
-            errors.push(format!("{}: {err}", entry.item.title));
+            result.errors.push(format!("{title}: {err}"));
             continue;
         }
+        if Instant::now() >= deadline {
+            result.out_of_time = true;
+            break;
+        }
+
+        let show_key = rules::series_key(title);
+        let episode = rules::Episode {
+            season: entry.season,
+            episode: entry.episode,
+        };
+        // The list is a snapshot: the monitor or another request may have
+        // taken the episode since. Held until the download is recorded.
+        let claim = rss
+            .lock()
+            .claim_new_download(&entry.item.id, Some((&show_key, episode)));
+        let _claim = match claim {
+            Ok(Some(claim)) => claim,
+            Ok(None) => {
+                result.skipped += 1;
+                continue;
+            }
+            Err(e) => {
+                result.errors.push(format!("{title}: {e:#}"));
+                continue;
+            }
+        };
+
         let category = series
             .category
             .clone()
@@ -572,98 +666,78 @@ pub async fn h_rss_series_catch_up(
         let opts = AddTorrentOptions {
             overwrite: true,
             category: category.clone(),
+            magnet_resolution_timeout_secs: Some(CATCH_UP_MAGNET_TIMEOUT_SECS),
             ..Default::default()
         };
-        let show_key = rules::series_key(&entry.item.title);
-        let episode = rules::Episode {
-            season: entry.season,
-            episode: entry.episode,
-        };
-        // Re-check right before adding in case the RSS monitor recorded it concurrently.
-        if !show_key.is_empty() {
-            let already_done = rss
-                .lock()
-                .episodes_load()
-                .map(|t| t.contains(&show_key, episode))
-                .unwrap_or(false);
-            if already_done {
-                skipped += 1;
-                continue;
-            }
-        }
-        match state
+        let add = state
             .api
             .session()
-            .add_torrent(AddTorrent::Url(Cow::Owned(url.to_string())), Some(opts))
-            .await
-        {
-            Ok(response) => {
-                let (torrent_id, newly_added) = match response {
-                    AddTorrentResponse::Added(tid, _) => (Some(tid), true),
-                    AddTorrentResponse::AlreadyManaged(tid, _) => (Some(tid), false),
-                    AddTorrentResponse::ListOnly(_) => (None, false),
-                };
-                let db = rss.lock();
-                if let Err(e) = db.rss_item_mark_downloaded(&entry.item.id, category.as_deref()) {
-                    tracing::warn!(item = %entry.item.id, error = %e, "Failed to mark RSS item as downloaded");
-                }
-                if !show_key.is_empty()
-                    && let Err(e) = db.episode_record(&show_key, episode)
-                {
-                    tracing::warn!(series = %show_key, error = %e, "Failed to record RSS episode");
-                }
-                if let Err(e) = db.series_episode_record(
-                    &series.id,
-                    &RssRuleEpisode {
-                        show: show_key,
-                        season: entry.season,
-                        episode: entry.episode,
-                        title: entry.item.title.clone(),
-                        matched_at: jiff::Timestamp::now(),
-                        torrent_id,
-                    },
-                ) {
-                    tracing::warn!(series_id = %series.id, error = %e, "Failed to record series episode history");
-                }
-                let targets = if newly_added {
-                    db.notification_list().unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-                drop(db);
-                if newly_added && !targets.is_empty() {
-                    let release_group = series
-                        .release_group
-                        .clone()
-                        .or_else(|| rules::extract_release_group(&entry.item.title));
-                    let payload =
-                        EpisodeNotification::for_episode(notify::EpisodeNotificationEvent {
-                            show: series.name.clone(),
-                            season: Some(entry.season),
-                            episode: Some(entry.episode),
-                            title: entry.item.title.clone(),
-                            feed: entry.item.feed_name.clone(),
-                            quality: series.quality.clone(),
-                            release_group,
-                            category: category.clone(),
-                            torrent_id,
-                        });
-                    notify::dispatch_notifications(targets, payload);
-                }
-                queued_episodes.insert(ep_key);
-                downloaded += 1;
+            .add_torrent(AddTorrent::Url(Cow::Owned(url.to_string())), Some(opts));
+        let response = match tokio::time::timeout(CATCH_UP_ITEM_TIMEOUT, add).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(e)) => {
+                result.errors.push(format!("{title}: {e:#}"));
+                continue;
             }
-            Err(e) => {
-                errors.push(format!("{}: {e:#}", entry.item.title));
+            Err(_) => {
+                result.errors.push(format!("{title}: timed out"));
+                continue;
             }
+        };
+        let (torrent_id, newly_added) = match response {
+            AddTorrentResponse::Added(tid, _) => (Some(tid), true),
+            AddTorrentResponse::AlreadyManaged(tid, _) => (Some(tid), false),
+            AddTorrentResponse::ListOnly(_) => (None, false),
+        };
+        done = true;
+        if newly_added {
+            result.downloaded = true;
+        } else {
+            result.skipped += 1;
+        }
+
+        let db = rss.lock();
+        if let Err(e) = db.rss_item_mark_downloaded(&entry.item.id, category.as_deref()) {
+            tracing::warn!(item = %entry.item.id, error = %e, "Failed to mark RSS item as downloaded");
+        }
+        if let Err(e) = db.episode_record(&show_key, episode) {
+            tracing::warn!(series = %show_key, error = %e, "Failed to record RSS episode");
+        }
+        if let Err(e) = db.series_episode_record(
+            &series.id,
+            &RssRuleEpisode {
+                show: show_key.clone(),
+                season: entry.season,
+                episode: entry.episode,
+                title: title.clone(),
+                matched_at: jiff::Timestamp::now(),
+                torrent_id,
+            },
+        ) {
+            tracing::warn!(series_id = %series.id, error = %e, "Failed to record series episode history");
+        }
+        if newly_added {
+            let targets = db.notification_list().unwrap_or_default();
+            drop(db);
+            let release_group = series
+                .release_group
+                .clone()
+                .or_else(|| rules::extract_release_group(title));
+            let payload = EpisodeNotification::for_episode(notify::EpisodeNotificationEvent {
+                show: series.name.clone(),
+                season: Some(entry.season),
+                episode: Some(entry.episode),
+                title: title.clone(),
+                feed: entry.item.feed_name.clone(),
+                quality: series.quality.clone(),
+                release_group,
+                category,
+                torrent_id,
+            });
+            notify::dispatch_notifications(targets, payload);
         }
     }
-
-    Ok(Json(RssSeriesCatchUpResult {
-        downloaded,
-        skipped,
-        errors,
-    }))
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -683,6 +757,10 @@ pub struct RssNotificationBody {
 
 fn bad_request(err: anyhow::Error) -> ApiError {
     ApiError::from((axum::http::StatusCode::BAD_REQUEST, err))
+}
+
+fn conflict(msg: &str) -> ApiError {
+    ApiError::from((axum::http::StatusCode::CONFLICT, anyhow::anyhow!("{msg}")))
 }
 
 fn not_found(msg: &str) -> ApiError {
@@ -829,7 +907,7 @@ pub async fn h_rss_settings_set(
 
 #[cfg(test)]
 mod tests {
-    use std::{net::Ipv4Addr, sync::Arc};
+    use std::net::Ipv4Addr;
 
     use axum::{
         Json,
@@ -839,6 +917,7 @@ mod tests {
     use http::StatusCode;
 
     use super::*;
+    use crate::http_api::handlers::remote_add_guard_tests::TorrentServer;
     use crate::{
         Api, ListenerMode, Session, SessionOptions,
         http_api::{HttpApi, HttpApiOptions},
@@ -999,5 +1078,177 @@ mod tests {
         .map(IntoResponse::into_response)
         .unwrap_or_else(IntoResponse::into_response);
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn series_named(name: &str) -> RssSeriesBody {
+        RssSeriesBody {
+            name: name.into(),
+            quality: None,
+            release_group: None,
+            feed_names: vec![],
+            category: None,
+            enabled: None,
+        }
+    }
+
+    async fn add_series(state: &ApiState, name: &str) -> String {
+        let response = h_rss_series_add(State(state.clone()), Json(series_named(name)))
+            .await
+            .unwrap()
+            .into_response();
+        json(response).await.1["id"].as_str().unwrap().to_owned()
+    }
+
+    fn store_item(db: &parking_lot::Mutex<RssDatabase>, id: &str, title: &str, url: &str) {
+        db.lock()
+            .rss_item_upsert(&crate::rss::models::RssItem {
+                id: id.into(),
+                feed_name: "feed".into(),
+                title: title.into(),
+                url: Some(url.into()),
+                published_at: None,
+                first_seen_at: jiff::Timestamp::now(),
+                downloaded: false,
+                downloaded_at: None,
+                category: None,
+                size_bytes: 0,
+            })
+            .unwrap();
+    }
+
+    async fn download_status(state: &ApiState, id: &str) -> StatusCode {
+        h_rss_item_download(State(state.clone()), Path(id.into()))
+            .await
+            .into_response()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn one_episode_is_added_once_across_catch_up_and_manual_downloads() {
+        let (state, db, dir) = rss_state().await;
+        let server = TorrentServer::start(dir.path()).await;
+        let id = add_series(&state, "Example Show").await;
+        store_item(&db, "a", "Example Show S01E01 720p", &server.url);
+        store_item(&db, "b", "Example Show S01E01 1080p", &server.url);
+
+        let first = tokio::spawn({
+            let (state, id) = (state.clone(), id.clone());
+            async move { catch_up(state, &id, CATCH_UP_BUDGET).await.unwrap() }
+        });
+        server.wait_for_hits(1).await;
+
+        // Everything else leaves the episode alone while that is in flight.
+        let second = catch_up(state.clone(), &id, CATCH_UP_BUDGET).await.unwrap();
+        assert_eq!((second.downloaded, second.skipped), (0, 2));
+        assert_eq!(download_status(&state, "a").await, StatusCode::CONFLICT);
+        assert_eq!(download_status(&state, "b").await, StatusCode::CONFLICT);
+        assert_eq!(server.hits(), 1);
+
+        server.release();
+        let first = first.await.unwrap();
+        assert_eq!((first.downloaded, first.skipped), (1, 1));
+        assert!(first.errors.is_empty(), "{:?}", first.errors);
+        let third = catch_up(state.clone(), &id, CATCH_UP_BUDGET).await.unwrap();
+        assert_eq!((third.downloaded, third.skipped), (0, 2));
+        assert_eq!(server.hits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_can_be_tried_again() {
+        let (state, db, dir) = rss_state().await;
+        let server = TorrentServer::start(dir.path()).await;
+        server.release();
+        server.set_failing(true);
+        let id = add_series(&state, "Example Show").await;
+        store_item(&db, "a", "Example Show S01E01 720p", &server.url);
+
+        let failed = catch_up(state.clone(), &id, CATCH_UP_BUDGET).await.unwrap();
+        assert_eq!((failed.downloaded, failed.errors.len()), (0, 1));
+        assert!(!download_status(&state, "a").await.is_success());
+
+        server.set_failing(false);
+        let retried = catch_up(state.clone(), &id, CATCH_UP_BUDGET).await.unwrap();
+        assert_eq!((retried.downloaded, retried.errors.len()), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn catch_up_does_not_count_a_torrent_already_in_the_session() {
+        let (state, db, dir) = rss_state().await;
+        let server = TorrentServer::start(dir.path()).await;
+        server.release();
+        let id = add_series(&state, "Example Show").await;
+        store_item(&db, "a", "Unrelated name", &server.url);
+        assert_eq!(download_status(&state, "a").await, StatusCode::OK);
+
+        store_item(&db, "b", "Example Show S01E01", &server.url);
+        let result = catch_up(state.clone(), &id, CATCH_UP_BUDGET).await.unwrap();
+        assert_eq!((result.downloaded, result.skipped), (0, 1));
+        assert!(db.lock().rss_item_get("b").unwrap().unwrap().downloaded);
+    }
+
+    #[tokio::test]
+    async fn catch_up_stops_starting_downloads_when_its_time_is_up() {
+        let (state, db, dir) = rss_state().await;
+        let server = TorrentServer::start(dir.path()).await;
+        let id = add_series(&state, "Example Show").await;
+        store_item(&db, "a", "Example Show S01E01", &server.url);
+        store_item(&db, "b", "Example Show S01E02", &server.url);
+
+        let result = catch_up(state, &id, Duration::ZERO).await.unwrap();
+
+        assert_eq!(result.downloaded, 0);
+        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+        assert!(result.errors[0].contains("2 episode(s) left"));
+        assert_eq!(server.hits(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_series_name_without_letters_or_digits_is_refused() {
+        let (state, _db, _dir) = rss_state().await;
+        for name in ["", "  ", "!!!", "'"] {
+            let status = h_rss_series_add(State(state.clone()), Json(series_named(name)))
+                .await
+                .into_response()
+                .status();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name:?}");
+        }
+        add_series(&state, "\u{846c}\u{9001}").await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_rename_leaves_the_feed_and_its_items() {
+        let (state, db, _dir) = rss_state().await;
+        let feed = |name: &str, url: &str| RssFeedConfig {
+            name: name.into(),
+            url: url.into(),
+            poll_interval_secs: 900,
+            category: None,
+            filter_regex: None,
+            enabled: true,
+            auto_download: false,
+        };
+        for name in ["feed", "taken"] {
+            db.lock()
+                .feed_upsert(&feed(name, "https://example.com/a.xml"))
+                .unwrap();
+        }
+        store_item(&db, "a", "Item", "https://example.com/a.torrent");
+
+        for (renamed, expected) in [
+            (feed("new", "file:///etc/passwd"), StatusCode::BAD_REQUEST),
+            (
+                feed("taken", "https://example.com/b.xml"),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let status =
+                h_rss_feed_update(State(state.clone()), Path("feed".into()), Json(renamed))
+                    .await
+                    .into_response()
+                    .status();
+            assert_eq!(status, expected);
+            assert_eq!(db.lock().feed_list().unwrap().len(), 2);
+            assert_eq!(db.lock().rss_items_list(Some("feed"), 10).unwrap().len(), 1);
+        }
     }
 }

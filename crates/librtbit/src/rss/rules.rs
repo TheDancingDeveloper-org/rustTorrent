@@ -101,7 +101,7 @@ fn truncate_bytes(value: &str, max: usize) -> &str {
 }
 
 /// A season/episode seen in a title, such as `S02E05` or `2x05`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Episode {
     pub season: u32,
     pub episode: u32,
@@ -155,23 +155,28 @@ impl EpisodeTracker {
     }
 }
 
-fn normalize_series(series: &str) -> String {
+/// The form series names are compared and stored in: lowercase words of letters
+/// and digits in any script, joined by single spaces. Empty when `series` has
+/// no letter or digit, which means it can never match a title.
+pub fn normalize_series(series: &str) -> String {
     let cleaned: String = series
+        .to_lowercase()
         .chars()
         .filter(|c| !matches!(c, '\'' | '\u{2019}'))
         .collect();
     cleaned
-        .split(|c: char| !c.is_ascii_alphanumeric())
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-        .to_ascii_lowercase()
 }
 
 /// Pull a season and episode out of a title.
 ///
 /// Accepts `S02E05`, `s2e5`, `2x05`, `EP22`, `E08`, and anime release markers
 /// such as `Show - 47 (1080p)`, `Show - 12v2 (1080p)`, and `Show S2 - 12`.
+/// Dates (`Show - 2026.12.21`), versions (`Distro - 24.04`), years and single
+/// digit `E3` names are not episodes.
 pub fn parse_episode(title: &str) -> Option<Episode> {
     let lower = title.to_ascii_lowercase();
     find_episode_span(&lower).map(|(_, episode)| episode)
@@ -196,7 +201,8 @@ fn find_ep_prefix(lower: &str) -> Option<(usize, Episode)> {
     while index + 2 < bytes.len() {
         let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
         if bytes[index] == b'e' && at_boundary {
-            let num_start = if bytes.get(index + 1) == Some(&b'p') {
+            let has_p = bytes.get(index + 1) == Some(&b'p');
+            let num_start = if has_p {
                 if bytes.get(index + 2) == Some(&b' ') {
                     index + 3
                 } else {
@@ -207,6 +213,9 @@ fn find_ep_prefix(lower: &str) -> Option<(usize, Episode)> {
             };
             if let Some((episode, after_ep)) = read_number(lower, num_start)
                 && episode > 0
+                && !is_year(episode)
+                // A lone `E` needs two digits, so the trade show E3 is not one.
+                && (has_p || after_ep - num_start >= 2)
                 && is_episode_end(bytes, after_ep)
             {
                 return Some((index, Episode { season: 1, episode }));
@@ -225,6 +234,7 @@ fn find_anime_dashed(lower: &str) -> Option<(usize, Episode)> {
         let num_start = dash_start + 3;
         if let Some((episode, after_ep)) = read_number(lower, num_start)
             && episode > 0
+            && !is_year(episode)
         {
             let mut end = after_ep;
             // Allow revision tags such as `12v2` or `11v3`.
@@ -233,7 +243,10 @@ fn find_anime_dashed(lower: &str) -> Option<(usize, Episode)> {
             {
                 end = after_rev;
             }
-            if is_anime_episode_end(bytes, end) {
+            if is_anime_episode_end(bytes, end)
+                && !continues_as_number(bytes, end)
+                && !continues_as_date(&lower[end..])
+            {
                 let (marker_start, season) = detect_trailing_season(lower, dash_start);
                 return Some((marker_start, Episode { season, episode }));
             }
@@ -277,6 +290,37 @@ fn is_anime_episode_end(bytes: &[u8], pos: usize) -> bool {
         bytes.get(pos),
         None | Some(b' ' | b'(' | b'[' | b'.' | b'_')
     )
+}
+
+/// Whether an unmarked number is far more likely a year than an episode.
+fn is_year(number: u32) -> bool {
+    (1900..2100).contains(&number)
+}
+
+/// Whether the number ending at `pos` goes on as `.04` or `_12`, which makes it
+/// a version or a date. A resolution (`Show - 05.1080p`) does not count.
+fn continues_as_number(bytes: &[u8], pos: usize) -> bool {
+    if !matches!(bytes.get(pos), Some(b'.' | b'_')) {
+        return false;
+    }
+    let rest = &bytes[pos + 1..];
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0 && !(digits >= 3 && matches!(rest.get(digits), Some(b'p' | b'i')))
+}
+
+/// Whether the text after a number reads as the rest of a date: `21 dec 2026`.
+fn continues_as_date(rest: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let mut words = rest.split([' ', '.', '_']).filter(|w| !w.is_empty());
+    words
+        .next()
+        .is_some_and(|word| MONTHS.iter().any(|month| word.starts_with(month)))
+        && words
+            .next()
+            .and_then(|word| read_number(word, 0))
+            .is_some_and(|(year, _)| is_year(year))
 }
 
 fn read_number(text: &str, start: usize) -> Option<(u32, usize)> {
@@ -355,21 +399,24 @@ fn strip_leading_brackets(mut s: &str) -> &str {
 /// before the episode marker, or the whole title when there is no marker.
 pub fn series_key(title: &str) -> String {
     let lower = strip_leading_brackets(title).to_ascii_lowercase();
-    let end = if let Some((marker, _)) = find_episode_span(&lower) {
-        marker
-    } else {
-        lower
-            .find(" s")
-            .or_else(|| lower.find(" e"))
-            .unwrap_or(lower.len())
-    };
+    let end = find_episode_span(&lower).map_or(lower.len(), |(marker, _)| marker);
     normalize_series(&lower[..end])
+}
+
+/// The key a row stored by an older release belongs under, when its stored key
+/// still holds the episode marker (`show name s01e02 1080p` for a dot-separated
+/// title). `None` means the stored key has no marker of this very episode: it is
+/// already a series name, or was cut short in a way that cannot be undone.
+pub(crate) fn rekey_stored_series(stored: &str, episode: Episode) -> Option<String> {
+    let (marker, found) = find_tagged(stored)?;
+    let key = normalize_series(&stored[..marker]);
+    (found == episode && !key.is_empty()).then_some(key)
 }
 
 fn find_tagged(lower: &str) -> Option<(usize, Episode)> {
     let bytes = lower.as_bytes();
     let mut index = 0;
-    while index + 4 < bytes.len() {
+    while index + 3 < bytes.len() {
         let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
         if bytes[index] == b's'
             && at_boundary
@@ -394,7 +441,7 @@ fn find_tagged(lower: &str) -> Option<(usize, Episode)> {
 fn find_crossed(lower: &str) -> Option<(usize, Episode)> {
     let bytes = lower.as_bytes();
     let mut index = 0;
-    while index + 3 < bytes.len() {
+    while index + 2 < bytes.len() {
         let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
         if bytes[index].is_ascii_digit()
             && at_boundary
@@ -930,7 +977,62 @@ mod tests {
             season: 1,
             episode: 1,
         };
-        assert!(!tracker.record(&series_key("[G] \u{846c}\u{9001} - 01"), ep));
-        assert!(!tracker.contains(&series_key("[G] \u{846c}\u{9001} - 01"), ep));
+        assert!(!tracker.record(&series_key("[G] !!! - 01"), ep));
+        assert!(!tracker.contains(&series_key("[G] !!! - 01"), ep));
+    }
+
+    #[test]
+    fn series_keys_keep_letters_of_every_script() {
+        assert_eq!(series_key("Pok\u{c9}mon S01E01 1080p"), "pok\u{e9}mon");
+        assert_eq!(series_key("[G] \u{846c}\u{9001} - 05"), "\u{846c}\u{9001}");
+        assert!(series_matches_title(
+            &series("\u{846c}\u{9001}", None, None),
+            "[G] \u{846c}\u{9001} - 05 (1080p)"
+        ));
+        assert!(!series_matches_title(
+            &series("\u{846c}\u{9001}", None, None),
+            "[G] \u{9032}\u{6483} - 05 (1080p)"
+        ));
+        assert_eq!(normalize_series("!!! \u{2019}"), "");
+        // Stored keys are normalized again when they are loaded.
+        for name in ["Pok\u{c9}mon", "\u{130}stanbul", "Grey\u{2019}s Anatomy"] {
+            let once = normalize_series(name);
+            assert_eq!(normalize_series(&once), once, "{name}");
+        }
+    }
+
+    #[test]
+    fn dates_versions_and_event_names_are_not_episodes() {
+        for title in [
+            "Show - 2026.12.21",
+            "Show - 2026.12.21 1080p WEB",
+            "Show - 2026-12-21",
+            "Show - 2026_12_21",
+            "Show - 2026 12 21",
+            "Show - 21.12.2026",
+            "Show - 21 Dec 2026",
+            "Show - 2026 (1080p)",
+            "Distro - 24.04",
+            "Distro - 24.04.1 LTS (amd64)",
+            "Tool - 3.6.2 stable",
+            "E3 2025",
+            "E3 2025 Press Conference 1080p",
+            "Publisher Showcase E3 2025",
+            "Artist - Title EP 2025 FLAC",
+        ] {
+            assert_eq!(parse_episode(title), None, "{title}");
+        }
+        let ep = |season, episode| Some(Episode { season, episode });
+        assert_eq!(parse_episode("Show - 05.1080p.WEB.mkv"), ep(1, 5));
+        assert_eq!(parse_episode("Show - 05.mkv"), ep(1, 5));
+        assert_eq!(parse_episode("Show - 12 May Day (1080p)"), ep(1, 12));
+        assert_eq!(parse_episode("Show EP3 1080p"), ep(1, 3));
+        assert_eq!(parse_episode("Show s1e1"), ep(1, 1));
+        assert_eq!(parse_episode("Show 2x5"), ep(2, 5));
+    }
+
+    #[test]
+    fn a_title_without_a_marker_is_its_own_series_key() {
+        assert_eq!(series_key("The Expanse Making Of"), "the expanse making of");
     }
 }
