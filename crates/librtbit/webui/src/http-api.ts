@@ -62,6 +62,19 @@ export interface TokenResponse {
   expires_in: number;
 }
 
+export type ApiKeyRole = "admin" | "read_only";
+
+export interface ApiKeyInfo {
+  id: string;
+  name: string;
+  role: ApiKeyRole;
+  created_at: number;
+}
+
+export interface CreatedApiKey extends ApiKeyInfo {
+  key: string;
+}
+
 // Define API URL and base path
 const apiUrl = (() => {
   if (window.origin === "null") {
@@ -245,6 +258,44 @@ export const AuthAPI = {
     if (!response.ok) {
       const text = await response.text();
       throw new Error(text || "Failed to change credentials");
+    }
+  },
+
+  listApiKeys: async (): Promise<ApiKeyInfo[]> => {
+    const url = apiUrl + "/auth/api_keys";
+    const response = await session.authedFetch(url, { method: "GET" });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || "Failed to load API keys");
+    }
+    return response.json();
+  },
+
+  createApiKey: async (
+    name: string,
+    role: ApiKeyRole,
+  ): Promise<CreatedApiKey> => {
+    const url = apiUrl + "/auth/api_keys";
+    const response = await session.authedFetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, role }),
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || "Failed to create API key");
+    }
+    return response.json();
+  },
+
+  deleteApiKey: async (id: string): Promise<void> => {
+    const url = apiUrl + `/auth/api_keys/${encodeURIComponent(id)}`;
+    const response = await session.authedFetch(url, {
+      method: "DELETE",
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || "Failed to revoke API key");
     }
   },
 };
