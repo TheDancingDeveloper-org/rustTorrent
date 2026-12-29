@@ -623,6 +623,12 @@ const SeriesModal: React.FC<{
     );
   };
 
+  // A series whose feeds were all deleted is disabled but still names one:
+  // show it, because no selection means every feed.
+  const feedChoices = [
+    ...new Set([...feedNames, ...(series?.feed_names ?? [])]),
+  ];
+
   const handleSave = async () => {
     if (!name.trim()) {
       setError("Show name is required");
@@ -705,7 +711,7 @@ const SeriesModal: React.FC<{
           <div>
             <label className={labelCls}>Feeds (optional — empty matches all)</label>
             <div className="flex flex-wrap gap-1.5">
-              {feedNames.map((f) => (
+              {feedChoices.map((f) => (
                 <label
                   key={f}
                   className="flex items-center gap-1 text-xs bg-surface px-2 py-1 rounded border border-divider"
@@ -718,7 +724,7 @@ const SeriesModal: React.FC<{
                   {f}
                 </label>
               ))}
-              {feedNames.length === 0 && (
+              {feedChoices.length === 0 && (
                 <span className="text-xs text-tertiary">
                   All feeds (none configured yet)
                 </span>
@@ -814,25 +820,28 @@ const SeriesMatchesModal: React.FC<{
   onUpdated: () => void;
 }> = ({ series, onClose, onEdit, onUpdated }) => {
   const [matches, setMatches] = useState<RssSeriesMatch[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Kept apart, so reloading the list does not clear what an action reported.
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [catchingUp, setCatchingUp] = useState(false);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [catchUpNote, setCatchUpNote] = useState<string | null>(null);
 
   const loadMatches = useCallback(async (seriesId: string) => {
-    setError(null);
+    setLoadError(null);
     try {
       const list = await RssAPI.getSeriesMatches(seriesId);
       setMatches(list);
     } catch (e: any) {
-      setError(e?.text || e?.message || "Failed to load matched files");
+      setLoadError(e?.text || e?.message || "Failed to load matched files");
     }
   }, []);
 
   useEffect(() => {
     setMatches(null);
     setCatchUpNote(null);
-    setError(null);
+    setLoadError(null);
+    setActionError(null);
     if (!series) return;
     void loadMatches(series.id);
   }, [series, loadMatches]);
@@ -843,12 +852,12 @@ const SeriesMatchesModal: React.FC<{
 
   const handleCatchUp = async () => {
     setCatchingUp(true);
-    setError(null);
+    setActionError(null);
     setCatchUpNote(null);
     try {
       const res = await RssAPI.catchUpSeries(series.id);
       if (res.errors.length > 0) {
-        setError(res.errors.join("; "));
+        setActionError(res.errors.join("; "));
       }
       setCatchUpNote(
         `Queued ${res.downloaded} episode${res.downloaded === 1 ? "" : "s"}${
@@ -858,7 +867,7 @@ const SeriesMatchesModal: React.FC<{
       await loadMatches(series.id);
       onUpdated();
     } catch (e: any) {
-      setError(e?.text || e?.message || "Failed to catch up");
+      setActionError(e?.text || e?.message || "Failed to catch up");
     } finally {
       setCatchingUp(false);
     }
@@ -866,13 +875,13 @@ const SeriesMatchesModal: React.FC<{
 
   const handleDownloadOne = async (entry: RssSeriesMatch) => {
     setDownloadingId(entry.item.id);
-    setError(null);
+    setActionError(null);
     try {
       await RssAPI.downloadItem(entry.item.id);
       await loadMatches(series.id);
       onUpdated();
     } catch (e: any) {
-      setError(e?.text || e?.message || "Failed to download item");
+      setActionError(e?.text || e?.message || "Failed to download item");
     } finally {
       setDownloadingId(null);
     }
@@ -907,9 +916,14 @@ const SeriesMatchesModal: React.FC<{
         </div>
 
         <div className="px-4 py-3 space-y-3 overflow-y-auto flex-1 min-h-0">
-          {error && (
+          {actionError && (
             <div className={errorCls} role="alert">
-              {error}
+              {actionError}
+            </div>
+          )}
+          {loadError && (
+            <div className={errorCls} role="alert">
+              {loadError}
             </div>
           )}
 
@@ -946,7 +960,7 @@ const SeriesMatchesModal: React.FC<{
             </div>
           )}
 
-          {matches === null ? (
+          {matches === null && loadError ? null : matches === null ? (
             <div className="flex justify-center py-6">
               <Spinner />
             </div>
@@ -1202,7 +1216,11 @@ const NotificationModal: React.FC<{
                 className={inputCls}
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="https://example.com/hooks/rss"
+                placeholder={
+                  target?.has_url
+                    ? "Saved (leave blank to keep)"
+                    : "https://example.com/hooks/rss"
+                }
               />
             </div>
           )}
@@ -1214,7 +1232,11 @@ const NotificationModal: React.FC<{
                   className={inputCls}
                   value={pushoverUserKey}
                   onChange={(e) => setPushoverUserKey(e.target.value)}
-                  placeholder="Pushover user or group key"
+                  placeholder={
+                    target?.has_pushover_user_key
+                      ? "Saved (leave blank to keep)"
+                      : "Pushover user or group key"
+                  }
                 />
               </div>
               <div>
@@ -1311,6 +1333,7 @@ export const RSSPage: React.FC = () => {
   const setCloseableError = useErrorStore((s) => s.setCloseableError);
 
   const [tab, setTab] = useState<RssTab>("items");
+  const [loadedOnce, setLoadedOnce] = useState(false);
   const [localSearch, setLocalSearch] = useState(searchQuery);
   const [feedModalOpen, setFeedModalOpen] = useState(false);
   const [editingFeed, setEditingFeed] = useState<RssFeedConfig | null>(null);
@@ -1375,6 +1398,7 @@ export const RSSPage: React.FC = () => {
       });
     } finally {
       setLoading(false);
+      setLoadedOnce(true);
     }
   }, [selectedFeedFilter]);
 
@@ -1702,7 +1726,8 @@ export const RSSPage: React.FC = () => {
     </>
   );
 
-  if (loading && items.length === 0) {
+  // Only before the first load: a refresh must not close an open dialog.
+  if (loading && !loadedOnce && items.length === 0) {
     return (
       <div className="flex justify-center items-center h-full">
         <Spinner />
