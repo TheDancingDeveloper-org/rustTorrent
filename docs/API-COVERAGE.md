@@ -25,6 +25,8 @@ separately in `QBIT-API-PARITY.md`.
 | Minimum free disk space | `/session/queue` | covered (applies at once, saved) |
 | Indexarr enabled/URL/API key | `/indexarr/config` | covered; the key is write-only |
 | RSS settings | `/rss/settings` | covered |
+| RSS tracked series | `/rss/series`, `/rss/series/{id}`, `/rss/series/{id}/episodes`, `/rss/series/{id}/matches`, `/rss/series/{id}/catch-up` | covered; catch-up is bounded in time and reports what is left |
+| RSS notification targets | `/rss/notifications`, `/rss/notifications/{id}`, `/rss/notifications/{id}/test` | covered; keys, tokens and the webhook path are write-only |
 | Disable upload, disable trackers, tracker refresh interval, UPnP media server | `/session/network` | covered, applies at once (WI-5576) |
 | Admin credentials (`auth reset-password`) | `/auth/change_credentials` | covered; needs the current password |
 | Read-only user (`auth set-read-only-user`, `auth remove-read-only-user`) | `GET`/`POST`/`DELETE /auth/read_only_user` | covered (admin only) |
@@ -59,3 +61,4 @@ Routes still without a binding:
 - `/dht/*`, `/stream_logs`, `/healthz`, `/fs/browse`
 - `stats/v1`, `playlist`, `stream`, `peer_stats/prometheus` (consumed by browsers and scrapers)
 - `/indexarr/*` except `/indexarr/config`
+- `/rss/series*`, `/rss/notifications*`
