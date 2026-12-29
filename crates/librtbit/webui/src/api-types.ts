@@ -549,7 +549,8 @@ export interface RssNotificationTarget {
   kind: RssNotificationKind;
   enabled: boolean;
   url: string | null;
-  pushover_user_key: string | null;
+  has_url: boolean;
+  has_pushover_user_key: boolean;
   has_pushover_api_token: boolean;
   has_pushbullet_token: boolean;
 }

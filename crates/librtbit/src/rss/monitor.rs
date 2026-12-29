@@ -311,18 +311,24 @@ impl RssMonitor {
             info!(feed = %feed.name, title = %title, url = %url, "Auto-downloading RSS item");
 
             match self.add_torrent(url, category.as_deref()).await {
-                Ok(torrent_id) => {
+                Ok((torrent_id, newly_added)) => {
                     let db = self.db.lock();
-                    let _ = db.rss_item_mark_downloaded(&entry_id, category.as_deref());
+                    if let Err(e) = db.rss_item_mark_downloaded(&entry_id, category.as_deref()) {
+                        warn!(item = %entry_id, error = %e, "Failed to mark RSS item as downloaded");
+                    }
                     let parsed_episode = rules::parse_episode(&title);
                     if let Some(episode) = parsed_episode {
                         let series = rules::series_key(&title);
+                        let has_key = !series.is_empty();
                         let track = matched_rule.as_ref().is_none_or(|(_, track)| *track);
-                        if track {
-                            let _ = db.episode_record(&series, episode);
+                        if track
+                            && has_key
+                            && let Err(e) = db.episode_record(&series, episode)
+                        {
+                            warn!(series = %series, error = %e, "Failed to record RSS episode");
                         }
-                        if let Some((rule_id, _)) = &matched_rule {
-                            let _ = db.rule_episode_record(
+                        if let Some((rule_id, _)) = &matched_rule
+                            && let Err(e) = db.rule_episode_record(
                                 rule_id,
                                 &super::models::RssRuleEpisode {
                                     show: series.clone(),
@@ -332,10 +338,12 @@ impl RssMonitor {
                                     matched_at: Timestamp::now(),
                                     torrent_id,
                                 },
-                            );
+                            )
+                        {
+                            warn!(rule_id = %rule_id, error = %e, "Failed to record rule episode history");
                         }
-                        if let Some(series_id) = &matched_series_id {
-                            let _ = db.series_episode_record(
+                        if let Some(series_id) = &matched_series_id
+                            && let Err(e) = db.series_episode_record(
                                 series_id,
                                 &super::models::RssRuleEpisode {
                                     show: series,
@@ -345,12 +353,18 @@ impl RssMonitor {
                                     matched_at: Timestamp::now(),
                                     torrent_id,
                                 },
-                            );
+                            )
+                        {
+                            warn!(series_id = %series_id, error = %e, "Failed to record series episode history");
                         }
                     }
-                    let targets = db.notification_list().unwrap_or_default();
+                    let targets = if newly_added {
+                        db.notification_list().unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
                     drop(db);
-                    if !targets.is_empty() {
+                    if newly_added && !targets.is_empty() {
                         let matched_series = matched_series_id
                             .as_deref()
                             .and_then(|sid| series_list.iter().find(|s| s.id == sid));
@@ -362,19 +376,21 @@ impl RssMonitor {
                             .and_then(|s| s.release_group.clone())
                             .or_else(|| rules::extract_release_group(&title));
                         let payload = super::notify::EpisodeNotification::for_episode(
-                            show_name,
-                            parsed_episode.map(|ep| ep.season),
-                            parsed_episode.map(|ep| ep.episode),
-                            title.clone(),
-                            feed.name.clone(),
-                            quality,
-                            release_group,
-                            category.clone(),
-                            torrent_id,
+                            super::notify::EpisodeNotificationEvent {
+                                show: show_name,
+                                season: parsed_episode.map(|ep| ep.season),
+                                episode: parsed_episode.map(|ep| ep.episode),
+                                title: title.clone(),
+                                feed: feed.name.clone(),
+                                quality,
+                                release_group,
+                                category: category.clone(),
+                                torrent_id,
+                            },
                         );
                         super::notify::dispatch_notifications(targets, payload);
                     }
-                    info!(title = %title, "RSS torrent added successfully");
+                    info!(title = %title, newly_added, "RSS torrent processed");
                 }
                 Err(e) => {
                     warn!(title = %title, error = %e, "Failed to add RSS torrent");
@@ -393,7 +409,8 @@ impl RssMonitor {
     /// Looks for .torrent files, magnet links, or application/x-bittorrent media types.
     fn extract_torrent_url(entry: &feed_rs::model::Entry) -> Option<String> {
         let is_magnet = |s: &str| {
-            s.len() >= 7 && s[..7].eq_ignore_ascii_case("magnet:")
+            s.get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
         };
 
         // Check for magnet links first (trim whitespace/newlines inside RSS <link>).
@@ -405,49 +422,39 @@ impl RssMonitor {
             .map(str::to_string)
             .or_else(|| {
                 // Check for .torrent file links
-                entry
-                    .links
-                    .iter()
-                    .find_map(|l| {
-                        let href = l.href.trim();
-                        if href.is_empty() {
-                            return None;
-                        }
-                        let is_torrent = href.ends_with(".torrent")
-                            || l.media_type
-                                .as_deref()
-                                .is_some_and(|mt| mt == "application/x-bittorrent");
-                        is_torrent.then(|| href.to_string())
-                    })
+                entry.links.iter().find_map(|l| {
+                    let href = l.href.trim();
+                    if href.is_empty() {
+                        return None;
+                    }
+                    let is_torrent = href.ends_with(".torrent")
+                        || l.media_type
+                            .as_deref()
+                            .is_some_and(|mt| mt == "application/x-bittorrent");
+                    is_torrent.then(|| href.to_string())
+                })
             })
             .or_else(|| {
                 // Check media content for torrent URLs
-                entry
-                    .media
-                    .iter()
-                    .flat_map(|m| &m.content)
-                    .find_map(|c| {
-                        let s = c.url.as_ref()?.as_str().trim();
-                        (!s.is_empty() && (s.ends_with(".torrent") || is_magnet(s)))
-                            .then(|| s.to_string())
-                    })
+                entry.media.iter().flat_map(|m| &m.content).find_map(|c| {
+                    let s = c.url.as_ref()?.as_str().trim();
+                    (!s.is_empty() && (s.ends_with(".torrent") || is_magnet(s)))
+                        .then(|| s.to_string())
+                })
             })
             .or_else(|| {
                 // Check enclosure-style links (RSS 2.0 enclosures often appear as links)
-                entry
-                    .links
-                    .iter()
-                    .find_map(|l| {
-                        let href = l.href.trim();
-                        if href.is_empty() {
-                            return None;
-                        }
-                        let matches_type = l
-                            .media_type
-                            .as_deref()
-                            .is_some_and(|mt| mt.contains("torrent") || mt.contains("magnet"));
-                        matches_type.then(|| href.to_string())
-                    })
+                entry.links.iter().find_map(|l| {
+                    let href = l.href.trim();
+                    if href.is_empty() {
+                        return None;
+                    }
+                    let matches_type = l
+                        .media_type
+                        .as_deref()
+                        .is_some_and(|mt| mt.contains("torrent") || mt.contains("magnet"));
+                    matches_type.then(|| href.to_string())
+                })
             })
             .or_else(|| {
                 // Fall back to first non-empty link
@@ -465,12 +472,12 @@ impl RssMonitor {
     }
 
     /// Add a torrent to the session from a URL (magnet or .torrent URL).
-    /// Add the torrent; returns its id when the session reports one.
+    /// Add the torrent; returns its id when the session reports one and whether it was newly added.
     async fn add_torrent(
         &self,
         url: &str,
         category: Option<&str>,
-    ) -> anyhow::Result<Option<usize>> {
+    ) -> anyhow::Result<(Option<usize>, bool)> {
         use std::borrow::Cow;
 
         let url = url.trim();
@@ -494,9 +501,9 @@ impl RssMonitor {
             .map_err(|e| anyhow::anyhow!("Failed to add torrent: {e:#}"))?;
 
         Ok(match response {
-            crate::session::AddTorrentResponse::Added(id, _)
-            | crate::session::AddTorrentResponse::AlreadyManaged(id, _) => Some(id),
-            crate::session::AddTorrentResponse::ListOnly(_) => None,
+            crate::session::AddTorrentResponse::Added(id, _) => (Some(id), true),
+            crate::session::AddTorrentResponse::AlreadyManaged(id, _) => (Some(id), false),
+            crate::session::AddTorrentResponse::ListOnly(_) => (None, false),
         })
     }
 }
@@ -531,7 +538,10 @@ fn magnet_from_info_hash(raw: &str) -> Option<String> {
 /// Extract exact byte length (`xl=`) from a magnet URI, if present.
 fn extract_magnet_size(url: &str) -> Option<u64> {
     let trimmed = url.trim();
-    if trimmed.len() < 7 || !trimmed[..7].eq_ignore_ascii_case("magnet:") {
+    if !trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
+    {
         return None;
     }
     let query = trimmed.split_once('?')?.1;
@@ -772,7 +782,8 @@ mod tests {
     fn extract_torrent_url_trims_magnet_and_handles_guid_fallback() {
         let mut entry = feed_rs::model::Entry::default();
         entry.links.push(feed_rs::model::Link {
-            href: "\n  magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&xl=123456\n".to_string(),
+            href: "\n  magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&xl=123456\n"
+                .to_string(),
             ..Default::default()
         });
         assert_eq!(
@@ -808,6 +819,24 @@ mod tests {
             extract_magnet_size("magnet:?xt=urn:btih:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
             None
         );
-        assert_eq!(extract_magnet_size("https://example.com/file.torrent?xl=42"), None);
+        assert_eq!(
+            extract_magnet_size("https://example.com/file.torrent?xl=42"),
+            None
+        );
+    }
+
+    #[test]
+    fn non_ascii_links_do_not_panic() {
+        let link = "abcdef\u{00e9}gh";
+        let mut entry = feed_rs::model::Entry::default();
+        entry.links.push(feed_rs::model::Link {
+            href: link.to_string(),
+            ..Default::default()
+        });
+        assert_eq!(
+            RssMonitor::extract_torrent_url(&entry).as_deref(),
+            Some(link)
+        );
+        assert_eq!(extract_magnet_size(link), None);
     }
 }

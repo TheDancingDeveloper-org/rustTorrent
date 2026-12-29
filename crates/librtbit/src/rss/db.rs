@@ -30,8 +30,10 @@ impl RssDatabase {
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+        restrict_db_permissions(path);
         let db = Self { conn };
         db.migrate()?;
+        restrict_db_permissions(path);
         Ok(db)
     }
 
@@ -217,6 +219,25 @@ impl RssDatabase {
                 UPDATE schema_version SET version = 6;
                 ",
             )?;
+            let existing: Vec<(String, i64, i64)> = {
+                let mut stmt = tx.prepare("SELECT series, season, episode FROM rss_episodes")?;
+                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            for (old_series, season, episode) in existing {
+                let new_series = super::rules::series_key(&old_series);
+                if new_series.is_empty() || new_series == old_series {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO rss_episodes (series, season, episode) VALUES (?1, ?2, ?3)",
+                    params![new_series, season, episode],
+                )?;
+                tx.execute(
+                    "DELETE FROM rss_episodes WHERE series = ?1 AND season = ?2 AND episode = ?3",
+                    params![old_series, season, episode],
+                )?;
+            }
             tx.commit()?;
         }
 
@@ -565,12 +586,15 @@ impl RssDatabase {
         Ok(tracker)
     }
 
-    /// Record one downloaded episode. A repeat is stored once.
+    /// Record one downloaded episode. A repeat or empty series key is ignored.
     pub fn episode_record(
         &self,
         series: &str,
         episode: super::rules::Episode,
     ) -> anyhow::Result<()> {
+        if series.trim().is_empty() {
+            return Ok(());
+        }
         self.conn.execute(
             "INSERT OR IGNORE INTO rss_episodes (series, season, episode) VALUES (?1, ?2, ?3)",
             params![series, episode.season as i64, episode.episode as i64],
@@ -764,6 +788,37 @@ impl RssDatabase {
         Ok(list.drain(..).find(|s| s.id == id))
     }
 
+    /// Update any tracked series referencing `old_name` so it references `new_name`.
+    pub fn series_rename_feed(&self, old_name: &str, new_name: &str) -> anyhow::Result<()> {
+        let list = self.rss_series_list()?;
+        for mut series in list {
+            let mut changed = false;
+            for name in &mut series.feed_names {
+                if name == old_name {
+                    *name = new_name.to_string();
+                    changed = true;
+                }
+            }
+            if changed {
+                self.rss_series_update(&series)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove `feed_name` from any tracked series that references it.
+    pub fn series_remove_feed(&self, feed_name: &str) -> anyhow::Result<()> {
+        let list = self.rss_series_list()?;
+        for mut series in list {
+            let before = series.feed_names.len();
+            series.feed_names.retain(|n| n != feed_name);
+            if series.feed_names.len() != before {
+                self.rss_series_update(&series)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Record that a tracked series matched and downloaded an episode, keeping
     /// only the newest [`RULE_EPISODES_KEEP`] entries for the series.
     pub fn series_episode_record(
@@ -915,7 +970,8 @@ impl RssDatabase {
 
     /// Delete a notification target by id.
     pub fn notification_delete(&self, id: &str) -> anyhow::Result<()> {
-        self.conn.execute("DELETE FROM rss_notifications WHERE id=?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM rss_notifications WHERE id=?1", params![id])?;
         Ok(())
     }
 }
@@ -929,6 +985,22 @@ impl RssDatabase {
 fn parse_datetime(s: &str) -> Timestamp {
     parse_rfc3339(s).unwrap_or_else(Timestamp::now)
 }
+
+#[cfg(unix)]
+fn restrict_db_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut os = path.as_os_str().to_os_string();
+        os.push(suffix);
+        let p = Path::new(&os);
+        if p.exists() {
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn restrict_db_permissions(_path: &Path) {}
 
 #[cfg(test)]
 mod tests {
@@ -1144,10 +1216,97 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 5, "later migrations run too");
+        assert_eq!(version, 7, "later migrations run too");
         assert!(db.rule_episodes_list("any", 10).unwrap().is_empty());
         drop(db);
         RssDatabase::open(&path).unwrap();
+    }
+
+    #[test]
+    fn rekeys_existing_episodes_during_v6_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rss.db");
+        drop(RssDatabase::open(&path).unwrap());
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS rss_series;
+                 DROP TABLE IF EXISTS rss_series_episodes;
+                 DROP TABLE IF EXISTS rss_notifications;
+                 INSERT INTO rss_episodes (series, season, episode) VALUES ('[GroupA] Example Show', 1, 3);
+                 UPDATE schema_version SET version = 5;",
+            )
+            .unwrap();
+        }
+
+        let db = RssDatabase::open(&path).unwrap();
+        let tracker = db.episodes_load().unwrap();
+        assert!(tracker.contains(
+            "example show",
+            super::super::rules::Episode {
+                season: 1,
+                episode: 3,
+            }
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn db_file_permissions_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rss.db");
+        let _db = RssDatabase::open(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn ignores_empty_series_key_when_recording_episode() {
+        let (_dir, db) = test_db();
+        db.episode_record(
+            "",
+            super::super::rules::Episode {
+                season: 1,
+                episode: 1,
+            },
+        )
+        .unwrap();
+        let count: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM rss_episodes", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn renaming_or_deleting_feed_updates_series() {
+        let (_dir, db) = test_db();
+        db.rss_series_insert(&RssSeries {
+            id: "s1".into(),
+            name: "Example Show".into(),
+            quality: Some("1080p".into()),
+            release_group: None,
+            feed_names: vec!["old-feed".into(), "keep-feed".into()],
+            category: None,
+            enabled: true,
+            latest_season: None,
+            latest_episode: None,
+            episode_count: 0,
+        })
+        .unwrap();
+
+        db.series_rename_feed("old-feed", "new-feed").unwrap();
+        assert_eq!(
+            db.rss_series_get("s1").unwrap().unwrap().feed_names,
+            vec!["new-feed".to_string(), "keep-feed".to_string()]
+        );
+
+        db.series_remove_feed("new-feed").unwrap();
+        assert_eq!(
+            db.rss_series_get("s1").unwrap().unwrap().feed_names,
+            vec!["keep-feed".to_string()]
+        );
     }
 
     #[test]
