@@ -124,9 +124,9 @@ pub struct RssSeriesMatch {
 pub struct RssSeriesCatchUpResult {
     /// Number of pending episodes queued for download
     pub downloaded: usize,
-    /// Number of matching items skipped (already downloaded, already tracked, duplicate episode, or no URL)
+    /// Number of matching items skipped (already downloaded, tracked or managed,
+    /// being downloaded, duplicate episode, or no URL)
     pub skipped: usize,
-    /// Titles that failed to enqueue, with error messages
+    /// Titles that failed to enqueue, with error messages, and a note when time ran out
     pub errors: Vec<String>,
 }
-

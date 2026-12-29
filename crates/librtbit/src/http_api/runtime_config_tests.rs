@@ -196,3 +196,125 @@ async fn read_only_mode_serves_the_reads_but_not_the_writes() {
         assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{path}");
     }
 }
+
+const RSS_NOTIFICATION: &str = r#"{"name": "Phone", "kind": "pushover",
+    "pushover_user_key": "user-sekrit", "pushover_api_token": "token-sekrit"}"#;
+
+fn rss_opts(
+    read_only: bool,
+) -> (
+    HttpApiOptions,
+    Arc<parking_lot::Mutex<RssDatabase>>,
+    tempfile::TempDir,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(parking_lot::Mutex::new(
+        RssDatabase::open(&dir.path().join("rss.db")).unwrap(),
+    ));
+    let opts = HttpApiOptions {
+        read_only,
+        rss_db: Some(db.clone()),
+        ..Default::default()
+    };
+    (opts, db, dir)
+}
+
+#[tokio::test]
+async fn read_only_mode_does_not_route_the_rss_series_and_notification_writes() {
+    let (opts, db, _dir) = rss_opts(true);
+    let app = router(opts, None).await;
+    db.lock()
+        .rss_series_insert(&crate::rss::models::RssSeries {
+            id: "s1".into(),
+            name: "Example Show".into(),
+            quality: None,
+            release_group: None,
+            feed_names: vec![],
+            category: None,
+            enabled: true,
+            latest_season: None,
+            latest_episode: None,
+            episode_count: 0,
+        })
+        .unwrap();
+    let target: crate::rss::notify::NotificationTarget = serde_json::from_value(json!({
+        "id": "n1", "name": "Hook", "kind": "webhook", "url": "https://example.com/hook",
+    }))
+    .unwrap();
+    db.lock().notification_insert(&target).unwrap();
+    let stored = || {
+        let db = db.lock();
+        (
+            db.rss_series_list().unwrap(),
+            db.notification_list().unwrap(),
+        )
+    };
+    let before = stored();
+
+    for path in [
+        "/rss/series",
+        "/rss/series/s1/episodes",
+        "/rss/series/s1/matches",
+        "/rss/notifications",
+    ] {
+        let (status, _) = call(&app, "GET", path, "").await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    let series = r#"{"name": "Other Show"}"#;
+    for (method, path, body) in [
+        ("POST", "/rss/series", series),
+        ("PUT", "/rss/series/s1", series),
+        ("DELETE", "/rss/series/s1", ""),
+        ("POST", "/rss/series/s1/catch-up", ""),
+        ("POST", "/rss/notifications", RSS_NOTIFICATION),
+        ("PUT", "/rss/notifications/n1", RSS_NOTIFICATION),
+        ("DELETE", "/rss/notifications/n1", ""),
+        ("POST", "/rss/notifications/n1/test", ""),
+    ] {
+        let (status, _) = call(&app, method, path, body).await;
+        assert!(
+            matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{method} {path}: {status}"
+        );
+    }
+    let after = stored();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn rss_notification_secrets_are_kept_but_never_returned() {
+    let (opts, db, _dir) = rss_opts(false);
+    let app = router(opts, None).await;
+    let (status, added) = call(&app, "POST", "/rss/notifications", RSS_NOTIFICATION).await;
+    assert_eq!(status, StatusCode::OK);
+    let hook = json!({
+        "name": "Hook", "kind": "webhook",
+        "url": "https://user:pass-sekrit@example.com/path-sekrit?key=query-sekrit",
+    })
+    .to_string();
+    let (status, _) = call(&app, "POST", "/rss/notifications", &hook).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, listed) = call(&app, "GET", "/rss/notifications", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    assert!(!listed.to_string().contains("sekrit"), "{listed}");
+
+    let id = added["id"].as_str().unwrap();
+    for blank in [
+        json!({"name": "Renamed", "kind": "pushover"}),
+        json!({"name": "Renamed", "kind": "pushover",
+               "pushover_user_key": "", "pushover_api_token": null}),
+    ] {
+        let path = format!("/rss/notifications/{id}");
+        let (status, _) = call(&app, "PUT", &path, &blank.to_string()).await;
+        assert_eq!(status, StatusCode::OK);
+        let saved = db.lock().notification_get(id).unwrap().unwrap();
+        assert_eq!(saved.name, "Renamed");
+        assert_eq!(saved.pushover_user_key.as_deref(), Some("user-sekrit"));
+        assert_eq!(saved.pushover_api_token.as_deref(), Some("token-sekrit"));
+    }
+}

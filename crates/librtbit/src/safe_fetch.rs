@@ -38,6 +38,12 @@ thread_local! {
     static TEST_ALLOWLIST: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// Let tests elsewhere fetch from their own loopback server.
+#[cfg(all(test, feature = "http-api"))]
+pub(crate) fn allow_on_this_test_thread(host: &str) {
+    TEST_ALLOWLIST.with(|l| l.borrow_mut().push(host.to_owned()));
+}
+
 fn is_allowlisted(host: &str) -> bool {
     let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
     #[cfg(test)]
@@ -264,6 +270,8 @@ pub async fn post_json<T: serde::Serialize + ?Sized>(
         .json(body)
         .send()
         .await
+        // The path of a webhook URL is often its secret.
+        .map_err(|e| e.without_url())
         .context("POST request failed")
 }
 
@@ -575,6 +583,40 @@ mod tests {
         .unwrap_err();
         set_allowlist([]);
         assert!(format!("{err:#}").contains("http or https"), "{err:#}");
+    }
+
+    #[cfg(feature = "rss")]
+    #[tokio::test]
+    async fn post_json_refuses_private_hosts_and_does_not_follow_redirects() {
+        let timeout = Duration::from_secs(10);
+        for url in [
+            "http://127.0.0.1:1/hook",
+            "http://[::1]:1/hook",
+            "http://10.0.0.1/hook",
+            "http://169.254.169.254/latest",
+        ] {
+            let _g = SERIAL.lock().await;
+            set_allowlist([]);
+            let err = post_json(url, "x", timeout).await.unwrap_err();
+            assert!(format!("{err:#}").contains("private"), "{url}: {err:#}");
+        }
+
+        let followed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        tokio::spawn({
+            let followed = followed.clone();
+            async move {
+                let _ = target.accept().await;
+                followed.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let port = serve(redirect(&format!("http://127.0.0.1:{target_port}/"))).await;
+        TEST_ALLOWLIST.with(|l| *l.borrow_mut() = vec!["127.0.0.1".to_string()]);
+        let response = post_json(&format!("http://127.0.0.1:{port}/"), "x", timeout).await;
+        TEST_ALLOWLIST.with(|l| l.borrow_mut().clear());
+        assert_eq!(response.unwrap().status(), 302);
+        assert!(!followed.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

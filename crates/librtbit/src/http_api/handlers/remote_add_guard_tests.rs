@@ -3,7 +3,14 @@
 //! guard the session would read the file and add the torrent, so these fail
 //! if the guard is removed.
 
-use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
+use std::{
+    net::Ipv4Addr,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
 
 use axum::{
     extract::{Path, Query, State},
@@ -62,6 +69,75 @@ pub(crate) async fn session_in(dir: &std::path::Path) -> Arc<Session> {
     )
     .await
     .unwrap()
+}
+
+/// A loopback server that hands out one valid `.torrent`, but only once it is
+/// released, so a test can look at a download while it is in flight.
+pub(crate) struct TorrentServer {
+    pub(crate) url: String,
+    hits: Arc<AtomicUsize>,
+    fail: Arc<AtomicBool>,
+    gate: Arc<tokio::sync::Semaphore>,
+}
+
+impl TorrentServer {
+    /// Also allows loopback fetches on the calling test's thread.
+    pub(crate) async fn start(dir: &std::path::Path) -> Self {
+        let file = url::Url::parse(&valid_torrent_file_url(dir).await)
+            .unwrap()
+            .to_file_path()
+            .unwrap();
+        let torrent = Bytes::from(std::fs::read(file).unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let fail = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let app = axum::Router::new().fallback({
+            let (hits, fail, gate) = (hits.clone(), fail.clone(), gate.clone());
+            move || async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let _open = gate.acquire().await.unwrap();
+                if fail.load(Ordering::SeqCst) {
+                    return Err(http::StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                Ok(torrent)
+            }
+        });
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}/a.torrent", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        crate::safe_fetch::allow_on_this_test_thread("127.0.0.1");
+        Self {
+            url,
+            hits,
+            fail,
+            gate,
+        }
+    }
+
+    pub(crate) fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn wait_for_hits(&self, hits: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while self.hits() < hits {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the download should have started");
+    }
+
+    pub(crate) fn set_failing(&self, failing: bool) {
+        self.fail.store(failing, Ordering::SeqCst);
+    }
+
+    /// Answer the waiting request and every later one.
+    pub(crate) fn release(&self) {
+        self.gate.add_permits(100);
+    }
 }
 
 struct Fixture {
