@@ -9,7 +9,7 @@ already run.
 
 **Website:** [rusttorrent.dev](https://rusttorrent.dev/) ·
 **Live demo:** [rusttorrent.dev/demo](https://rusttorrent.dev/demo/) ·
-**Discord:** [discord.gg/pu6chSqpnJ](https://discord.gg/pu6chSqpnJ)
+**Discord:** [discord.gg/NhxA5YFWEt](https://discord.gg/NhxA5YFWEt)
 
 ## Features
 
