@@ -176,6 +176,8 @@ export const SETTINGS: readonly SettingDefinition[] = [
   { id: "new-username", tab: "security", label: "New Username" },
   { id: "new-password", tab: "security", label: "New Password" },
   { id: "confirm-password", tab: "security", label: "Confirm New Password" },
+  { id: "api-key-name", tab: "security", label: "API Key Name" },
+  { id: "api-key-role", tab: "security", label: "API Key Role" },
 
   {
     id: "http-api-bind-address",

@@ -1,10 +1,24 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { FaCheck, FaCopy, FaTrash } from "react-icons/fa";
 import { settingLabel } from "./settingsRegistry";
-import { AuthAPI } from "../../http-api";
+import {
+  ApiKeyInfo,
+  ApiKeyRole,
+  AuthAPI,
+  CreatedApiKey,
+} from "../../http-api";
 import { useAuthStore } from "../../stores/authStore";
+import { formatUnixDate } from "../../helper/formatUnixDate";
 import { Fieldset } from "../forms/Fieldset";
 import { SettingRow } from "../forms/SettingRow";
-import { saveButtonClass, settingInputClass } from "../forms/settingRowStyles";
+import {
+  saveButtonClass,
+  settingInputClass,
+  settingSelectClass,
+} from "../forms/settingRowStyles";
+
+const roleLabel = (role: ApiKeyRole): string =>
+  role === "admin" ? "Admin" : "Read-only";
 
 export const SecurityTab: React.FC = () => {
   const [currentPassword, setCurrentPassword] = useState("");
@@ -14,7 +28,40 @@ export const SecurityTab: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const [apiKeys, setApiKeys] = useState<ApiKeyInfo[]>([]);
+  const [keysLoading, setKeysLoading] = useState(false);
+  const [keysError, setKeysError] = useState<string | null>(null);
+  const [newKeyName, setNewKeyName] = useState("");
+  const [newKeyRole, setNewKeyRole] = useState<ApiKeyRole>("read_only");
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [createdKey, setCreatedKey] = useState<CreatedApiKey | null>(null);
+  const [copiedKey, setCopiedKey] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const createdKeyInputRef = useRef<HTMLInputElement | null>(null);
+
   const authState = useAuthStore((s) => s.state);
+
+  const loadApiKeys = useCallback(async () => {
+    setKeysLoading(true);
+    setKeysError(null);
+    try {
+      const list = await AuthAPI.listApiKeys();
+      setApiKeys(list);
+    } catch (err: unknown) {
+      setKeysError(
+        err instanceof Error ? err.message : "Failed to load API keys",
+      );
+    } finally {
+      setKeysLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authState !== "no_auth") {
+      loadApiKeys();
+    }
+  }, [authState, loadApiKeys]);
 
   const handleSave = async () => {
     setError(null);
@@ -52,10 +99,75 @@ export const SecurityTab: React.FC = () => {
       setNewUsername("");
       setNewPassword("");
       setConfirmPassword("");
-    } catch (err: any) {
-      setError(err.message || "Failed to change credentials");
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Failed to change credentials",
+      );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCreateKey = async () => {
+    setKeysError(null);
+    const trimmed = newKeyName.trim();
+    if (!trimmed) {
+      setKeysError("API key name is required");
+      return;
+    }
+    if (trimmed.length > 64) {
+      setKeysError("API key name must be 1 to 64 characters");
+      return;
+    }
+
+    setCreatingKey(true);
+    try {
+      const created = await AuthAPI.createApiKey(trimmed, newKeyRole);
+      setCreatedKey(created);
+      setCopiedKey(false);
+      setNewKeyName("");
+      setApiKeys((prev) => [
+        ...prev,
+        {
+          id: created.id,
+          name: created.name,
+          role: created.role,
+          created_at: created.created_at,
+        },
+      ]);
+    } catch (err: unknown) {
+      setKeysError(
+        err instanceof Error ? err.message : "Failed to create API key",
+      );
+    } finally {
+      setCreatingKey(false);
+    }
+  };
+
+  const handleCopyKey = async () => {
+    if (!createdKey) return;
+    try {
+      await navigator.clipboard.writeText(createdKey.key);
+      setCopiedKey(true);
+      setTimeout(() => setCopiedKey(false), 2000);
+    } catch {
+      createdKeyInputRef.current?.select();
+    }
+  };
+
+  const handleRevokeKey = async (id: string) => {
+    setKeysError(null);
+    setRevokingId(id);
+    try {
+      await AuthAPI.deleteApiKey(id);
+      setApiKeys((prev) => prev.filter((k) => k.id !== id));
+      setCreatedKey((prev) => (prev?.id === id ? null : prev));
+    } catch (err: unknown) {
+      setKeysError(
+        err instanceof Error ? err.message : "Failed to revoke API key",
+      );
+    } finally {
+      setRevokingId(null);
     }
   };
 
@@ -171,6 +283,166 @@ export const SecurityTab: React.FC = () => {
         >
           {saving ? "Saving..." : "Update Credentials"}
         </button>
+      </div>
+
+      <div className="pt-4 border-t border-divider space-y-3">
+        <p className="text-xs text-secondary">
+          Use API keys to authenticate scripts and external tools with{" "}
+          <code className="text-xs bg-surface px-1 py-0.5 rounded">
+            Authorization: Bearer rtb_...
+          </code>
+          . Only a hash is stored, so each key is shown once when created.
+        </p>
+
+        {keysError && (
+          <div
+            role="alert"
+            className="bg-error-bg/10 border border-error/40 text-error rounded px-3 py-2 text-sm"
+          >
+            {keysError}
+          </div>
+        )}
+
+        {createdKey && (
+          <div
+            role="status"
+            className="bg-success-bg/10 border border-success/40 rounded px-3 py-3 space-y-2"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-sm font-medium text-success">
+                API key &ldquo;{createdKey.name}&rdquo; created
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCreatedKey(null);
+                  setCopiedKey(false);
+                }}
+                className="text-xs text-secondary hover:text-text cursor-pointer focus-ring rounded px-1"
+              >
+                Dismiss
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                ref={createdKeyInputRef}
+                type="text"
+                readOnly
+                value={createdKey.key}
+                aria-label="Newly created API key"
+                className={`${inputClass} font-mono text-xs`}
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button
+                type="button"
+                onClick={handleCopyKey}
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded border border-divider-strong bg-surface-raised text-text hover:bg-surface cursor-pointer transition-colors focus-ring"
+                title="Copy to clipboard"
+              >
+                {copiedKey ? (
+                  <>
+                    <FaCheck className="w-3.5 h-3.5 text-success" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <FaCopy className="w-3.5 h-3.5 text-secondary" />
+                    Copy
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="text-xs text-secondary">
+              Copy this key now. It will not be shown again.
+            </p>
+          </div>
+        )}
+
+        <Fieldset label="API keys">
+          <SettingRow
+            label={settingLabel("api-key-name")}
+            htmlFor="api_key_name"
+            setting="api-key-name"
+          >
+            <input
+              id="api_key_name"
+              type="text"
+              value={newKeyName}
+              onChange={(e) => setNewKeyName(e.target.value)}
+              maxLength={64}
+              className={inputClass}
+              placeholder="e.g. Browser userscript"
+            />
+          </SettingRow>
+
+          <SettingRow
+            label={settingLabel("api-key-role")}
+            htmlFor="api_key_role"
+            setting="api-key-role"
+          >
+            <select
+              id="api_key_role"
+              value={newKeyRole}
+              onChange={(e) => setNewKeyRole(e.target.value as ApiKeyRole)}
+              className={settingSelectClass}
+            >
+              <option value="read_only">Read-only (GET/HEAD/OPTIONS)</option>
+              <option value="admin">Admin (full access)</option>
+            </select>
+          </SettingRow>
+
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={handleCreateKey}
+              disabled={creatingKey || !newKeyName.trim()}
+              className={saveButtonClass}
+            >
+              {creatingKey ? "Creating..." : "Create API Key"}
+            </button>
+          </div>
+        </Fieldset>
+
+        <div className="space-y-1.5">
+          <div className="text-xs font-semibold uppercase tracking-wide text-tertiary">
+            Existing keys
+          </div>
+          {keysLoading ? (
+            <div className="text-sm text-secondary py-2">Loading API keys...</div>
+          ) : apiKeys.length === 0 ? (
+            <div className="text-sm text-secondary py-2">
+              No API keys created yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-divider border border-divider rounded bg-surface">
+              {apiKeys.map((apiKey) => (
+                <div
+                  key={apiKey.id}
+                  className="flex items-center justify-between gap-3 px-3 py-2 text-sm"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-text truncate">
+                      {apiKey.name}
+                    </div>
+                    <div className="text-xs text-tertiary">
+                      {roleLabel(apiKey.role)} · Created{" "}
+                      {formatUnixDate(apiKey.created_at)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRevokeKey(apiKey.id)}
+                    disabled={revokingId === apiKey.id}
+                    className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-error/40 text-error hover:bg-error-bg/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors focus-ring"
+                  >
+                    <FaTrash className="w-3 h-3" />
+                    {revokingId === apiKey.id ? "Revoking..." : "Revoke"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
