@@ -177,6 +177,61 @@ async fn a_read_only_api_key_can_read_but_not_write() {
     assert_ne!(status, 403);
 }
 
+/// The web UI manages keys through these routes (#463): admins only, and a revoked key stops
+/// working at once.
+#[tokio::test]
+async fn only_admins_manage_api_keys_and_a_revoked_key_is_refused() {
+    let config = tempfile::TempDir::with_prefix("auth_mw_manage_keys").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    let keys = ApiKeyStore::load(config.path().to_owned()).unwrap();
+    let (viewer_info, viewer_key) = keys.create("dashboard", Role::ReadOnly).unwrap();
+    let (_, admin_key) = keys.create("automation", Role::Admin).unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            api_keys: Some(Arc::new(keys)),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+    let addr = server.addr;
+    let route = "/auth/api_keys";
+    let viewer_route = format!("{route}/{}", viewer_info.id);
+    let viewer = format!("Bearer {viewer_key}");
+    let admin = format!("Bearer {admin_key}");
+    let new_key = r#"{"name":"new","role":"admin"}"#;
+
+    for (auth, expected) in [(None, 401), (Some(viewer.as_str()), 403)] {
+        assert_eq!(send(addr, "GET", route, auth).await.0, expected);
+        assert_eq!(
+            send_body(addr, "POST", route, auth, new_key).await.0,
+            expected
+        );
+        assert_eq!(send(addr, "DELETE", &viewer_route, auth).await.0, expected);
+    }
+
+    let (status, body) = send_body(addr, "POST", route, Some(&admin), new_key).await;
+    assert_eq!(status, 201, "body: {body:?}");
+    assert!(body.contains("rtb_"), "body: {body:?}");
+    let (status, body) = send(addr, "GET", route, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert!(body.contains("dashboard"), "body: {body:?}");
+    assert!(!body.contains("rtb_"), "the list shows a key: {body:?}");
+    assert!(
+        !body.contains("key_hash"),
+        "the list shows a hash: {body:?}"
+    );
+
+    assert_eq!(send(addr, "GET", "/torrents", Some(&viewer)).await.0, 200);
+    assert_eq!(
+        send(addr, "DELETE", &viewer_route, Some(&admin)).await.0,
+        204
+    );
+    assert_eq!(send(addr, "GET", "/torrents", Some(&viewer)).await.0, 401);
+}
+
 #[tokio::test]
 async fn unknown_bearer_tokens_and_missing_credentials_are_refused() {
     let config = tempfile::TempDir::with_prefix("auth_mw_bearer").unwrap();

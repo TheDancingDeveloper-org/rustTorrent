@@ -53,3 +53,9 @@ test("the encryption setting is live and no longer marked unsupported", () => {
   assert.notEqual(setting.restartRequired, true);
   assert.doesNotMatch(setting.description ?? "", /no encryption-mode switch|not supported/i);
 });
+
+test("the API key fields are on the Security tab", () => {
+  for (const id of ["api-key-name", "api-key-role"]) {
+    assert.equal(SETTINGS.find((s) => s.id === id)?.tab, "security", id);
+  }
+});
