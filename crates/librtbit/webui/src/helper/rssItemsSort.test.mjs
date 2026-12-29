@@ -48,21 +48,29 @@ test("sorts by feed name", () => {
   );
 });
 
-test("sorts by published timestamp with missing or invalid dates treated as 0", () => {
+test("sorts by published timestamp, falling back to when the item was first seen", () => {
   const items = [
     makeItem({ id: "1", published_at: "2026-01-02T00:00:00Z" }),
-    makeItem({ id: "2", published_at: null }),
+    makeItem({
+      id: "2",
+      published_at: null,
+      first_seen_at: "2026-01-04T00:00:00Z",
+    }),
     makeItem({ id: "3", published_at: "2026-01-03T00:00:00Z" }),
-    makeItem({ id: "4", published_at: "not-a-date" }),
+    makeItem({
+      id: "4",
+      published_at: "not-a-date",
+      first_seen_at: "2026-01-01T00:00:00Z",
+    }),
   ];
 
   assert.deepEqual(
     sortRssItems(items, "published", "desc").map((i) => i.id),
-    ["3", "1", "2", "4"],
+    ["2", "3", "1", "4"],
   );
   assert.deepEqual(
     sortRssItems(items, "published", "asc").map((i) => i.id),
-    ["2", "4", "1", "3"],
+    ["4", "1", "3", "2"],
   );
 });
 

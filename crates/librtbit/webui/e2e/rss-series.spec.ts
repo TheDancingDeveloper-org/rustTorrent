@@ -1,0 +1,162 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const SIZES = [
+  { name: "desktop", width: 1440, height: 900 },
+  { name: "390px", width: 390, height: 844 },
+];
+
+async function openRss(page: Page, tab: RegExp) {
+  await page.goto("/mock.html");
+  const sidebarToggle = page.getByTitle("Open sidebar");
+  if (await sidebarToggle.isVisible()) {
+    await sidebarToggle.click();
+    await page
+      .getByRole("dialog", { name: "Navigation" })
+      .getByRole("button", { name: "RSS" })
+      .click();
+  } else {
+    await page.getByRole("button", { name: "RSS" }).click();
+  }
+  await page.getByRole("button", { name: tab }).click();
+}
+
+for (const size of SIZES) {
+  test.describe(`RSS series at ${size.name}`, () => {
+    test.beforeEach(async ({ page }) => {
+      await page.setViewportSize({ width: size.width, height: size.height });
+    });
+
+    test("opens the matches of a series and catches up", async ({ page }) => {
+      await openRss(page, /^Series/);
+      await page
+        .getByRole("button", { name: "Open Media Weekly", exact: true })
+        .click();
+
+      const matches = page.getByRole("list", {
+        name: "Matched files for Open Media Weekly",
+      });
+      await expect(matches.getByRole("listitem")).toHaveCount(3);
+      await expect(matches.getByText("Pending")).toHaveCount(2);
+
+      await page.getByRole("button", { name: /^Catch up/ }).click();
+      await expect(
+        page.getByText("Queued 2 episodes (1 skipped)."),
+      ).toBeVisible();
+      await expect(matches.getByText("Done")).toHaveCount(3);
+      await expect(
+        page.getByRole("button", { name: /^Catch up/ }),
+      ).toBeHidden();
+      await expect(page.getByRole("alert")).toHaveCount(0);
+
+      const box = await matches.boundingBox();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(size.width);
+    });
+
+    test("keeps a catch-up error on screen after the list reloads", async ({
+      page,
+    }) => {
+      await openRss(page, /^Series/);
+      await page
+        .getByRole("button", { name: "Linux Docs Live", exact: true })
+        .click();
+      await page.getByRole("button", { name: /^Catch up/ }).click();
+
+      // The reload is over once the episode that worked shows as done.
+      const matches = page.getByRole("list", {
+        name: "Matched files for Linux Docs Live",
+      });
+      await expect(matches.getByText("Done")).toHaveCount(1);
+      await expect(matches.getByText("Pending")).toHaveCount(1);
+      await expect(page.getByText("Queued 1 episode.")).toBeVisible();
+      await expect(page.getByRole("alert")).toContainText(
+        "S01E04.720p.WEB-DL-DOCS.mkv: magnet metadata resolution timed out",
+      );
+    });
+
+    test("keeps notification secrets when only the name is edited", async ({
+      page,
+    }) => {
+      await openRss(page, /^Notifications/);
+      await page
+        .getByRole("button", { name: "Edit notification Example Webhook" })
+        .click();
+      const url = page.getByPlaceholder("Saved (leave blank to keep)");
+      await expect(url).toHaveValue("");
+      await page.getByPlaceholder("e.g. My Phone").fill("Renamed Hook");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+
+      await expect(
+        page.getByRole("heading", { name: "Edit Notification" }),
+      ).toBeHidden();
+      await expect(
+        page.getByText("https://example.com/...").filter({ visible: true }),
+      ).toBeVisible();
+      await page
+        .getByRole("button", { name: "Edit notification Renamed Hook" })
+        .click();
+      await expect(
+        page.getByPlaceholder("Saved (leave blank to keep)"),
+      ).toBeVisible();
+    });
+
+    test("filters the series list", async ({ page }) => {
+      await openRss(page, /^Series/);
+      const docs = page.getByRole("button", {
+        name: "Linux Docs Live",
+        exact: true,
+      });
+      const media = page.getByRole("button", {
+        name: "Open Media Weekly",
+        exact: true,
+      });
+      await expect(media).toBeVisible();
+
+      const search = page.getByRole("textbox", { name: "Filter RSS" });
+      await search.fill("docs");
+      await expect(media).toBeHidden();
+      await expect(docs).toBeVisible();
+      await search.fill("nothing here");
+      await expect(
+        page
+          .getByText("No tracked series match your filter.")
+          .filter({ visible: true }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Clear search" }).click();
+      await expect(media).toBeVisible();
+    });
+  });
+}
+
+test("sorts RSS items by a column header on wide screens", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openRss(page, /^Items/);
+  const rows = page.locator("tbody tr");
+  await expect(rows.first()).toContainText("Glass River");
+
+  const size = page.getByRole("columnheader", { name: "Size" });
+  await size.getByRole("button").click();
+  const first = (await size.getAttribute("aria-sort")) ?? "";
+  const largest = "Atlas public dataset";
+  const smallest = "Amber Terminal";
+  await expect(rows.first()).toContainText(
+    first === "descending" ? largest : smallest,
+  );
+  await size.getByRole("button").click();
+  await expect(size).not.toHaveAttribute("aria-sort", first);
+  await expect(rows.first()).toContainText(
+    first === "descending" ? smallest : largest,
+  );
+});
+
+test("sorts RSS items with the select at 390px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openRss(page, /^Items/);
+  const rows = page
+    .getByRole("list", { name: "RSS items" })
+    .getByRole("listitem");
+  await page.getByLabel("Sort items by").selectOption("size:desc");
+  await expect(rows.first()).toContainText("Atlas public dataset");
+  await page.getByLabel("Sort items by").selectOption("size:asc");
+  await expect(rows.first()).toContainText("Amber Terminal");
+});

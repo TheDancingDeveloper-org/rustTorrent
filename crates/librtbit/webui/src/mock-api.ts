@@ -652,7 +652,7 @@ let mockRssSeries: RssSeries[] = [
   },
 ];
 
-let mockRssSeriesEpisodes: Record<string, RssRuleEpisode[]> = {
+const mockRssSeriesEpisodes: Record<string, RssRuleEpisode[]> = {
   "series-1": [
     {
       show: "open media weekly",
@@ -665,7 +665,7 @@ let mockRssSeriesEpisodes: Record<string, RssRuleEpisode[]> = {
   ],
 };
 
-let mockRssSeriesMatches: Record<string, RssSeriesMatch[]> = {
+const mockRssSeriesMatches: Record<string, RssSeriesMatch[]> = {
   "series-1": [
     {
       item: {
@@ -719,7 +719,46 @@ let mockRssSeriesMatches: Record<string, RssSeriesMatch[]> = {
       already_tracked: true,
     },
   ],
+  "series-2": [
+    {
+      item: {
+        id: "match-docs-2",
+        feed_name: "Public Data Dispatch",
+        title: "Linux.Docs.Live.S01E05.720p.WEB-DL-DOCS.mkv",
+        url: "magnet:?xt=urn:btih:dddddddddddddddddddddddddddddddddddddddd",
+        published_at: "2026-10-30T18:00:00Z",
+        first_seen_at: "2026-10-30T18:05:00Z",
+        downloaded: false,
+        downloaded_at: null,
+        category: "Docs",
+        size_bytes: 610_000_000,
+      },
+      season: 1,
+      episode: 5,
+      already_tracked: false,
+    },
+    {
+      item: {
+        id: "match-docs-1",
+        feed_name: "Public Data Dispatch",
+        title: "Linux.Docs.Live.S01E04.720p.WEB-DL-DOCS.mkv",
+        url: "magnet:?xt=urn:btih:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        published_at: "2026-10-29T18:00:00Z",
+        first_seen_at: "2026-10-29T18:05:00Z",
+        downloaded: false,
+        downloaded_at: null,
+        category: "Docs",
+        size_bytes: 590_000_000,
+      },
+      season: 1,
+      episode: 4,
+      already_tracked: false,
+    },
+  ],
 };
+
+// Catch-up of this item always fails, so the demo and its tests show the error.
+const mockRssFailingItemId = "match-docs-1";
 
 let mockRssNotifications: RssNotificationTarget[] = [
   {
@@ -819,6 +858,7 @@ export const MockRssAPI = {
     const seen = new Set<string>();
     let downloaded = 0;
     let skipped = 0;
+    const errors: string[] = [];
     const now = new Date().toISOString();
     mockRssSeriesMatches[id] = entries.map((entry) => {
       const key = `${entry.season}x${entry.episode}`;
@@ -831,6 +871,12 @@ export const MockRssAPI = {
         skipped += 1;
         return entry;
       }
+      if (entry.item.id === mockRssFailingItemId) {
+        errors.push(
+          `${entry.item.title}: magnet metadata resolution timed out after 15s`,
+        );
+        return entry;
+      }
       seen.add(key);
       downloaded += 1;
       return {
@@ -839,7 +885,7 @@ export const MockRssAPI = {
         item: { ...entry.item, downloaded: true, downloaded_at: now },
       };
     });
-    return { downloaded, skipped, errors: [] };
+    return { downloaded, skipped, errors };
   },
   getNotifications: async () => [...mockRssNotifications],
   addNotification: async (body: RssNotificationBody) => {

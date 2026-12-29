@@ -35,7 +35,9 @@ export function getRssItemSortValue(
     case "feed":
       return (item.feed_name ?? "").toLowerCase();
     case "published":
-      return parseTimestamp(item.published_at);
+      return (
+        parseTimestamp(item.published_at) || parseTimestamp(item.first_seen_at)
+      );
     case "size":
       return item.size_bytes ?? 0;
     case "status":
