@@ -1050,11 +1050,9 @@ const NOTIFICATION_KIND_LABELS: Record<RssNotificationKind, string> = {
 const notificationSummary = (target: RssNotificationTarget): string => {
   switch (target.kind) {
     case "webhook":
-      return target.url || "-";
+      return target.url || (target.has_url ? "Webhook URL saved" : "-");
     case "pushover":
-      return target.pushover_user_key
-        ? `User: ${target.pushover_user_key}`
-        : "-";
+      return target.has_pushover_user_key ? "User key saved" : "-";
     case "pushbullet":
       return target.has_pushbullet_token ? "Access token saved" : "-";
   }
@@ -1081,8 +1079,8 @@ const NotificationModal: React.FC<{
       setName(target.name);
       setKind(target.kind);
       setEnabled(target.enabled);
-      setUrl(target.url ?? "");
-      setPushoverUserKey(target.pushover_user_key ?? "");
+      setUrl("");
+      setPushoverUserKey("");
       setPushoverApiToken("");
       setPushbulletToken("");
     } else {
@@ -1104,12 +1102,12 @@ const NotificationModal: React.FC<{
       setError("Name is required");
       return;
     }
-    if (kind === "webhook" && !url.trim()) {
+    if (kind === "webhook" && !target?.has_url && !url.trim()) {
       setError("Webhook URL is required");
       return;
     }
     if (kind === "pushover") {
-      if (!pushoverUserKey.trim()) {
+      if (!target?.has_pushover_user_key && !pushoverUserKey.trim()) {
         setError("Pushover user key is required");
         return;
       }
@@ -1134,9 +1132,11 @@ const NotificationModal: React.FC<{
         name: name.trim(),
         kind,
         enabled,
-        url: kind === "webhook" ? url.trim() || null : null,
+        url: kind === "webhook" && url.trim() ? url.trim() : null,
         pushover_user_key:
-          kind === "pushover" ? pushoverUserKey.trim() || null : null,
+          kind === "pushover" && pushoverUserKey.trim()
+            ? pushoverUserKey.trim()
+            : null,
         pushover_api_token:
           kind === "pushover" && pushoverApiToken.trim()
             ? pushoverApiToken.trim()

@@ -64,28 +64,52 @@ fn default_true() -> bool {
     true
 }
 
-/// Redacted view returned by `GET /rss/notifications` so tokens are not exposed.
+/// Redacted view returned by `GET /rss/notifications` so secrets are not exposed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationTargetView {
     pub id: String,
     pub name: String,
     pub kind: NotificationKind,
     pub enabled: bool,
+    /// Scheme and host only (path/query/userinfo stripped so webhook secrets stay hidden).
     pub url: Option<String>,
-    pub pushover_user_key: Option<String>,
+    pub has_url: bool,
+    pub has_pushover_user_key: bool,
     pub has_pushover_api_token: bool,
     pub has_pushbullet_token: bool,
 }
 
+fn redact_webhook_url(raw: &str) -> String {
+    match url::Url::parse(raw.trim()) {
+        Ok(parsed) => match parsed.host_str() {
+            Some(host) => match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}/...", parsed.scheme()),
+                None => format!("{}://{host}/...", parsed.scheme()),
+            },
+            None => "...".to_string(),
+        },
+        Err(_) => "...".to_string(),
+    }
+}
+
 impl From<&NotificationTarget> for NotificationTargetView {
     fn from(t: &NotificationTarget) -> Self {
+        let has_url = t.url.as_deref().is_some_and(|s| !s.trim().is_empty());
         Self {
             id: t.id.clone(),
             name: t.name.clone(),
             kind: t.kind,
             enabled: t.enabled,
-            url: t.url.clone(),
-            pushover_user_key: t.pushover_user_key.clone(),
+            url: t
+                .url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(redact_webhook_url),
+            has_url,
+            has_pushover_user_key: t
+                .pushover_user_key
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
             has_pushover_api_token: t
                 .pushover_api_token
                 .as_deref()
@@ -96,6 +120,20 @@ impl From<&NotificationTarget> for NotificationTargetView {
                 .is_some_and(|s| !s.trim().is_empty()),
         }
     }
+}
+
+/// Inputs for building an [`EpisodeNotification`].
+#[derive(Debug, Clone)]
+pub struct EpisodeNotificationEvent {
+    pub show: String,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    pub title: String,
+    pub feed: String,
+    pub quality: Option<String>,
+    pub release_group: Option<String>,
+    pub category: Option<String>,
+    pub torrent_id: Option<usize>,
 }
 
 /// Payload delivered for a downloaded RSS episode or release.
@@ -116,48 +154,38 @@ pub struct EpisodeNotification {
 }
 
 impl EpisodeNotification {
-    pub fn for_episode(
-        show: String,
-        season: Option<u32>,
-        episode: Option<u32>,
-        title: String,
-        feed: String,
-        quality: Option<String>,
-        release_group: Option<String>,
-        category: Option<String>,
-        torrent_id: Option<usize>,
-    ) -> Self {
-        let episode_marker = match (season, episode) {
+    pub fn for_episode(details: EpisodeNotificationEvent) -> Self {
+        let episode_marker = match (details.season, details.episode) {
             (Some(s), Some(e)) => Some(format!("S{s:02}E{e:02}")),
             _ => None,
         };
         Self {
-            event: "episode_downloaded".to_string(),
-            show,
-            season,
-            episode,
+            event: "episode_added".to_string(),
+            show: details.show,
+            season: details.season,
+            episode: details.episode,
             episode_marker,
-            title,
-            feed,
-            quality,
-            release_group,
-            category,
-            torrent_id,
+            title: details.title,
+            feed: details.feed,
+            quality: details.quality,
+            release_group: details.release_group,
+            category: details.category,
+            torrent_id: details.torrent_id,
         }
     }
 
     pub fn test_sample() -> Self {
-        Self::for_episode(
-            "Example Show".to_string(),
-            Some(1),
-            Some(1),
-            "Example.Show.S01E01.1080p.WEB-DL-GRP.mkv".to_string(),
-            "test".to_string(),
-            Some("1080p".to_string()),
-            Some("GRP".to_string()),
-            Some("tv".to_string()),
-            None,
-        )
+        Self::for_episode(EpisodeNotificationEvent {
+            show: "Example Show".to_string(),
+            season: Some(1),
+            episode: Some(1),
+            title: "Example.Show.S01E01.1080p.WEB-DL-GRP.mkv".to_string(),
+            feed: "test".to_string(),
+            quality: Some("1080p".to_string()),
+            release_group: Some("GRP".to_string()),
+            category: Some("tv".to_string()),
+            torrent_id: None,
+        })
     }
 
     /// Short title containing the show name and episode marker (e.g. `Example Show S02E05`).
@@ -255,7 +283,11 @@ pub fn dispatch_notifications(targets: Vec<NotificationTarget>, payload: Episode
         return;
     }
     tokio::spawn(async move {
-        let client = match reqwest::Client::builder().timeout(NOTIFY_TIMEOUT).build() {
+        let client = match reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(NOTIFY_TIMEOUT)
+            .build()
+        {
             Ok(c) => c,
             Err(e) => {
                 warn!(error = %e, "failed to create RSS notification HTTP client");
@@ -304,11 +336,7 @@ pub async fn send_notification(
                 .filter(|s| !s.is_empty())
                 .context("missing webhook URL")?;
             validate_webhook_url(url)?;
-            let resp = client
-                .post(url)
-                .timeout(NOTIFY_TIMEOUT)
-                .json(payload)
-                .send()
+            let resp = crate::safe_fetch::post_json(url, payload, NOTIFY_TIMEOUT)
                 .await
                 .context("webhook request failed")?;
             if !resp.status().is_success() {
@@ -331,12 +359,12 @@ pub async fn send_notification(
             let resp = client
                 .post(PUSHOVER_API_URL)
                 .timeout(NOTIFY_TIMEOUT)
-                .form(&[
-                    ("token", token),
-                    ("user", user),
-                    ("title", title.as_str()),
-                    ("message", body.as_str()),
-                ])
+                .json(&serde_json::json!({
+                    "token": token,
+                    "user": user,
+                    "title": title,
+                    "message": body,
+                }))
                 .send()
                 .await
                 .context("Pushover request failed")?;
@@ -377,17 +405,18 @@ mod tests {
 
     #[test]
     fn formats_title_and_body_with_show_and_episode() {
-        let payload = EpisodeNotification::for_episode(
-            "Example Show".to_string(),
-            Some(2),
-            Some(5),
-            "Example.Show.S02E05.1080p-GRP.mkv".to_string(),
-            "tv".to_string(),
-            Some("1080p".to_string()),
-            Some("GRP".to_string()),
-            Some("tv".to_string()),
-            Some(7),
-        );
+        let payload = EpisodeNotification::for_episode(EpisodeNotificationEvent {
+            show: "Example Show".to_string(),
+            season: Some(2),
+            episode: Some(5),
+            title: "Example.Show.S02E05.1080p-GRP.mkv".to_string(),
+            feed: "tv".to_string(),
+            quality: Some("1080p".to_string()),
+            release_group: Some("GRP".to_string()),
+            category: Some("tv".to_string()),
+            torrent_id: Some(7),
+        });
+        assert_eq!(payload.event, "episode_added");
         assert_eq!(payload.episode_marker.as_deref(), Some("S02E05"));
         assert_eq!(payload.format_title(), "Example Show S02E05");
         assert_eq!(
@@ -397,21 +426,39 @@ mod tests {
     }
 
     #[test]
-    fn redacts_tokens_in_view() {
-        let target = NotificationTarget {
+    fn redacts_secrets_in_view() {
+        let pushover = NotificationTarget {
             id: "n1".to_string(),
             name: "Phone".to_string(),
             kind: NotificationKind::Pushover,
             enabled: true,
             url: None,
-            pushover_user_key: Some("user-key".to_string()),
+            pushover_user_key: Some("secret-user-key".to_string()),
             pushover_api_token: Some("secret-token".to_string()),
             pushbullet_token: None,
         };
-        let view = NotificationTargetView::from(&target);
+        let view = NotificationTargetView::from(&pushover);
+        assert!(view.has_pushover_user_key);
         assert!(view.has_pushover_api_token);
         assert!(!view.has_pushbullet_token);
-        assert_eq!(view.pushover_user_key.as_deref(), Some("user-key"));
+        assert!(!view.has_url);
+
+        let webhook = NotificationTarget {
+            id: "w1".to_string(),
+            name: "Hook".to_string(),
+            kind: NotificationKind::Webhook,
+            enabled: true,
+            url: Some("https://user:pass@hooks.example.com/secret/path?token=xyz".to_string()),
+            pushover_user_key: None,
+            pushover_api_token: None,
+            pushbullet_token: None,
+        };
+        let webhook_view = NotificationTargetView::from(&webhook);
+        assert!(webhook_view.has_url);
+        assert_eq!(
+            webhook_view.url.as_deref(),
+            Some("https://hooks.example.com/...")
+        );
     }
 
     #[test]

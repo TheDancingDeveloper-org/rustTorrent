@@ -121,7 +121,11 @@ impl EpisodeTracker {
 
     /// Record an episode as downloaded. Returns whether it was new.
     pub fn record(&mut self, series: &str, episode: Episode) -> bool {
-        let episodes = self.seen.entry(normalize_series(series)).or_default();
+        let key = normalize_series(series);
+        if key.is_empty() {
+            return false;
+        }
+        let episodes = self.seen.entry(key).or_default();
         if episodes.contains(&episode) {
             return false;
         }
@@ -130,21 +134,33 @@ impl EpisodeTracker {
     }
 
     pub fn contains(&self, series: &str, episode: Episode) -> bool {
+        let key = normalize_series(series);
+        if key.is_empty() {
+            return false;
+        }
         self.seen
-            .get(&normalize_series(series))
+            .get(&key)
             .is_some_and(|episodes| episodes.contains(&episode))
     }
 
     /// The latest episode recorded for a series, if any.
     pub fn latest(&self, series: &str) -> Option<Episode> {
+        let key = normalize_series(series);
+        if key.is_empty() {
+            return None;
+        }
         self.seen
-            .get(&normalize_series(series))
+            .get(&key)
             .and_then(|episodes| episodes.iter().copied().max())
     }
 }
 
 fn normalize_series(series: &str) -> String {
-    series
+    let cleaned: String = series
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '\u{2019}'))
+        .collect();
+    cleaned
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -357,13 +373,18 @@ fn find_tagged(lower: &str) -> Option<(usize, Episode)> {
         let at_boundary = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
         if bytes[index] == b's'
             && at_boundary
-            && let Some((season, after_season)) = read_number(lower, index + 1)
-            && bytes.get(after_season) == Some(&b'e')
-            && let Some((episode, _)) = read_number(lower, after_season + 1)
-            && season > 0
-            && episode > 0
+            && let Some((season, mut after_season)) = read_number(lower, index + 1)
         {
-            return Some((index, Episode { season, episode }));
+            while matches!(bytes.get(after_season), Some(b' ' | b'.' | b'_')) {
+                after_season += 1;
+            }
+            if bytes.get(after_season) == Some(&b'e')
+                && let Some((episode, _)) = read_number(lower, after_season + 1)
+                && season > 0
+                && episode > 0
+            {
+                return Some((index, Episode { season, episode }));
+            }
         }
         index += 1;
     }
@@ -382,6 +403,7 @@ fn find_crossed(lower: &str) -> Option<(usize, Episode)> {
             && bytes.get(after_season + 1).is_some_and(u8::is_ascii_digit)
             && let Some((episode, _)) = read_number(lower, after_season + 1)
             && season > 0
+            && season < 100
             && episode > 0
         {
             return Some((index, Episode { season, episode }));
@@ -424,7 +446,7 @@ pub fn extract_release_group(title: &str) -> Option<String> {
         return None;
     }
 
-    // Leading `[Group]` tag (e.g. `[SubsPlease] Show - 01 [1080p].mkv`).
+    // Leading `[Group]` tag (e.g. `[GroupA] Show - 01 [1080p].mkv`).
     if let Some(rest) = trimmed.strip_prefix('[')
         && let Some(end) = rest.find(']')
     {
@@ -436,10 +458,13 @@ pub fn extract_release_group(title: &str) -> Option<String> {
 
     // Strip a trailing container extension before checking `-GROUP` / `[GROUP]`.
     let base = strip_video_ext(trimmed);
+    // Strip trailing indexer tags such as `-FLUX[EZTV]` or `-GRP[rartv]` so
+    // `-GROUP` is extracted cleanly rather than the trailing bracket tag.
+    let without_trailing_brackets = strip_trailing_brackets(base);
 
     // Trailing `-GROUP` (e.g. `Show.S01E02.1080p.WEB-DL.H264-FLUX`).
-    if let Some(idx) = base.rfind('-') {
-        let candidate = base[idx + 1..].trim();
+    if let Some(idx) = without_trailing_brackets.rfind('-') {
+        let candidate = without_trailing_brackets[idx + 1..].trim();
         let valid_group = !candidate.is_empty()
             && !candidate.contains(' ')
             && !candidate.contains('.')
@@ -462,6 +487,20 @@ pub fn extract_release_group(title: &str) -> Option<String> {
     }
 
     None
+}
+
+fn strip_trailing_brackets(mut s: &str) -> &str {
+    loop {
+        let trimmed = s.trim_end();
+        if let Some(without_close) = trimmed.strip_suffix(']')
+            && let Some(open) = without_close.rfind('[')
+            && open > 0
+        {
+            s = &without_close[..open];
+        } else {
+            return trimmed;
+        }
+    }
 }
 
 fn strip_video_ext(title: &str) -> &str {
@@ -785,8 +824,7 @@ mod tests {
         let batch = "[GroupA] Finished Show (49-60) (1080p) [Batch]";
         assert_eq!(parse_episode(batch), None);
 
-        let bracketed_sxe =
-            "[GroupB] SAMPLE SERIES S05E04 1080p WEB-DL AAC2.0 H.265 (Multi-Subs)";
+        let bracketed_sxe = "[GroupB] SAMPLE SERIES S05E04 1080p WEB-DL AAC2.0 H.265 (Multi-Subs)";
         assert_eq!(parse_episode(bracketed_sxe), ep(5, 4));
         assert_eq!(series_key(bracketed_sxe), "sample series");
         assert!(series_matches_title_criteria(
@@ -865,5 +903,34 @@ mod tests {
 
         let next = "Severance.S02E02.1080p.WEB-DL.H264-FLUX.mkv";
         assert!(decide_series(&tracked, "tv", next, &tracker).is_some());
+    }
+
+    #[test]
+    fn handles_apostrophes_resolutions_spaced_sxe_indexer_suffix_and_empty_key() {
+        assert!(series_matches_title_criteria(
+            &series("Grey's Anatomy", None, None),
+            "Greys.Anatomy.S21E05.1080p.WEB-DL-GRP.mkv"
+        ));
+        assert_eq!(parse_episode("Documentary 1920x1080 WEB-DL"), None);
+        assert_eq!(parse_episode("Documentary 1280x720 WEB-DL"), None);
+        assert_eq!(
+            parse_episode("Example Show S02 E05 1080p"),
+            Some(Episode {
+                season: 2,
+                episode: 5,
+            })
+        );
+        assert_eq!(
+            extract_release_group("Example.Show.S01E02.1080p.WEB-DL.H264-GRP[indexer]"),
+            Some("GRP".to_string())
+        );
+
+        let mut tracker = EpisodeTracker::new();
+        let ep = Episode {
+            season: 1,
+            episode: 1,
+        };
+        assert!(!tracker.record(&series_key("[G] \u{846c}\u{9001} - 01"), ep));
+        assert!(!tracker.contains(&series_key("[G] \u{846c}\u{9001} - 01"), ep));
     }
 }

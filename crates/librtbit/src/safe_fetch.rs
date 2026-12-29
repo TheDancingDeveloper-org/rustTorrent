@@ -243,6 +243,30 @@ pub async fn get_with_headers(
     bail!("redirected more than {} times", limits.max_redirects)
 }
 
+/// Send a JSON POST to a vetted, DNS-pinned address with redirects disabled.
+///
+/// Used by outbound webhooks so a webhook URL cannot target private/loopback
+/// addresses (unless allowlisted) or redirect to an unvetted host.
+#[cfg(feature = "rss")]
+pub async fn post_json<T: serde::Serialize + ?Sized>(
+    url: &str,
+    body: &T,
+    timeout: Duration,
+) -> anyhow::Result<Response> {
+    let parsed = Url::parse(url).context("invalid URL")?;
+    let (host, port, addrs) = vet_host(&parsed).await?;
+    let client = pinned_builder(&host, port, &addrs)
+        .timeout(timeout)
+        .build()?;
+    client
+        .post(parsed)
+        .timeout(timeout)
+        .json(body)
+        .send()
+        .await
+        .context("POST request failed")
+}
+
 /// Stream a response body, refusing it once it passes `max_bytes`.
 pub async fn read_capped(mut response: Response, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
     if let Some(len) = response.content_length()

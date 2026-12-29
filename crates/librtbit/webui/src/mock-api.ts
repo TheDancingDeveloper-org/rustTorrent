@@ -727,8 +727,9 @@ let mockRssNotifications: RssNotificationTarget[] = [
     name: "Example Webhook",
     kind: "webhook",
     enabled: true,
-    url: "https://example.com/hooks/rss",
-    pushover_user_key: null,
+    url: "https://example.com/...",
+    has_url: true,
+    has_pushover_user_key: false,
     has_pushover_api_token: false,
     has_pushbullet_token: false,
   },
@@ -850,7 +851,8 @@ export const MockRssAPI = {
         kind: body.kind,
         enabled: body.enabled,
         url: body.url ?? null,
-        pushover_user_key: body.pushover_user_key ?? null,
+        has_url: !!body.url,
+        has_pushover_user_key: !!body.pushover_user_key,
         has_pushover_api_token: !!body.pushover_api_token,
         has_pushbullet_token: !!body.pushbullet_token,
       },
@@ -865,8 +867,9 @@ export const MockRssAPI = {
             kind: body.kind,
             enabled: body.enabled,
             url: body.url ?? entry.url,
-            pushover_user_key:
-              body.pushover_user_key ?? entry.pushover_user_key,
+            has_url: !!body.url || entry.has_url,
+            has_pushover_user_key:
+              !!body.pushover_user_key || entry.has_pushover_user_key,
             has_pushover_api_token:
               !!body.pushover_api_token || entry.has_pushover_api_token,
             has_pushbullet_token:
