@@ -31,12 +31,14 @@ export const SecurityTab: React.FC = () => {
 
   const [apiKeys, setApiKeys] = useState<ApiKeyInfo[]>([]);
   const [keysLoading, setKeysLoading] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
   const [keysError, setKeysError] = useState<string | null>(null);
   const [newKeyName, setNewKeyName] = useState("");
   const [newKeyRole, setNewKeyRole] = useState<ApiKeyRole>("read_only");
   const [creatingKey, setCreatingKey] = useState(false);
   const [createdKey, setCreatedKey] = useState<CreatedApiKey | null>(null);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const createdKeyInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -44,12 +46,12 @@ export const SecurityTab: React.FC = () => {
 
   const loadApiKeys = useCallback(async () => {
     setKeysLoading(true);
-    setKeysError(null);
+    setListError(null);
     try {
       const list = await AuthAPI.listApiKeys();
       setApiKeys(list);
     } catch (err: unknown) {
-      setKeysError(
+      setListError(
         err instanceof Error ? err.message : "Failed to load API keys",
       );
     } finally {
@@ -58,7 +60,8 @@ export const SecurityTab: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (authState !== "no_auth") {
+    // Not on mere absence of "no_auth": the mock UI has no session or backend
+    if (authState === "authenticated") {
       loadApiKeys();
     }
   }, [authState, loadApiKeys]);
@@ -125,7 +128,13 @@ export const SecurityTab: React.FC = () => {
       const created = await AuthAPI.createApiKey(trimmed, newKeyRole);
       setCreatedKey(created);
       setCopiedKey(false);
+      setCopyFailed(false);
       setNewKeyName("");
+      if (listError) {
+        // The other keys are unknown, so appending would show a partial list
+        void loadApiKeys();
+        return;
+      }
       setApiKeys((prev) => [
         ...prev,
         {
@@ -146,13 +155,19 @@ export const SecurityTab: React.FC = () => {
 
   const handleCopyKey = async () => {
     if (!createdKey) return;
+    let copied: boolean;
     try {
       await navigator.clipboard.writeText(createdKey.key);
-      setCopiedKey(true);
-      setTimeout(() => setCopiedKey(false), 2000);
+      copied = true;
     } catch {
+      // No clipboard API over plain HTTP, which is how most LAN installs are
+      // reached: copy the selected field instead.
       createdKeyInputRef.current?.select();
+      copied = document.execCommand("copy");
     }
+    setCopyFailed(!copied);
+    setCopiedKey(copied);
+    if (copied) setTimeout(() => setCopiedKey(false), 2000);
   };
 
   const handleRevokeKey = async (id: string) => {
@@ -166,6 +181,8 @@ export const SecurityTab: React.FC = () => {
       setKeysError(
         err instanceof Error ? err.message : "Failed to revoke API key",
       );
+      // It may already have been revoked elsewhere
+      void loadApiKeys();
     } finally {
       setRevokingId(null);
     }
@@ -355,6 +372,12 @@ export const SecurityTab: React.FC = () => {
             <p className="text-xs text-secondary">
               Copy this key now. It will not be shown again.
             </p>
+            {copyFailed && (
+              <p role="alert" className="text-xs text-error">
+                Could not copy automatically. The key is selected: press Ctrl+C
+                or Cmd+C.
+              </p>
+            )}
           </div>
         )}
 
@@ -409,6 +432,22 @@ export const SecurityTab: React.FC = () => {
           </div>
           {keysLoading ? (
             <div className="text-sm text-secondary py-2">Loading API keys...</div>
+          ) : listError ? (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 bg-error-bg/10 border border-error/40 text-error rounded px-3 py-2 text-sm"
+            >
+              <span className="min-w-0 break-words">
+                Could not load API keys: {listError}
+              </span>
+              <button
+                type="button"
+                onClick={loadApiKeys}
+                className="shrink-0 underline cursor-pointer focus-ring rounded px-1"
+              >
+                Retry
+              </button>
+            </div>
           ) : apiKeys.length === 0 ? (
             <div className="text-sm text-secondary py-2">
               No API keys created yet.
@@ -433,6 +472,7 @@ export const SecurityTab: React.FC = () => {
                     type="button"
                     onClick={() => handleRevokeKey(apiKey.id)}
                     disabled={revokingId === apiKey.id}
+                    aria-label={`Revoke API key ${apiKey.name}`}
                     className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-error/40 text-error hover:bg-error-bg/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors focus-ring"
                   >
                     <FaTrash className="w-3 h-3" />
