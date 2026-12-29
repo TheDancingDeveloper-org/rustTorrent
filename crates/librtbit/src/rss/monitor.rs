@@ -1,4 +1,10 @@
-use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use jiff::Timestamp;
 use parking_lot::Mutex;
@@ -6,7 +12,7 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::config::RssFeedConfig;
-use super::db::{HISTORY_LIMIT_DEFAULT, RssDatabase};
+use super::db::{HISTORY_LIMIT_DEFAULT, NewDownload, RssDatabase};
 use super::fetch;
 use super::models::RssItem;
 use super::rules::{self, RuleDecision};
@@ -21,6 +27,9 @@ pub struct RssMonitor {
     api: Api,
     rss_history_limit: Option<usize>,
     notify: Arc<tokio::sync::Notify>,
+    /// Stored items to look at again on the next poll, by feed: they were
+    /// passed over only because another download of the episode was running.
+    retry: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 impl RssMonitor {
@@ -30,6 +39,7 @@ impl RssMonitor {
             api,
             rss_history_limit,
             notify: Arc::new(tokio::sync::Notify::new()),
+            retry: Mutex::default(),
         }
     }
 
@@ -201,6 +211,8 @@ impl RssMonitor {
         };
 
         let mut new_items = 0;
+        // Taken out, so an entry the feed no longer lists is forgotten.
+        let mut retry = self.retry.lock().remove(&feed.name).unwrap_or_default();
 
         for entry in &parsed.entries {
             let title = entry
@@ -255,7 +267,7 @@ impl RssMonitor {
                 let db = self.db.lock();
                 let _ = db.rss_item_upsert(&item);
                 new_items += 1;
-            } else {
+            } else if !retry.remove(&entry_id) {
                 continue; // Already processed
             }
 
@@ -328,9 +340,18 @@ impl RssMonitor {
                 .map(|episode| (series.as_str(), episode));
             let claim = self.db.lock().claim_new_download(&entry_id, episode_claim);
             let _claim = match claim {
-                Ok(Some(claim)) => claim,
-                Ok(None) => {
-                    info!(title = %title, "RSS item is already downloaded or being downloaded");
+                Ok(NewDownload::Claimed(claim)) => claim,
+                Ok(NewDownload::AlreadyDone) => {
+                    info!(title = %title, "RSS item is already downloaded");
+                    continue;
+                }
+                Ok(NewDownload::InFlight) => {
+                    info!(title = %title, "RSS item is being downloaded; checking again on the next poll");
+                    self.retry
+                        .lock()
+                        .entry(feed.name.clone())
+                        .or_default()
+                        .insert(entry_id);
                     continue;
                 }
                 Err(e) => {
@@ -710,19 +731,26 @@ mod tests {
         assert_eq!(server.hits(), 0);
         assert!(!db.lock().rss_item_get("one").unwrap().unwrap().downloaded);
 
-        // The other download failed, so the next release is taken.
+        // Still in flight on the next poll: it stays eligible.
+        monitor
+            .process_feed(&feed_config, &feed("one"))
+            .await
+            .unwrap();
+        assert_eq!(server.hits(), 0);
+
+        // The other download failed, so the next poll takes the stored item.
         drop(claim);
         monitor
-            .process_feed(&feed_config, &feed("two"))
+            .process_feed(&feed_config, &feed("one"))
             .await
             .unwrap();
         assert_eq!(server.hits(), 1);
-        assert!(db.lock().rss_item_get("two").unwrap().unwrap().downloaded);
+        assert!(db.lock().rss_item_get("one").unwrap().unwrap().downloaded);
         assert_eq!(session.with_torrents(|t| t.count()), 1);
 
-        // Recorded now, so a third release is not.
+        // Recorded now, so another release is not.
         monitor
-            .process_feed(&feed_config, &feed("three"))
+            .process_feed(&feed_config, &feed("two"))
             .await
             .unwrap();
         assert_eq!(server.hits(), 1);

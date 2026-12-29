@@ -33,6 +33,16 @@ enum ClaimKey {
     Episode(String, Episode),
 }
 
+/// What an automatic download may do with an item.
+#[derive(Debug)]
+pub enum NewDownload {
+    Claimed(DownloadClaim),
+    /// The item is downloaded or its episode is recorded: nothing left to do.
+    AlreadyDone,
+    /// Another download holds the item or episode. It may still fail.
+    InFlight,
+}
+
 /// Holds an item, and its episode if one was named, for one download at a time.
 ///
 /// The feed monitor, catch-up and the manual download share these through the
@@ -649,26 +659,28 @@ impl RssDatabase {
         })
     }
 
-    /// [`Self::claim_download`] for automatic downloads: also `None` when the
-    /// item is already downloaded or the episode is already recorded. The caller
+    /// [`Self::claim_download`] for automatic downloads, which leave alone an
+    /// item already downloaded or an episode already recorded. The caller
     /// holds the database lock, so the check and the claim are one step.
     pub fn claim_new_download(
         &self,
         item_id: &str,
         episode: Option<(&str, Episode)>,
-    ) -> anyhow::Result<Option<DownloadClaim>> {
+    ) -> anyhow::Result<NewDownload> {
         if self
             .rss_item_get(item_id)?
             .is_some_and(|item| item.downloaded)
         {
-            return Ok(None);
+            return Ok(NewDownload::AlreadyDone);
         }
         if let Some((series, episode)) = episode
             && self.episode_recorded(series, episode)?
         {
-            return Ok(None);
+            return Ok(NewDownload::AlreadyDone);
         }
-        Ok(self.claim_download(item_id, episode))
+        Ok(self
+            .claim_download(item_id, episode)
+            .map_or(NewDownload::InFlight, NewDownload::Claimed))
     }
 
     /// Record that a rule matched and downloaded an episode, keeping only the
@@ -1406,7 +1418,11 @@ mod tests {
             episode: 1,
         };
         let claim = db.claim_new_download("a", Some(("show", episode))).unwrap();
-        assert!(claim.is_some());
+        assert!(matches!(claim, NewDownload::Claimed(_)));
+        assert!(matches!(
+            db.claim_new_download("b", Some(("show", episode))).unwrap(),
+            NewDownload::InFlight
+        ));
         assert!(db.claim_download("a", None).is_none(), "same item");
         assert!(
             db.claim_download("b", Some(("show", episode))).is_none(),
@@ -1418,12 +1434,10 @@ mod tests {
         assert!(db.claim_download("a", Some(("show", episode))).is_some());
 
         db.episode_record("show", episode).unwrap();
-        assert!(
-            db.claim_new_download("b", Some(("show", episode)))
-                .unwrap()
-                .is_none(),
-            "recorded episode"
-        );
+        assert!(matches!(
+            db.claim_new_download("b", Some(("show", episode))).unwrap(),
+            NewDownload::AlreadyDone
+        ));
     }
 
     #[test]
