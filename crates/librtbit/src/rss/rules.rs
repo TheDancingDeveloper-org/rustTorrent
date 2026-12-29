@@ -308,19 +308,20 @@ fn continues_as_number(bytes: &[u8], pos: usize) -> bool {
     digits > 0 && !(digits >= 3 && matches!(rest.get(digits), Some(b'p' | b'i')))
 }
 
-/// Whether the text after a number reads as the rest of a date: `21 dec 2026`.
+/// Whether the text after a number reads as the rest of a date: `21 dec 2026`
+/// or `21 12 2026`.
 fn continues_as_date(rest: &str) -> bool {
     const MONTHS: [&str; 12] = [
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     ];
     let mut words = rest.split([' ', '.', '_']).filter(|w| !w.is_empty());
-    words
+    words.next().is_some_and(|word| {
+        let numeric = word.len() <= 2 && word.bytes().all(|b| b.is_ascii_digit());
+        numeric || MONTHS.iter().any(|month| word.starts_with(month))
+    }) && words
         .next()
-        .is_some_and(|word| MONTHS.iter().any(|month| word.starts_with(month)))
-        && words
-            .next()
-            .and_then(|word| read_number(word, 0))
-            .is_some_and(|(year, _)| is_year(year))
+        .and_then(|word| read_number(word, 0))
+        .is_some_and(|(year, _)| is_year(year))
 }
 
 fn read_number(text: &str, start: usize) -> Option<(u32, usize)> {
@@ -1011,6 +1012,8 @@ mod tests {
             "Show - 2026 12 21",
             "Show - 21.12.2026",
             "Show - 21 Dec 2026",
+            "Show - 21 12 2026",
+            "Show - 1 2 2026 1080p",
             "Show - 2026 (1080p)",
             "Distro - 24.04",
             "Distro - 24.04.1 LTS (amd64)",
