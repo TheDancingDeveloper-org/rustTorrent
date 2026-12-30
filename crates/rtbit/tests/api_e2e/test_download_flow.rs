@@ -183,7 +183,7 @@ async fn download_extract_forget_delete() {
 async fn removal_only_deletes_requested_files() {
     let home = TempDir::new().unwrap();
     provision_auth(home.path());
-    let daemon = Daemon::start(home.path(), &["--listen-ip", "127.0.0.1"], &[]);
+    let daemon = Daemon::start(home.path(), &["--disable-tcp-listen"], &[]);
     let mut client = daemon.client().await;
     let dir = &daemon.download_dir;
     let digests = create_test_payload(dir, &[("one.bin", 16384), ("nested/two.bin", 8192)]);
