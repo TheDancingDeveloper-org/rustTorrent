@@ -32,7 +32,7 @@ concurrency:
 jobs:
   screenshots-xvfb:
     name: Capture and verify rtbit-fluent screens
-    runs-on: [self-hosted, linux, rust-heavy]
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -56,10 +56,9 @@ jobs:
             sleep $((attempt * 5))
           done
           [[ "$apt_ok" == true ]] || { echo "::error::apt install failed after retries" >&2; exit 1; }
-      # Rust compilation caching is handled by kache on the self-hosted runners.
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: "1.100"
+          toolchain: "1.101.0"
       - name: Build visual fixture binary
         shell: bash
         run: cargo build -p rtbit-fluent --example visual_fixture --locked

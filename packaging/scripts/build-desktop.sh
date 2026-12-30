@@ -29,8 +29,8 @@ mkdir -p "$dir"
 crate=rtbit-fluent
 client=fluent
 
-# rust:1.100-bookworm, pinned by index digest.
-image="docker.io/library/rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85"
+# rust:1.101.0-bookworm, pinned by index digest.
+image="docker.io/library/rust:1.101.0-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19"
 
 case "$mode" in
   linux)

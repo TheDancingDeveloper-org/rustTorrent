@@ -2,14 +2,14 @@
 
 import type { TorrentListItem } from "../api-types";
 import type { TrackerHealth } from "../stores/trackerHealthStore";
-import { StatusFilter, matchesStatus } from "./statusFilter";
+import { type StatusFilter, matchesStatus } from "./statusFilter.ts";
 
-export type { StatusFilter } from "./statusFilter";
+export type { StatusFilter } from "./statusFilter.ts";
 export {
   STATUS_FILTERS,
   STATUS_FILTER_LABELS,
   matchesStatus,
-} from "./statusFilter";
+} from "./statusFilter.ts";
 
 // Sort types
 export type TorrentSortColumn =

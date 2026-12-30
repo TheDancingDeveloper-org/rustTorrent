@@ -763,7 +763,11 @@ pub async fn wait_torrent_partial(
         let list = client.torrents_with_stats().await.unwrap();
         if let Some(t) = list.torrents.iter().find(|t| t.id == Some(id)) {
             if let Some(stats) = &t.stats {
-                if stats.progress_bytes >= min_bytes {
+                // Initialization reports bytes checked, which reset when downloading starts.
+                if stats.state == Some(rtbit_client::TorrentState::Live)
+                    && stats.progress_bytes >= min_bytes
+                    && stats.progress_bytes < stats.total_bytes
+                {
                     return;
                 }
             }

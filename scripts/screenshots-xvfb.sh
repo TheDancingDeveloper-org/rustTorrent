@@ -4,7 +4,7 @@
 #
 # Runs `examples/visual_fixture` against an in-process fixture mock daemon under
 # Xvfb, captures each key screen (connect, main-empty, main-populated, detail,
-# add-dialog, settings, rss), and asserts non-trivial rendering and geometry
+# add-dialog, remove-dialog, settings, rss), and asserts non-trivial rendering and geometry
 # (window dimensions, title bar present, visible sidebar on signed-in screens,
 # non-zero table rows on populated screens).
 #
@@ -154,7 +154,7 @@ if screen != "connect":
     if not metrics.get("toolbar_present"):
         errors.append("metrics: toolbar_present is false on signed-in screen")
 
-if screen in ("main-populated", "detail"):
+if screen in ("main-populated", "detail", "remove-dialog"):
     if int(metrics.get("torrent_count", 0)) <= 0:
         errors.append(f"metrics: expected non-zero torrent_count for {screen}, got {metrics.get('torrent_count')}")
 if screen == "main-empty":
@@ -164,6 +164,11 @@ if screen == "detail" and not metrics.get("detail_open"):
     errors.append("metrics: detail_open is false on detail screen")
 if screen == "add-dialog" and not metrics.get("add_open"):
     errors.append("metrics: add_open is false on add-dialog screen")
+if screen == "remove-dialog":
+    if not metrics.get("remove_open"):
+        errors.append("metrics: removal confirmation did not open")
+    if metrics.get("marked_count") != metrics.get("torrent_count"):
+        errors.append("metrics: selection does not cover the fixture list")
 if screen == "rss" and int(metrics.get("rss_item_count", 0)) <= 0:
     errors.append(f"metrics: expected non-zero rss_item_count for rss, got {metrics.get('rss_item_count')}")
 
@@ -209,7 +214,7 @@ if screen != "connect":
         errors.append(f"sidebar strip looks blank (colors={sb_colors}, stddev={sb_std:.5f})")
 
 # Content region (right of sidebar) for populated screens must have rendered rows/controls.
-if screen in ("main-populated", "detail", "rss", "settings"):
+if screen in ("main-populated", "detail", "rss", "settings", "add-dialog", "remove-dialog"):
     _, _, body_colors, body_std = inspect_region(f"{want_w - 220}x620+220+110")
     if body_colors < 6 or body_std < 0.004:
         errors.append(f"content region looks blank (colors={body_colors}, stddev={body_std:.5f})")
