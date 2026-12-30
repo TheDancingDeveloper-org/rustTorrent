@@ -18,16 +18,17 @@ export default defineConfig({
       ? { executablePath: chromiumExecutablePath }
       : undefined,
   },
+  // Vite 8.4 normally allows one dev server. These tests need two origins.
   webServer: [
     {
-      command: "npm run dev:mock -- --host 127.0.0.1",
+      command: "npm run dev:mock -- --host 127.0.0.1 --strictPort --bypass-lock",
       url: "http://127.0.0.1:3032/mock.html",
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
     },
     // The real app shell, with its backend calls routed by the wiring spec
     {
-      command: "npm run dev -- --host 127.0.0.1",
+      command: "npm run dev -- --host 127.0.0.1 --strictPort --bypass-lock",
       url: "http://127.0.0.1:3031/",
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
