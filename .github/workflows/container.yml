@@ -95,6 +95,56 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Build the daemon image
         run: docker build --tag "$IMAGE" --file Dockerfile .
+      # cargo-auditable embeds the crate list in the .dep-v0 ELF section, which
+      # image scanners read. Fail if stripping ever removes it.
+      - name: Verify the embedded dependency list (.dep-v0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cid=""
+          cleanup() {
+            status=$?
+            [[ -z "$cid" ]] || docker rm --force --volumes "$cid" >/dev/null 2>&1 || true
+            rm -rf "$work"
+            # The next step removes the image, but it does not run after a failure.
+            [[ "$status" == 0 ]] || docker image rm "$IMAGE" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          cid="$(docker create "$IMAGE")"
+          docker cp "$cid:/bin/rtbit" "$work/rtbit"
+          python3 -I - "$work/rtbit" <<'PY'
+          import json, struct, sys, zlib
+
+          data = open(sys.argv[1], "rb").read()
+          if data[:4] != b"\x7fELF" or data[4] not in (1, 2) or data[5] not in (1, 2):
+              sys.exit("::error::rtbit is not an ELF binary")
+          is64 = data[4] == 2
+          end = "<" if data[5] == 1 else ">"
+          # e_shoff, then e_shentsize, e_shnum and e_shstrndx.
+          shoff = struct.unpack_from(end + ("Q" if is64 else "I"), data, 40 if is64 else 32)[0]
+          entsize, count, names = struct.unpack_from(end + "3H", data, 58 if is64 else 46)
+          # sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size.
+          fmt = end + ("IIQQQQ" if is64 else "6I")
+          headers = [struct.unpack_from(fmt, data, shoff + i * entsize) for i in range(count)]
+          if names >= len(headers):
+              sys.exit("::error::rtbit has no ELF section names")
+          strtab = headers[names][4]
+          section = None
+          for name, _, _, _, offset, size in headers:
+              start = strtab + name
+              if data[start:data.index(b"\0", start)] == b".dep-v0":
+                  section = data[offset:offset + size]
+          if not section:
+              sys.exit("::error::rtbit has no .dep-v0 section, or it is empty")
+          try:
+              packages = json.loads(zlib.decompress(section))["packages"]
+          except (zlib.error, ValueError, KeyError, TypeError) as err:
+              sys.exit(f"::error::.dep-v0 is not cargo-auditable JSON: {err!r}")
+          if not isinstance(packages, list) or not packages:
+              sys.exit("::error::.dep-v0 lists no packages")
+          print(f".dep-v0: {len(section)} bytes, {len(packages)} packages")
+          PY
       - name: Start and probe the daemon
         shell: bash
         run: |

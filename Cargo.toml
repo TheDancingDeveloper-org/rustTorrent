@@ -57,6 +57,9 @@ opt-level = 3
 panic = "abort"
 debug = false
 
+# strip = "symbols" removes function names from panic backtraces and profiles.
+# To debug a crash report from a release binary, reproduce it with
+# `--profile release-debug`.
 [profile.release-github]
 inherits = "release"
 lto = "thin"
