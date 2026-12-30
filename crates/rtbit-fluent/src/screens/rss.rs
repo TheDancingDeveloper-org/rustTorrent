@@ -1555,7 +1555,7 @@ mod tests {
         }
 
         screen.update(vcx, |screen, cx| screen.open_new_rule(cx));
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         vcx.simulate_keystrokes("enter");
         screen.read_with(vcx, |screen, _| {
             assert!(screen.editor().is_some());
@@ -1572,6 +1572,7 @@ mod tests {
                 .update(cx, |f, cx| f.set_value("Two.*", cx));
             screen.editor.as_mut().unwrap().feeds = vec!["Show".to_owned()];
         });
+        vcx.run_until_parked_with_frame();
         vcx.simulate_keystrokes("enter");
         for _ in 0..500 {
             vcx.run_until_parked();

@@ -4191,21 +4191,21 @@ mod tests {
             screen.selected = Some("3".to_owned());
             screen.open_detail(cx);
         });
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         let tab = vcx
             .debug_bounds("tab-5")
             .expect("the detail pane's Pieces tab was painted");
         let at = tab.center();
         vcx.simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::none());
         vcx.simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         let detail = screen.read_with(vcx, |s, _| s.detail.clone());
         detail.read_with(vcx, |pane, cx| {
             assert_eq!(pane.active_tab(cx), "pieces", "the click selects Pieces")
         });
         screen.read_with(vcx, |s, _| assert!(s.detail_open));
         vcx.simulate_keystrokes("escape");
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         screen.read_with(vcx, |s, _| {
             assert!(
                 !s.detail_open,
@@ -4396,18 +4396,18 @@ mod tests {
         let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         cx_install_focus_keys(vcx);
         screen.update(vcx, |s, cx| s.select_row("3", cx));
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         // The first Tab stop inside the screen.
         vcx.simulate_keystrokes("tab");
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         let before = vcx.update(|window, cx| window.focused(cx)).expect("focus");
         let root = screen.read_with(vcx, |s, _| s.focus.clone());
         assert!(before != root, "Tab must move off the screen root");
         screen.update(vcx, |s, cx| s.run(MainCommand::Delete, cx));
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         vcx.update(|window, _| assert!(!before.is_focused(window)));
         vcx.simulate_keystrokes("escape");
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         vcx.update(|window, _| assert!(before.is_focused(window)));
     }
 

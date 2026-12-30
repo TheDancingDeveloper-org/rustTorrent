@@ -1631,6 +1631,7 @@ mod tests {
         drive_window(vcx, |cx| {
             detail.read_with(cx, |d, _| d.snapshot().is_some())
         });
+        vcx.run_until_parked_with_frame();
         for tab in ["tab-4", "tab-1", "tab-2", "tab-3", "tab-0"] {
             let at = vcx
                 .debug_bounds(tab)
@@ -1638,16 +1639,16 @@ mod tests {
                 .center();
             vcx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
             vcx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
-            vcx.run_until_parked();
+            vcx.run_until_parked_with_frame();
             assert!(main.read_with(vcx, |m, _| m.detail_open()));
             vcx.simulate_keystrokes("escape");
-            vcx.run_until_parked();
+            vcx.run_until_parked_with_frame();
             assert!(
                 !main.read_with(vcx, |m, _| m.detail_open()),
                 "Escape after a click on {tab} must close the detail pane"
             );
             main.update(vcx, |m, cx| m.open_detail_for_test("3", cx));
-            vcx.run_until_parked();
+            vcx.run_until_parked_with_frame();
         }
     }
 
@@ -2167,7 +2168,7 @@ mod tests {
         assert_eq!(labels, ["&File", "&Edit", "&View", "&Tools", "&Help"]);
         for (id, selected) in [("rss", Screen::Rss), ("torrents", Screen::Main)] {
             shell.update(vcx, |s, cx| s.select_screen(id, cx));
-            vcx.run_until_parked();
+            vcx.run_until_parked_with_frame();
             let ctx = shell.read_with(vcx, |s, cx| s.command_context(cx));
             assert_eq!(ctx.screen, selected);
             assert_eq!(
@@ -2506,7 +2507,7 @@ mod tests {
         shell.update(vcx, |s, cx| {
             s.on_connect_event(ConnectEvent::SignedOut, cx);
         });
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         assert_eq!(shell.read_with(vcx, |s, _| s.screen()), Screen::Connect);
         assert!(
             vcx.debug_bounds("app-toolbar").is_none(),
@@ -2553,7 +2554,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (shell, ref mut vcx) = shell_window(cx, &runtime);
         shell.update(vcx, |s, cx| s.set_sidebar_width(300.0, cx));
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         let sidebar = vcx.debug_bounds("sidebar").unwrap();
         assert_eq!(sidebar.size.width, px(300.0));
         shell.update(vcx, |s, cx| s.set_sidebar_width(10.0, cx));
@@ -2568,7 +2569,7 @@ mod tests {
         );
 
         shell.update(vcx, |s, cx| s.run_command(Command::ToggleSidebar, cx));
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         assert!(shell.read_with(vcx, |s, _| s.sidebar_layout().1));
         assert!(vcx.debug_bounds("sidebar").is_none(), "collapsed");
         let table = vcx.debug_bounds("torrent-table-area").unwrap();
@@ -2579,7 +2580,7 @@ mod tests {
         );
 
         shell.update(vcx, |s, cx| s.run_command(Command::ToggleSidebar, cx));
-        vcx.run_until_parked();
+        vcx.run_until_parked_with_frame();
         let sidebar = vcx.debug_bounds("sidebar").expect("expanded again");
         assert_eq!(sidebar.size.width, px(SIDEBAR_MAX_WIDTH), "keeps its width");
     }
