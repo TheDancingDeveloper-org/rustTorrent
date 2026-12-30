@@ -127,3 +127,60 @@ test("matchesRssItemSearch supports /regex/ and -/regex/ with safe invalid fallb
   assert.equal(matchesRssItemSearch(batch, "/[batch]/"), true);
 });
 
+test("matchesRssItemSearch preserves literal apostrophes and unpaired quotes", () => {
+  const jojo = {
+    title: "JoJo's Bizarre Adventure - 01 (1080p).mkv",
+    feed_name: "Anime",
+  };
+  const assassin = {
+    title: "Assassin's Creed Documentary (1080p)",
+    feed_name: "Docs",
+  };
+  const dont = {
+    title: "Don't Look Up (2021) 1080p",
+    feed_name: "Movies",
+  };
+  assert.equal(matchesRssItemSearch(jojo, "JoJo's Bizarre Adventure"), true);
+  assert.equal(matchesRssItemSearch(jojo, "jojo's 1080p"), true);
+  assert.equal(matchesRssItemSearch(assassin, "Assassin's"), true);
+  assert.equal(matchesRssItemSearch(dont, "don't look"), true);
+  assert.equal(matchesRssItemSearch(jojo, 'unpaired "quote'), false);
+});
+
+test("matchesRssItemSearch guards against oversized and nested-quantifier regexes", () => {
+  const item = {
+    title: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!",
+    feed_name: "Test",
+  };
+  // Nested quantifier falls back to literal substring matching instead of backtracking.
+  assert.equal(matchesRssItemSearch(item, "/(a+)+!/"), false);
+  const literalNested = {
+    title: "contains /(a+)+!/ literally",
+    feed_name: "Test",
+  };
+  assert.equal(matchesRssItemSearch(literalNested, "/(a+)+!/"), true);
+
+  // Oversized regex (>128 chars) falls back to literal substring matching.
+  const longPattern = `/${"a".repeat(129)}/`;
+  assert.equal(matchesRssItemSearch(item, longPattern), false);
+});
+
+test("non-item RSS filters keep plain substring matching", () => {
+  const feed = {
+    name: "TV - Releases",
+    url: "https://example.com/rss/tv",
+    category: "shows",
+  };
+  const rule = {
+    name: "HD Anime",
+    match_regex: "1080p.*HEVC",
+    feed_names: ["Nyaa"],
+    category: "anime",
+  };
+  // Leading '-' and spaces are treated literally on non-item tabs.
+  assert.equal(matchesRssFeedSearch(feed, "- releases"), true);
+  assert.equal(matchesRssFeedSearch(feed, "-shows"), false);
+  assert.equal(matchesRssFeedSearch(feed, "/shows/"), false);
+  assert.equal(matchesRssRuleSearch(rule, "1080p.*hevc"), true);
+  assert.equal(matchesRssRuleSearch(rule, "-anime"), false);
+});

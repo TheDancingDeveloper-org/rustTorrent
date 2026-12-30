@@ -1766,7 +1766,14 @@ export const RSSPage: React.FC = () => {
               type="text"
               data-search-input
               aria-label="Filter RSS"
-              title="Use -term to exclude (e.g. -batch) or /pattern/ for regex"
+              aria-describedby={
+                tab === "items" ? "rss-item-filter-hint" : undefined
+              }
+              title={
+                tab === "items"
+                  ? "Use -term to exclude (e.g. -batch) or /pattern/ for regex"
+                  : undefined
+              }
               value={localSearch}
               onChange={handleSearchChange}
               placeholder="Filter RSS…"
@@ -1783,6 +1790,14 @@ export const RSSPage: React.FC = () => {
               </button>
             )}
           </div>
+          {tab === "items" && (
+            <span
+              id="rss-item-filter-hint"
+              className="text-[11px] text-tertiary whitespace-nowrap"
+            >
+              -exclude /regex/
+            </span>
+          )}
           {tab === "items" && (
             <select
               className={selectSmCls}

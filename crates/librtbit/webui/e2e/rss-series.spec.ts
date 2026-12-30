@@ -160,3 +160,30 @@ test("sorts RSS items with the select at 390px", async ({ page }) => {
   await page.getByLabel("Sort items by").selectOption("size:asc");
   await expect(rows.first()).toContainText("Amber Terminal");
 });
+
+test("filters RSS items with -exclude and /regex/ queries", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openRss(page, /^Items/);
+  const rows = page.locator("tbody tr");
+  await expect(rows).toHaveCount(3);
+
+  const search = page.getByRole("textbox", { name: "Filter RSS" });
+  await expect(search).toHaveAttribute(
+    "aria-describedby",
+    "rss-item-filter-hint",
+  );
+  await expect(page.getByText("-exclude /regex/")).toBeVisible();
+
+  await search.fill("-dataset");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: "Atlas public dataset" })).toHaveCount(0);
+  await expect(rows.filter({ hasText: "Glass River" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "Amber Terminal" })).toHaveCount(1);
+
+  await search.fill("/\\d+\\.\\d+\\.\\d+/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Amber Terminal");
+
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(rows).toHaveCount(3);
+});
