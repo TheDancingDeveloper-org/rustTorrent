@@ -43,6 +43,7 @@ import {
   seriesQualityLabel,
 } from "../helper/rssEpisodes";
 import {
+  getRssItemSearchWarnings,
   matchesRssFeedSearch,
   matchesRssItemSearch,
   matchesRssNotificationSearch,
@@ -1641,6 +1642,10 @@ export const RSSPage: React.FC = () => {
     () => items.filter((item) => matchesRssItemSearch(item, searchQuery)),
     [items, searchQuery],
   );
+  const itemSearchWarnings = useMemo(
+    () => getRssItemSearchWarnings(searchQuery),
+    [searchQuery],
+  );
   const filteredFeeds = useMemo(
     () => feeds.filter((feed) => matchesRssFeedSearch(feed, searchQuery)),
     [feeds, searchQuery],
@@ -1938,7 +1943,7 @@ export const RSSPage: React.FC = () => {
               }
               title={
                 tab === "items"
-                  ? "Use -term to exclude (e.g. -batch) or /pattern/ for regex"
+                  ? 'Spaces separate terms that must all match. "quotes" keep a phrase together, -term excludes, /pattern/ is a case-insensitive regex. For a literal leading - or /, type \\- or \\/ or use quotes.'
                   : undefined
               }
               value={localSearch}
@@ -1960,10 +1965,28 @@ export const RSSPage: React.FC = () => {
           {tab === "items" && (
             <span
               id="rss-item-filter-hint"
-              className="text-[11px] text-tertiary whitespace-nowrap"
+              className="text-[11px] text-tertiary min-w-0"
             >
-              -exclude /regex/
+              all terms &quot;phrase&quot; -exclude /regex/ (any case), literal
+              \- \/ or quotes
             </span>
+          )}
+          {tab === "items" && (
+            // Always mounted so screen readers announce warnings as they appear.
+            // Zero width plus the negative margin (the flex gap) keep a warning
+            // from widening the toolbar and moving the input sideways while typing.
+            <div
+              role="status"
+              className={
+                itemSearchWarnings.length > 0
+                  ? "order-last w-0 min-w-full -mr-2 text-xs text-warning wrap-anywhere"
+                  : "sr-only"
+              }
+            >
+              {itemSearchWarnings.map((warning) => (
+                <p key={warning}>{warning}</p>
+              ))}
+            </div>
           )}
           {tab === "items" && (
             <select
