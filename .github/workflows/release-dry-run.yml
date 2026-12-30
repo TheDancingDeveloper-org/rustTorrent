@@ -86,9 +86,8 @@ jobs:
           # The desktop bundle ships rtbit next to rtbit-fluent: the app
           # supervises a local daemon (WI-5406). Same features as the gnu
           # build in `build`, which stays as the standalone headless exe.
+          # Published artifacts use fat LTO; Cargo.toml's profile sets "thin".
           export CARGO_PROFILE_RELEASE_GITHUB_LTO=fat
-          export CARGO_PROFILE_RELEASE_GITHUB_CODEGEN_UNITS=1
-          export CARGO_PROFILE_RELEASE_GITHUB_STRIP=symbols
           # aws-lc-sys needs NASM to assemble on x86_64 Windows; the runner has
           # none, so use the prebuilt NASM objects it ships.
           export AWS_LC_SYS_PREBUILT_NASM=1
@@ -235,9 +234,8 @@ jobs:
       - name: Build Linux, Debian and RPM artifacts
         shell: bash
         run: |
+          # Published artifacts use fat LTO; Cargo.toml's profile sets "thin".
           export CARGO_PROFILE_RELEASE_GITHUB_LTO=fat
-          export CARGO_PROFILE_RELEASE_GITHUB_CODEGEN_UNITS=1
-          export CARGO_PROFILE_RELEASE_GITHUB_STRIP=symbols
           cargo build --profile release-github -p rtbit --no-default-features --features default-tls,webui
           tag="${{ steps.tag.outputs.tag }}"
           export VERSION="${tag#v}" ARCH=amd64 BINARY=target/release-github/rtbit
@@ -284,9 +282,8 @@ jobs:
       - name: Build Windows artifact
         shell: bash
         run: |
+          # Published artifacts use fat LTO; Cargo.toml's profile sets "thin".
           export CARGO_PROFILE_RELEASE_GITHUB_LTO=fat
-          export CARGO_PROFILE_RELEASE_GITHUB_CODEGEN_UNITS=1
-          export CARGO_PROFILE_RELEASE_GITHUB_STRIP=symbols
           cargo build --profile release-github -p rtbit --target x86_64-pc-windows-gnu --no-default-features --features default-tls,webui
       # The desktop client (crates/rtbit-fluent, gpui). Linux builds in a
       # pinned container with the wayland/X11/GL -dev packages; see
@@ -296,9 +293,8 @@ jobs:
       - name: Build native client artifacts
         shell: bash
         run: |
+          # Published artifacts use fat LTO; Cargo.toml's profile sets "thin".
           export CARGO_PROFILE_RELEASE_GITHUB_LTO=fat
-          export CARGO_PROFILE_RELEASE_GITHUB_CODEGEN_UNITS=1
-          export CARGO_PROFILE_RELEASE_GITHUB_STRIP=symbols
           tag="${{ steps.tag.outputs.tag }}"
           test -n "$tag"
           rm -rf target/desktop-stage
