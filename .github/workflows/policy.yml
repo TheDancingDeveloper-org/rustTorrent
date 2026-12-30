@@ -51,7 +51,7 @@ jobs:
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         if: github.event_name != 'pull_request' || steps.dependency-policy.outputs.run == 'true'
         with:
           tool: cargo-deny@0.20.2
