@@ -473,7 +473,7 @@ impl MainScreen {
 
     /// Read a trimmed magnet link from the clipboard, if one is present.
     fn clipboard_magnet(cx: &gpui::App) -> Option<String> {
-        cx.read_from_clipboard()
+        cx.read_clipboard(gpui::ClipboardKind::Standard)
             .and_then(|item| item.text())
             .map(|text| text.trim().to_owned())
             .filter(|text| text.starts_with("magnet:?"))
@@ -1355,7 +1355,10 @@ impl MainScreen {
                 let text = copy_text(&self.targets(), &command);
                 match text {
                     Some(text) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            ClipboardItem::new_string(text),
+                        );
                         self.action_error = None;
                         ToastStack::push(
                             Toast::new("copied", "Copied to clipboard.")
@@ -1544,6 +1547,7 @@ impl MainScreen {
             return;
         }
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            starting_directory: None,
             files: false,
             directories: true,
             multiple: false,
@@ -3599,7 +3603,7 @@ mod tests {
 
     #[gpui::test]
     fn column_visibility_toggles_and_persists_in_prefs(cx: &mut TestAppContext) {
-        let (screen, vcx, _rt, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _rt, _server) = shortcut_screen(cx);
         screen.update(vcx, |s, cx| {
             assert!(s.column_visible("name"));
             assert!(s.column_visible("ratio"));
@@ -3991,7 +3995,7 @@ mod tests {
 
     #[gpui::test]
     fn cancelled_delete_resets_file_choice_for_filtered_selection(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         cx_install_focus_keys(vcx);
         mount_posts(
             &runtime,
@@ -4045,7 +4049,7 @@ mod tests {
 
     #[gpui::test]
     fn refused_removal_preserves_selection_and_reports_daemon_reason(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         cx_install_focus_keys(vcx);
         runtime.block_on(
             Mock::given(method("POST"))
@@ -4120,7 +4124,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (
         Entity<MainScreen>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         tokio::runtime::Runtime,
         MockServer,
     ) {
@@ -4137,11 +4141,13 @@ mod tests {
             bind_keys(app);
         });
         let status = cx.new(|_| StatusBar::new());
-        let (screen, vcx) = cx.add_window_view(|_, cx| MainScreen::new(status, cx));
-        screen.update(vcx, |screen, cx| {
+        let (screen, mut vcx) = cx.add_window_view(|_, cx| MainScreen::new(status, cx));
+        screen.update(&mut vcx, |screen, cx| {
             screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
         });
-        drive_window(vcx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
+        drive_window(&mut vcx, |cx| {
+            screen.read_with(cx, |s, _| s.torrent_count() > 0)
+        });
         (screen, vcx, runtime, server)
     }
 
@@ -4157,7 +4163,7 @@ mod tests {
 
     #[gpui::test]
     fn escape_closes_detail_with_focus_outside_the_table(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         screen.update(vcx, |screen, cx| {
             screen.selected = Some("3".to_owned());
             screen.open_detail(cx);
@@ -4180,7 +4186,7 @@ mod tests {
     /// press Escape. The pane must close.
     #[gpui::test]
     fn escape_closes_detail_after_a_real_click_on_a_detail_tab(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         screen.update(vcx, |screen, cx| {
             screen.selected = Some("3".to_owned());
             screen.open_detail(cx);
@@ -4210,7 +4216,7 @@ mod tests {
 
     #[gpui::test]
     fn escape_leaves_detail_open_while_a_dialog_owns_it(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         screen.update(vcx, |screen, cx| {
             screen.selected = Some("3".to_owned());
             screen.open_detail(cx);
@@ -4226,7 +4232,7 @@ mod tests {
 
     #[gpui::test]
     fn ctrl_o_opens_the_add_dialog(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         screen.read_with(vcx, |s, _| assert!(s.add.is_none()));
         vcx.simulate_keystrokes("ctrl-o");
         screen.read_with(vcx, |s, _| assert!(s.add.is_some()));
@@ -4234,7 +4240,7 @@ mod tests {
 
     #[gpui::test]
     fn add_dialog_escape_cancels_and_enter_submits_only_valid_input(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         vcx.update(|_, cx| ToastStack::init(cx));
         runtime.block_on(
             Mock::given(method("POST"))
@@ -4265,10 +4271,13 @@ mod tests {
 
     #[gpui::test]
     fn ctrl_v_with_a_magnet_opens_the_dialog_prefilled(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
-        vcx.write_to_clipboard(gpui::ClipboardItem::new_string(format!(
-            "  {HASH_MAGNET}\n"
-        )));
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
+        vcx.update(|_, cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(format!("  {HASH_MAGNET}\n")),
+            )
+        });
         vcx.simulate_keystrokes("ctrl-v");
         let dialog = screen.read_with(vcx, |s, _| s.add.clone()).unwrap();
         dialog.read_with(vcx, |dialog, cx| {
@@ -4278,8 +4287,13 @@ mod tests {
 
     #[gpui::test]
     fn ctrl_v_without_a_magnet_opens_nothing(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
-        vcx.write_to_clipboard(gpui::ClipboardItem::new_string("just some text".to_owned()));
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
+        vcx.update(|_, cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string("just some text".to_owned()),
+            )
+        });
         vcx.simulate_keystrokes("ctrl-v");
         screen.read_with(vcx, |s, _| assert!(s.add.is_none()));
     }
@@ -4306,7 +4320,7 @@ mod tests {
             ("delete", MainCommand::Delete, true),
         ];
         for (keys, command, select) in cases {
-            let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+            let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
             if select {
                 screen.update(vcx, |s, cx| s.select_row("3", cx));
             }
@@ -4314,7 +4328,7 @@ mod tests {
             let by_shortcut = outcome(&screen, vcx);
             drop((screen, vcx));
 
-            let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+            let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
             if select {
                 screen.update(vcx, |s, cx| s.select_row("3", cx));
             }
@@ -4325,7 +4339,7 @@ mod tests {
 
     #[gpui::test]
     fn start_and_pause_commands_post_to_the_daemon(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         runtime.block_on(
             Mock::given(method("POST"))
                 .and(path("/torrents/3/pause"))
@@ -4341,7 +4355,7 @@ mod tests {
 
     #[gpui::test]
     fn no_command_runs_while_the_add_dialog_is_open(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         screen.update(vcx, |s, cx| s.run(MainCommand::Add, cx));
         screen.update(vcx, |s, cx| s.run(MainCommand::SelectAll, cx));
         screen.read_with(vcx, |s, _| assert_eq!(s.marked_count(), 0));
@@ -4349,7 +4363,7 @@ mod tests {
 
     #[gpui::test]
     fn delete_asks_before_removing_the_selection(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         vcx.simulate_keystrokes("delete");
         screen.read_with(vcx, |s, _| {
             assert_eq!(s.action_error.as_deref(), Some("Select a torrent first."));
@@ -4363,7 +4377,7 @@ mod tests {
 
     #[gpui::test]
     fn delete_prompt_escape_and_bare_enter_send_nothing(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         screen.update(vcx, |s, cx| s.select_row("3", cx));
         for key in ["escape", "enter"] {
             vcx.simulate_keystrokes("delete");
@@ -4379,7 +4393,7 @@ mod tests {
 
     #[gpui::test]
     fn closing_the_delete_prompt_returns_focus(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         cx_install_focus_keys(vcx);
         screen.update(vcx, |s, cx| s.select_row("3", cx));
         vcx.run_until_parked();
@@ -4431,7 +4445,7 @@ mod tests {
 
     #[gpui::test]
     fn enter_and_space_on_cancel_send_nothing(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         cx_install_focus_keys(vcx);
         screen.update(vcx, |s, cx| s.select_row("3", cx));
         for with_files in [false, true] {
@@ -4447,7 +4461,7 @@ mod tests {
     }
 
     fn enter_on_remove_confirms(cx: &mut TestAppContext, with_files: bool, route: &str) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         runtime.block_on(
             Mock::given(method("POST"))
                 .and(path(route))
@@ -4477,7 +4491,7 @@ mod tests {
 
     #[gpui::test]
     fn space_pauses_the_selected_torrent(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         screen.update(vcx, |s, cx| s.select_row("3", cx));
         vcx.simulate_keystrokes("space");
         drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
@@ -4488,7 +4502,7 @@ mod tests {
 
     #[gpui::test]
     fn ctrl_a_marks_every_visible_row(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         vcx.simulate_keystrokes("ctrl-a");
         screen.read_with(vcx, |s, _| assert_eq!(s.marked_count(), 1));
         // Picking a row again drops the marks.
@@ -4498,7 +4512,7 @@ mod tests {
 
     #[gpui::test]
     fn the_filter_box_narrows_the_rows(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         screen.update(vcx, |s, cx| s.set_query("EXAM".to_owned(), cx));
         screen.read_with(vcx, |s, _| assert_eq!(s.visible_rows().len(), 1));
         screen.update(vcx, |s, cx| s.set_query("nomatch".to_owned(), cx));
@@ -4507,7 +4521,7 @@ mod tests {
 
     #[gpui::test]
     fn f5_asks_the_daemon_for_a_fresh_snapshot(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = shortcut_screen(cx);
         let gets = |runtime: &tokio::runtime::Runtime, server: &MockServer| {
             runtime
                 .block_on(server.received_requests())
@@ -4799,7 +4813,7 @@ mod tests {
 
     #[gpui::test]
     fn right_click_selects_the_row_and_opens_the_menu(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         vcx.run_until_parked();
         let (position, id) = screen.read_with(vcx, |s, _| {
             let geometry = s.table_geometry.get();
@@ -4818,7 +4832,7 @@ mod tests {
 
     #[gpui::test]
     fn shift_f10_opens_the_menu_for_the_selection(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = shortcut_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = shortcut_screen(cx);
         vcx.simulate_keystrokes("shift-f10");
         screen.read_with(vcx, |s, _| {
             assert!(s.menu.is_none());
@@ -4834,11 +4848,11 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (
         Entity<MainScreen>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         tokio::runtime::Runtime,
         MockServer,
     ) {
-        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        let (screen, mut vcx, runtime, server) = shortcut_screen(cx);
         for route in ["/torrents/3/recheck", "/torrents/3/set_category"] {
             runtime.block_on(
                 Mock::given(method("POST"))
@@ -4848,8 +4862,8 @@ mod tests {
             );
         }
         vcx.update(|_, cx| ToastStack::init(cx));
-        set_state(&screen, vcx, TorrentState::Live);
-        screen.update(vcx, |s, cx| s.select_row("3", cx));
+        set_state(&screen, &mut vcx, TorrentState::Live);
+        screen.update(&mut vcx, |s, cx| s.select_row("3", cx));
         (screen, vcx, runtime, server)
     }
 
@@ -4889,7 +4903,7 @@ mod tests {
 
     #[gpui::test]
     fn menu_toggles_post_to_the_native_routes(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = menu_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = menu_screen(cx);
         mount_posts(
             &runtime,
             &server,
@@ -4925,7 +4939,7 @@ mod tests {
 
     #[gpui::test]
     fn menu_reannounce_and_queue_post_to_the_daemon(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = menu_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = menu_screen(cx);
         mount_posts(
             &runtime,
             &server,
@@ -4941,7 +4955,7 @@ mod tests {
 
     #[gpui::test]
     fn open_folder_is_refused_for_a_remote_daemon(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = menu_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = menu_screen(cx);
         run_menu(&screen, vcx, MenuCommand::OpenFolder);
         let error = screen.read_with(vcx, |s, _| s.action_error.clone());
         assert!(error.unwrap().contains("local engine"));
@@ -4949,7 +4963,7 @@ mod tests {
 
     #[gpui::test]
     fn menu_stop_pauses_the_selection(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = menu_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = menu_screen(cx);
         run_menu(&screen, vcx, MenuCommand::Stop);
         drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
         assert_eq!(posts_to(&runtime, &server, "/torrents/3/pause"), 1);
@@ -4957,14 +4971,14 @@ mod tests {
 
     #[gpui::test]
     fn menu_start_is_a_no_op_while_running(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = menu_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = menu_screen(cx);
         run_menu(&screen, vcx, MenuCommand::Start);
         assert_eq!(posts_to(&runtime, &server, "/torrents/3/start"), 0);
     }
 
     #[gpui::test]
     fn menu_start_resumes_a_paused_selection(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = menu_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = menu_screen(cx);
         set_state(&screen, vcx, TorrentState::Paused);
         run_menu(&screen, vcx, MenuCommand::Start);
         drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
@@ -4973,7 +4987,7 @@ mod tests {
 
     #[gpui::test]
     fn menu_recheck_posts_to_the_daemon(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = menu_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = menu_screen(cx);
         run_menu(&screen, vcx, MenuCommand::Recheck);
         drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
         assert_eq!(posts_to(&runtime, &server, "/torrents/3/recheck"), 1);
@@ -4981,7 +4995,7 @@ mod tests {
 
     #[gpui::test]
     fn menu_set_category_sends_the_category(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = menu_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = menu_screen(cx);
         run_menu(
             &screen,
             vcx,
@@ -5001,18 +5015,22 @@ mod tests {
 
     #[gpui::test]
     fn menu_copy_commands_fill_the_clipboard(cx: &mut TestAppContext) {
-        let (screen, vcx, _runtime, _server) = menu_screen(cx);
+        let (screen, ref mut vcx, _runtime, _server) = menu_screen(cx);
         run_menu(&screen, vcx, MenuCommand::CopyName);
-        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        let copied = vcx
+            .update(|_, cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("example"));
         run_menu(&screen, vcx, MenuCommand::CopyMagnet);
-        let copied = vcx.read_from_clipboard().and_then(|item| item.text());
+        let copied = vcx
+            .update(|_, cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|item| item.text());
         assert!(copied.unwrap().starts_with("magnet:?xt=urn:btih:"));
     }
 
     #[gpui::test]
     fn menu_delete_asks_before_removing(cx: &mut TestAppContext) {
-        let (screen, vcx, runtime, server) = menu_screen(cx);
+        let (screen, ref mut vcx, runtime, server) = menu_screen(cx);
         run_menu(&screen, vcx, MenuCommand::Delete);
         screen.read_with(vcx, |s, _| assert!(s.delete_prompt));
         assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 0);

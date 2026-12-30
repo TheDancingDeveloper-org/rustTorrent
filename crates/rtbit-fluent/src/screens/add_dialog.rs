@@ -345,6 +345,7 @@ impl AddDialog {
     /// Open the native file picker for one `.torrent` file and read it off the UI thread.
     fn pick_file(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: true,
             directories: false,
             multiple: false,
@@ -383,6 +384,7 @@ impl AddDialog {
     /// Ask the system for a folder and put it in the save-path field.
     fn pick_folder(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: false,
             directories: true,
             multiple: false,

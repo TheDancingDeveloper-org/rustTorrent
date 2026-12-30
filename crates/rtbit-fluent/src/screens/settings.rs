@@ -3483,7 +3483,7 @@ mod tests {
     #[gpui::test]
     fn the_form_starts_at_the_left_edge_under_a_tab_strip(cx: &mut gpui::TestAppContext) {
         cx.update(fluent_core::Theme::init);
-        let (_screen, vcx) = cx.add_window_view(|_, cx| SettingsScreen::new(cx));
+        let (_screen, mut vcx) = cx.add_window_view(|_, cx| SettingsScreen::new(cx));
         vcx.run_until_parked();
         let form = vcx
             .debug_bounds("settings-form")

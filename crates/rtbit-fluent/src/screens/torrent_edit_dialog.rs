@@ -75,6 +75,7 @@ impl TorrentEditDialog {
 
     fn pick_directory(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: false,
             directories: true,
             multiple: false,

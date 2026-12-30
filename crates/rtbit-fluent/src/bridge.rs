@@ -241,7 +241,7 @@ async fn await_reply<T>(rx: oneshot::Receiver<Result<T, Error>>) -> Result<T, St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, TestAppContext, TestBackgroundExecutorExt as _};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -496,7 +496,7 @@ mod tests {
         });
         // Step the fake clock past each 1s timer until three polls have started.
         drive(cx, |cx| {
-            cx.executor().advance_clock(SNAPSHOT_INTERVAL);
+            cx.advance_clock(SNAPSHOT_INTERVAL);
             screen.read_with(cx, |s, _| s.snapshot.generation() >= 3)
         });
         screen.update(cx, |screen, _| screen._poller = None);
@@ -506,7 +506,7 @@ mod tests {
         let before = runtime.block_on(server.received_requests()).unwrap().len();
         let generation = screen.read_with(cx, |s, _| s.snapshot.generation());
         for _ in 0..5 {
-            cx.executor().advance_clock(SNAPSHOT_INTERVAL * 2);
+            cx.advance_clock(SNAPSHOT_INTERVAL * 2);
             cx.run_until_parked();
             std::thread::sleep(Duration::from_millis(10));
         }

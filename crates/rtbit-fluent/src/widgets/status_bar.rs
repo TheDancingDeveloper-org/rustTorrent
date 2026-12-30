@@ -563,7 +563,7 @@ mod tests {
     #[gpui::test]
     fn the_bar_paints_slim(cx: &mut TestAppContext) {
         cx.update(fluent_core::Theme::init);
-        let (_bar, vcx) = cx.add_window_view(|_, _| {
+        let (_bar, mut vcx) = cx.add_window_view(|_, _| {
             let mut bar = StatusBar::new();
             bar.connection = Connection::Connected;
             bar

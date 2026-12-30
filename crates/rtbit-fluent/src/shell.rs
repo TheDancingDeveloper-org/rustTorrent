@@ -1331,7 +1331,7 @@ mod tests {
     /// Step the fake clock a second at a time until `done`.
     fn tick_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
         for _ in 0..1500 {
-            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
             if done(cx) {
                 return;
@@ -1620,7 +1620,7 @@ mod tests {
         let (shell, status, server) = signed_in(cx, &runtime);
         mount_detail_routes(&runtime, &server, 3);
         let main = shell.read_with(cx, |s, _| s.main.clone());
-        let (_root, vcx) = cx.add_window_view(|_, cx| {
+        let (_root, ref mut vcx) = cx.add_window_view(|_, cx| {
             crate::workspace(cx)
                 .content(shell.clone().into())
                 .status_bar(status.into())
@@ -1994,10 +1994,10 @@ mod tests {
 
     /// A window around the shell, as `run` builds it, with the menu bar mounted and
     /// the backing mock daemon returned so tests can assert HTTP requests.
-    fn shell_window_with_server<'a>(
-        cx: &'a mut TestAppContext,
+    fn shell_window_with_server(
+        cx: &mut TestAppContext,
         runtime: &tokio::runtime::Runtime,
-    ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext, MockServer) {
+    ) -> (Entity<Shell>, gpui::VisualTestContext, MockServer) {
         cx.update(|app| {
             fluent_core::Theme::init(app);
             fluent_layout::ModalStack::init(app);
@@ -2008,22 +2008,24 @@ mod tests {
         let (shell, status, server) = signed_in(cx, runtime);
         let menu_bar = shell.read_with(cx, |s, _| s.menu_bar());
         let shell_view = shell.clone();
-        let (_root, vcx) = cx.add_window_view(|_, cx| {
+        let (_root, mut vcx) = cx.add_window_view(|_, cx| {
             crate::workspace(cx)
                 .menu_bar(menu_bar)
                 .content(shell_view.into())
                 .status_bar(status.into())
         });
-        let main = shell.read_with(vcx, |s, _| s.main.clone());
-        drive_window(vcx, |cx| main.read_with(cx, |m, _| m.torrent_count() > 0));
+        let main = shell.read_with(&vcx, |s, _| s.main.clone());
+        drive_window(&mut vcx, |cx| {
+            main.read_with(cx, |m, _| m.torrent_count() > 0)
+        });
         (shell, vcx, server)
     }
 
     /// A window around the shell, as `run` builds it, with the menu bar mounted.
-    fn shell_window<'a>(
-        cx: &'a mut TestAppContext,
+    fn shell_window(
+        cx: &mut TestAppContext,
         runtime: &tokio::runtime::Runtime,
-    ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<Shell>, gpui::VisualTestContext) {
         let (shell, vcx, _server) = shell_window_with_server(cx, runtime);
         (shell, vcx)
     }
@@ -2075,7 +2077,7 @@ mod tests {
     fn signed_in_enablement_follows_screen_and_selection(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         let main = shell.read_with(vcx, |s, _| s.main.clone());
         shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
         let rows = |c: &mut gpui::VisualTestContext| enabled_commands(&shell, c);
@@ -2109,7 +2111,7 @@ mod tests {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         for command in [Command::AddFile, Command::AddMagnet] {
-            let (shell, vcx) = shell_window(cx, &runtime);
+            let (shell, ref mut vcx) = shell_window(cx, &runtime);
             shell.update(vcx, |s, cx| s.select_screen("settings", cx));
             shell.update(vcx, |s, cx| s.run_command(command, cx));
             assert_eq!(shell.read_with(vcx, |s, _| s.screen()), Screen::Main);
@@ -2122,7 +2124,7 @@ mod tests {
     fn view_and_tools_commands_switch_screens(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         for (command, screen) in [
             (Command::ShowRss, Screen::Rss),
             (Command::OpenSettings, Screen::Settings),
@@ -2147,7 +2149,7 @@ mod tests {
     fn about_opens_a_modal_with_the_version(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         assert!(vcx.update(|_, cx| fluent_layout::ModalStack::is_empty(cx)));
         shell.update(vcx, |s, cx| s.run_command(Command::About, cx));
         assert!(!vcx.update(|_, cx| fluent_layout::ModalStack::is_empty(cx)));
@@ -2157,7 +2159,7 @@ mod tests {
     fn the_menu_bar_follows_the_current_screen(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         let bar = shell.read_with(vcx, |s, _| s.menu_bar());
         let labels: Vec<_> = bar.read_with(vcx, |b, _| {
             b.menus.iter().map(|m| m.label.to_string()).collect()
@@ -2180,7 +2182,7 @@ mod tests {
     fn one_toolbar_along_the_top_and_none_in_the_main_screen(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
         vcx.run_until_parked();
         let app_bar = vcx
@@ -2201,7 +2203,7 @@ mod tests {
         // Standalone MainScreen paints its torrent table flush at the top (y = 0);
         // any toolbar strip added inside MainScreen pushes torrent-table-area down.
         let status = vcx.new(|_| StatusBar::new());
-        let (_main, mvcx) = vcx.add_window_view(|_, cx| MainScreen::new(status, cx));
+        let (_main, mut mvcx) = vcx.add_window_view(|_, cx| MainScreen::new(status, cx));
         mvcx.run_until_parked();
         assert!(mvcx.debug_bounds("app-toolbar").is_none());
         let standalone_table = mvcx
@@ -2220,18 +2222,28 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
 
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
-        vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(magnet.into())));
+        vcx.update(|_, cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(magnet.into()),
+            )
+        });
         vcx.run_until_parked();
         shell.update(vcx, |s, cx| s.run_command(Command::AddMagnet, cx));
         let main = shell.read_with(vcx, |s, _| s.main.clone());
         let by_command = main.read_with(vcx, |m, cx| (m.add_open(), m.add_magnet_text(cx)));
         drop((main, shell, vcx));
 
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
-        vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(magnet.into())));
+        vcx.update(|_, cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(magnet.into()),
+            )
+        });
         vcx.run_until_parked();
         // Focus the torrent table so the MainScreen keybinding context handles Ctrl+V.
         let table = vcx
@@ -2300,7 +2312,7 @@ mod tests {
             ("ctrl-a", Command::SelectAll, false),
             ("delete", Command::Delete, true),
         ] {
-            let (shell, vcx, _server) = shell_window_with_server(cx, &runtime);
+            let (shell, ref mut vcx, _server) = shell_window_with_server(cx, &runtime);
             shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
             let main = shell.read_with(vcx, |s, _| s.main.clone());
             focus_torrents_table(vcx);
@@ -2313,7 +2325,7 @@ mod tests {
             });
             drop((main, shell, vcx));
 
-            let (shell, vcx, _server) = shell_window_with_server(cx, &runtime);
+            let (shell, ref mut vcx, _server) = shell_window_with_server(cx, &runtime);
             shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
             let main = shell.read_with(vcx, |s, _| s.main.clone());
             if select {
@@ -2340,7 +2352,7 @@ mod tests {
                 "/torrents/3/pause",
             ),
         ] {
-            let (shell, vcx, server) = shell_window_with_server(cx, &runtime);
+            let (shell, ref mut vcx, server) = shell_window_with_server(cx, &runtime);
             mount_action_routes(&runtime, &server);
             shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
             let main = shell.read_with(vcx, |s, _| s.main.clone());
@@ -2354,7 +2366,7 @@ mod tests {
             let shortcut_posts = request_count(&runtime, &server, "POST", route);
             drop((main, shell, vcx, server));
 
-            let (shell, vcx, server) = shell_window_with_server(cx, &runtime);
+            let (shell, ref mut vcx, server) = shell_window_with_server(cx, &runtime);
             mount_action_routes(&runtime, &server);
             shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
             let main = shell.read_with(vcx, |s, _| s.main.clone());
@@ -2371,7 +2383,7 @@ mod tests {
         }
 
         // 3. Refresh (f5 vs Command::Refresh) both trigger a GET /torrents fetch.
-        let (shell, vcx, server) = shell_window_with_server(cx, &runtime);
+        let (shell, ref mut vcx, server) = shell_window_with_server(cx, &runtime);
         shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
         focus_torrents_table(vcx);
         let before = request_count(&runtime, &server, "GET", "/torrents");
@@ -2397,7 +2409,7 @@ mod tests {
     ) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
         vcx.run_until_parked();
 
@@ -2445,7 +2457,7 @@ mod tests {
     fn ctrl_f_focuses_the_toolbar_filter_box(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         shell.update(vcx, |s, cx| s.select_screen("torrents", cx));
         vcx.run_until_parked();
         vcx.simulate_keystrokes("ctrl-f");
@@ -2482,7 +2494,7 @@ mod tests {
     fn the_toolbar_is_compact_once_signed_in_and_absent_on_connect(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         let bar = vcx
             .debug_bounds("app-toolbar")
             .expect("signed in: the toolbar is painted");
@@ -2506,7 +2518,7 @@ mod tests {
     fn the_status_bar_is_slim_in_the_window(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (_shell, vcx) = shell_window(cx, &runtime);
+        let (_shell, ref mut vcx) = shell_window(cx, &runtime);
         let bar = vcx.debug_bounds("status-bar").expect("status bar painted");
         assert!(bar.size.height <= px(28.0), "status bar {:?}", bar.size);
     }
@@ -2515,7 +2527,7 @@ mod tests {
     fn the_torrent_table_runs_to_the_status_bar_with_no_footer_or_inset(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (_shell, vcx) = shell_window(cx, &runtime);
+        let (_shell, ref mut vcx) = shell_window(cx, &runtime);
         let table = vcx.debug_bounds("torrent-table-area").unwrap();
         let sidebar = vcx.debug_bounds("sidebar").unwrap();
         let status = vcx.debug_bounds("status-bar").unwrap();
@@ -2539,7 +2551,7 @@ mod tests {
     fn the_sidebar_resizes_within_bounds_and_collapses(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         shell.update(vcx, |s, cx| s.set_sidebar_width(300.0, cx));
         vcx.run_until_parked();
         let sidebar = vcx.debug_bounds("sidebar").unwrap();
@@ -2576,7 +2588,7 @@ mod tests {
     fn dragging_the_splitter_resizes_the_sidebar(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (shell, vcx) = shell_window(cx, &runtime);
+        let (shell, ref mut vcx) = shell_window(cx, &runtime);
         let sidebar = vcx.debug_bounds("sidebar").unwrap();
         let y = sidebar.origin.y + px(200.0);
         let start = gpui::point(sidebar.right(), y);
