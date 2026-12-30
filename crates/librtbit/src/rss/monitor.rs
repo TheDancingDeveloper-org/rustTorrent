@@ -295,34 +295,37 @@ impl RssMonitor {
 
             // The rule or series that matched, and whether it tracks episodes.
             // A feed-level auto-download or tracked series always tracks.
-            let (should_download, category, matched_rule, matched_series_id) = match decision {
-                RuleDecision::Download {
-                    category,
-                    rule_id,
-                    track_episodes,
-                } => (
-                    true,
-                    category.or_else(|| feed.category.clone()),
-                    Some((rule_id, track_episodes)),
-                    None,
-                ),
-                RuleDecision::Skip => {
-                    if let Some(series_match) =
-                        rules::decide_series(&series_list, &feed.name, &title, &tracker)
-                    {
-                        (
-                            true,
-                            series_match.category.or_else(|| feed.category.clone()),
-                            None,
-                            Some(series_match.series_id),
-                        )
-                    } else if feed.auto_download && feed.filter_regex.is_none() {
-                        (true, feed.category.clone(), None, None)
-                    } else {
-                        (false, None, None, None)
+            let (should_download, category, matched_rule, matched_series_id, destination_path) =
+                match decision {
+                    RuleDecision::Download {
+                        category,
+                        rule_id,
+                        track_episodes,
+                    } => (
+                        true,
+                        category.or_else(|| feed.category.clone()),
+                        Some((rule_id, track_episodes)),
+                        None,
+                        None,
+                    ),
+                    RuleDecision::Skip => {
+                        if let Some(series_match) =
+                            rules::decide_series(&series_list, &feed.name, &title, &tracker)
+                        {
+                            (
+                                true,
+                                series_match.category.or_else(|| feed.category.clone()),
+                                None,
+                                Some(series_match.series_id),
+                                series_match.destination_path,
+                            )
+                        } else if feed.auto_download && feed.filter_regex.is_none() {
+                            (true, feed.category.clone(), None, None, None)
+                        } else {
+                            (false, None, None, None, None)
+                        }
                     }
-                }
-            };
+                };
 
             if !should_download {
                 continue;
@@ -360,9 +363,22 @@ impl RssMonitor {
                 }
             };
 
+            let matched_series_name = matched_series_id
+                .as_deref()
+                .and_then(|sid| series_list.iter().find(|s| s.id == sid))
+                .map(|s| s.name.as_str());
+            let output_folder_root = rules::resolve_series_destination(
+                destination_path.as_deref(),
+                matched_series_name,
+                parsed_episode,
+            );
+
             info!(feed = %feed.name, title = %title, url = %url, "Auto-downloading RSS item");
 
-            match self.add_torrent(url, category.as_deref()).await {
+            match self
+                .add_torrent(url, category.as_deref(), output_folder_root.as_deref())
+                .await
+            {
                 Ok((torrent_id, newly_added)) => {
                     let db = self.db.lock();
                     if let Err(e) = db.rss_item_mark_downloaded(&entry_id, category.as_deref()) {
@@ -527,6 +543,7 @@ impl RssMonitor {
         &self,
         url: &str,
         category: Option<&str>,
+        output_folder_root: Option<&str>,
     ) -> anyhow::Result<(Option<usize>, bool)> {
         use std::borrow::Cow;
 
@@ -538,6 +555,7 @@ impl RssMonitor {
         let opts = crate::session::AddTorrentOptions {
             overwrite: true,
             category: category.map(|s| s.to_string()),
+            output_folder_root: output_folder_root.map(|s| s.to_string()),
             ..Default::default()
         };
 
@@ -687,6 +705,7 @@ mod tests {
                 release_group: None,
                 feed_names: vec![],
                 category: None,
+                destination_path: None,
                 enabled: true,
                 latest_season: None,
                 latest_episode: None,
@@ -777,7 +796,10 @@ mod tests {
         ));
         let monitor = RssMonitor::new(db, api, None);
 
-        let error = monitor.add_torrent(&file_url, None).await.unwrap_err();
+        let error = monitor
+            .add_torrent(&file_url, None, None)
+            .await
+            .unwrap_err();
 
         assert!(error.to_string().contains(REFUSAL), "{error:#}");
         assert_eq!(session.with_torrents(|t| t.count()), 0);

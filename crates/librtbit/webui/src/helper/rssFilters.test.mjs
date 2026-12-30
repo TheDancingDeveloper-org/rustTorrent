@@ -56,19 +56,21 @@ test("matchesRssRuleSearch matches name, regex, category, and feed names", () =>
   assert.equal(matchesRssRuleSearch(rule, "720p"), false);
 });
 
-test("matchesRssSeriesSearch matches name, quality, group, category, and feeds", () => {
+test("matchesRssSeriesSearch matches name, quality, group, category, destination path, and feeds", () => {
   const series = {
     name: "Severance",
     quality: "2160p",
     release_group: "FLUX",
     feed_names: ["TV"],
     category: "drama",
+    destination_path: "/media/tv/Severance/Season {season}",
   };
   assert.equal(matchesRssSeriesSearch(series, "severance"), true);
   assert.equal(matchesRssSeriesSearch(series, "2160p"), true);
   assert.equal(matchesRssSeriesSearch(series, "flux"), true);
   assert.equal(matchesRssSeriesSearch(series, "tv"), true);
   assert.equal(matchesRssSeriesSearch(series, "drama"), true);
+  assert.equal(matchesRssSeriesSearch(series, "/media/tv"), true);
   assert.equal(matchesRssSeriesSearch(series, "comedy"), false);
 });
 

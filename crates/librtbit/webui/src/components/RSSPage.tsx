@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   BsPlus,
   BsPencil,
@@ -9,8 +9,16 @@ import {
 } from "react-icons/bs";
 import { GoSearch, GoX } from "react-icons/go";
 import debounce from "lodash.debounce";
+import { APIContext } from "../context";
 import { RssAPI } from "../http-api";
 import { formatDuration } from "../helper/formatDuration.js";
+import {
+  collectSeriesSuggestions,
+  formatDirSuggestion,
+  loadSeriesDefaults,
+  parentDirForAutocomplete,
+  saveSeriesDefaults,
+} from "../helper/rssSeriesPrefs";
 import { useRssStore } from "../stores/rssStore";
 import { useErrorStore } from "../stores/errorStore";
 import {
@@ -565,18 +573,56 @@ const SeriesModal: React.FC<{
   onClose: () => void;
   series?: RssSeries | null;
   feedNames: string[];
+  existingSeries: RssSeries[];
   onSaved: () => void;
-}> = ({ isOpen, onClose, series, feedNames, onSaved }) => {
+}> = ({ isOpen, onClose, series, feedNames, existingSeries, onSaved }) => {
+  const API = useContext(APIContext);
   const [name, setName] = useState("");
   const [quality, setQuality] = useState("");
   const [releaseGroup, setReleaseGroup] = useState("");
   const [selectedFeeds, setSelectedFeeds] = useState<string[]>([]);
   const [category, setCategory] = useState("");
+  const [destinationPath, setDestinationPath] = useState("");
+  const [serverDefaultPath, setServerDefaultPath] = useState("");
+  const [dirSuggestions, setDirSuggestions] = useState<string[]>([]);
+  const dirCacheRef = useRef<Map<string, string[]>>(new Map());
+  const inFlightDirRef = useRef<Set<string>>(new Set());
+  const defaultPathRef = useRef("");
   const [enabled, setEnabled] = useState(true);
   const [episodes, setEpisodes] = useState<RssRuleEpisode[] | null>(null);
   const [episodesError, setEpisodesError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const remembered = useMemo(
+    () => (isOpen ? loadSeriesDefaults() : { quality: "", releaseGroup: "", destinationPath: "" }),
+    [isOpen],
+  );
+  const qualitySuggestions = useMemo(
+    () =>
+      collectSeriesSuggestions(
+        [remembered.quality, ...existingSeries.map((s) => s.quality)],
+        QUALITY_PRESETS,
+      ),
+    [existingSeries, remembered.quality],
+  );
+  const groupSuggestions = useMemo(
+    () =>
+      collectSeriesSuggestions([
+        remembered.releaseGroup,
+        ...existingSeries.map((s) => s.release_group),
+      ]),
+    [existingSeries, remembered.releaseGroup],
+  );
+  const destinationSuggestions = useMemo(
+    () =>
+      collectSeriesSuggestions([
+        remembered.destinationPath,
+        ...dirSuggestions,
+        serverDefaultPath,
+        ...existingSeries.map((s) => s.destination_path),
+      ]),
+    [dirSuggestions, existingSeries, remembered.destinationPath, serverDefaultPath],
+  );
 
   useEffect(() => {
     setEpisodes(null);
@@ -597,23 +643,98 @@ const SeriesModal: React.FC<{
   }, [series, isOpen]);
 
   useEffect(() => {
+    if (!isOpen) return;
     if (series) {
       setName(series.name);
       setQuality(series.quality ?? "");
       setReleaseGroup(series.release_group ?? "");
       setSelectedFeeds(series.feed_names);
       setCategory(series.category ?? "");
+      setDestinationPath(series.destination_path ?? "");
       setEnabled(series.enabled);
     } else {
+      const defaults = loadSeriesDefaults();
       setName("");
-      setQuality("");
-      setReleaseGroup("");
+      setQuality(defaults.quality);
+      setReleaseGroup(defaults.releaseGroup);
       setSelectedFeeds([]);
       setCategory("");
+      setDestinationPath("");
       setEnabled(true);
     }
+    const cachedDefault = defaultPathRef.current;
+    const cachedDefaultDirs = cachedDefault
+      ? dirCacheRef.current.get(cachedDefault)
+      : undefined;
+    setServerDefaultPath(cachedDefault ? formatDirSuggestion(cachedDefault) : "");
+    setDirSuggestions(cachedDefaultDirs ?? []);
     setError(null);
-  }, [series, isOpen]);
+
+    if (cachedDefaultDirs !== undefined || inFlightDirRef.current.has("")) {
+      return;
+    }
+
+    let cancelled = false;
+    inFlightDirRef.current.add("");
+    API.browseDirectory()
+      .then((res) => {
+        const formattedCurrent = formatDirSuggestion(res.current);
+        const childDirs = res.entries
+          .filter((entry) => entry.is_dir)
+          .map((entry) => formatDirSuggestion(entry.path));
+        defaultPathRef.current = res.current;
+        dirCacheRef.current.set(res.current, childDirs);
+        if (cancelled) return;
+        setServerDefaultPath(formattedCurrent);
+        setDirSuggestions(childDirs);
+      })
+      .catch(() => {
+        // Leave destination path and suggestions unchanged if server browse fails.
+      })
+      .finally(() => {
+        inFlightDirRef.current.delete("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [API, series, isOpen]);
+
+  const queryDir = parentDirForAutocomplete(destinationPath);
+  useEffect(() => {
+    if (!isOpen || !queryDir) return;
+    const cached = dirCacheRef.current.get(queryDir);
+    if (cached !== undefined) {
+      setDirSuggestions(cached);
+      return;
+    }
+    if (inFlightDirRef.current.has(queryDir)) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (inFlightDirRef.current.has(queryDir)) return;
+      inFlightDirRef.current.add(queryDir);
+      API.browseDirectory(queryDir)
+        .then((res) => {
+          const childDirs = res.entries
+            .filter((entry) => entry.is_dir)
+            .map((entry) => formatDirSuggestion(entry.path));
+          dirCacheRef.current.set(queryDir, childDirs);
+          dirCacheRef.current.set(res.current, childDirs);
+          if (!cancelled) setDirSuggestions(childDirs);
+        })
+        .catch(() => {
+          // Cache failed lookups as empty to avoid retrying on repeated edits/focus.
+          dirCacheRef.current.set(queryDir, []);
+          if (!cancelled) setDirSuggestions([]);
+        })
+        .finally(() => {
+          inFlightDirRef.current.delete(queryDir);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [API, isOpen, queryDir]);
 
   if (!isOpen) return null;
 
@@ -637,12 +758,16 @@ const SeriesModal: React.FC<{
     setSaving(true);
     setError(null);
     try {
+      const trimmedQuality = quality.trim();
+      const trimmedGroup = releaseGroup.trim();
+      const trimmedDest = destinationPath.trim();
       const body = {
         name: name.trim(),
-        quality: quality.trim() || null,
-        release_group: releaseGroup.trim() || null,
+        quality: trimmedQuality || null,
+        release_group: trimmedGroup || null,
         feed_names: selectedFeeds,
         category: category.trim() || null,
+        destination_path: trimmedDest || null,
         enabled,
       };
       if (series) {
@@ -650,6 +775,11 @@ const SeriesModal: React.FC<{
       } else {
         await RssAPI.addSeries(body);
       }
+      saveSeriesDefaults({
+        quality: trimmedQuality,
+        releaseGroup: trimmedGroup,
+        destinationPath: trimmedDest,
+      });
       onSaved();
       onClose();
     } catch (e: any) {
@@ -674,12 +804,14 @@ const SeriesModal: React.FC<{
             </div>
           )}
           <div>
-            <label className={labelCls}>Show Name</label>
+            <label htmlFor="rss-series-name" className={labelCls}>
+              Show Name
+            </label>
             <input
+              id="rss-series-name"
               className={inputCls}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Severance"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -693,7 +825,7 @@ const SeriesModal: React.FC<{
                 placeholder="Any (e.g. 1080p)"
               />
               <datalist id="rss-quality-presets">
-                {QUALITY_PRESETS.map((preset) => (
+                {qualitySuggestions.map((preset) => (
                   <option key={preset} value={preset} />
                 ))}
               </datalist>
@@ -702,10 +834,16 @@ const SeriesModal: React.FC<{
               <label className={labelCls}>Release Group</label>
               <input
                 className={inputCls}
+                list="rss-group-presets"
                 value={releaseGroup}
                 onChange={(e) => setReleaseGroup(e.target.value)}
                 placeholder="Any (e.g. FLUX)"
               />
+              <datalist id="rss-group-presets">
+                {groupSuggestions.map((preset) => (
+                  <option key={preset} value={preset} />
+                ))}
+              </datalist>
             </div>
           </div>
           <div>
@@ -739,6 +877,30 @@ const SeriesModal: React.FC<{
               onChange={(e) => setCategory(e.target.value)}
               placeholder="Optional"
             />
+          </div>
+          <div>
+            <label htmlFor="rss-series-destination-path" className={labelCls}>
+              Destination Path
+            </label>
+            <input
+              id="rss-series-destination-path"
+              className={`${inputCls} font-mono text-sm`}
+              list="rss-destination-presets"
+              value={destinationPath}
+              onChange={(e) => setDestinationPath(e.target.value)}
+              placeholder="e.g. /path/to/tv/{show}/season {season}/"
+            />
+            <datalist id="rss-destination-presets">
+              {destinationSuggestions.map((preset) => (
+                <option key={preset} value={preset} />
+              ))}
+            </datalist>
+            <p className="text-[11px] text-tertiary mt-1">
+              Optional. Leave empty for the default folder. Supports{" "}
+              <code>{"{show}"}</code>, <code>{"{season}"}</code> (e.g. 1), and{" "}
+              <code>{"{season_padded}"}</code> (e.g. 01). Unknown placeholders
+              are left as-is.
+            </p>
           </div>
           <label className="flex items-center gap-1.5 text-sm">
             <input
@@ -901,7 +1063,12 @@ const SeriesMatchesModal: React.FC<{
                 `Quality: ${seriesQualityLabel(series)}`,
                 `Group: ${seriesGroupLabel(series)}`,
                 seriesFeedsLabel(series),
-              ].join(" · ")}
+                series.destination_path
+                  ? `Dest: ${series.destination_path}`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </p>
           </div>
           <button
@@ -2122,6 +2289,14 @@ export const RSSPage: React.FC = () => {
                       >
                         {entry.name}
                       </button>
+                      {entry.destination_path && (
+                        <div
+                          className="text-xs font-normal font-mono text-tertiary truncate max-w-xs"
+                          title={entry.destination_path}
+                        >
+                          {entry.destination_path}
+                        </div>
+                      )}
                     </td>
                     <td className={`${tdCls} text-secondary`}>
                       {seriesQualityLabel(entry)}
@@ -2165,6 +2340,7 @@ export const RSSPage: React.FC = () => {
                     seriesGroupLabel(entry),
                     seriesLatestLabel(entry),
                     seriesFeedsLabel(entry),
+                    entry.destination_path,
                   ]}
                   status={enabledBadge(entry.enabled)}
                   actions={seriesActions(entry)}
@@ -2254,6 +2430,7 @@ export const RSSPage: React.FC = () => {
         onClose={() => setSeriesModalOpen(false)}
         series={editingSeries}
         feedNames={feedNames}
+        existingSeries={series}
         onSaved={loadAll}
       />
       <SeriesMatchesModal

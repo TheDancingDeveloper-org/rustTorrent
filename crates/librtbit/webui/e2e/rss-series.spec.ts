@@ -187,3 +187,53 @@ test("filters RSS items with -exclude and /regex/ queries", async ({ page }) => 
   await page.getByRole("button", { name: "Clear search" }).click();
   await expect(rows).toHaveCount(10);
 });
+
+test("suggests and saves a templated series destination path", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openRss(page, /^Series/);
+
+  await page.getByRole("button", { name: "Add Series", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Add Series" }),
+  ).toBeVisible();
+
+  const dest = page.getByLabel("Destination Path");
+  await expect(dest).toHaveValue("");
+
+  await expect
+    .poll(async () =>
+      page
+        .locator("#rss-destination-presets option")
+        .evaluateAll((opts) =>
+          opts.map((opt) => (opt as HTMLOptionElement).value),
+        ),
+    )
+    .toEqual(expect.arrayContaining(["/", "/downloads/", "/media/"]));
+
+  await expect(
+    page.getByText("Unknown placeholders are left as-is."),
+  ).toBeVisible();
+
+  await dest.fill("/media/");
+  await expect
+    .poll(async () =>
+      page
+        .locator("#rss-destination-presets option")
+        .evaluateAll((opts) =>
+          opts.map((opt) => (opt as HTMLOptionElement).value),
+        ),
+    )
+    .toEqual(expect.arrayContaining(["/media/downloads/", "/media/media/"]));
+
+  await page.getByLabel("Show Name").fill("Template Test Show");
+  const templatePath = "/media/tv/{show}/Season {season_padded}/";
+  await dest.fill(templatePath);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+
+  await expect(page.getByRole("heading", { name: "Add Series" })).toBeHidden();
+  await expect(
+    page.getByText(templatePath).filter({ visible: true }),
+  ).toBeVisible();
+});
