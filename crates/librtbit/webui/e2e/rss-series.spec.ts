@@ -125,6 +125,51 @@ for (const size of SIZES) {
       await page.getByRole("button", { name: "Clear search" }).click();
       await expect(media).toBeVisible();
     });
+
+    test("imports TV shows from a FlexGet YAML config", async ({ page }) => {
+      await openRss(page, /^Series/);
+      const addBtn = page.getByRole("button", { name: "Add Series" });
+      const importBtn = page.getByRole("button", {
+        name: "Import",
+        exact: true,
+      });
+      await expect(addBtn).toBeVisible();
+      await expect(importBtn).toBeVisible();
+
+      const addBox = await addBtn.boundingBox();
+      const importBox = await importBtn.boundingBox();
+      expect(importBox!.x).toBeGreaterThanOrEqual(addBox!.x + addBox!.width);
+
+      await importBtn.click();
+      const dialog = page.getByRole("dialog", {
+        name: "Import from FlexGet YAML",
+      });
+      await expect(dialog).toBeVisible();
+
+      await dialog.getByLabel("FlexGet config YAML").fill(`
+tasks:
+  tv:
+    series:
+      - Open Media Weekly
+      - Severance:
+          quality: 2160p
+          from_group: FLUX
+`);
+      const list = dialog.getByRole("list", { name: "Parsed FlexGet series" });
+      await expect(list.getByRole("listitem")).toHaveCount(2);
+      await expect(list.getByText("Already tracked")).toBeVisible();
+      await expect(
+        dialog.getByRole("button", { name: "Import (1)" }),
+      ).toBeVisible();
+
+      await dialog.getByRole("button", { name: "Import (1)" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(
+        page
+          .getByRole("button", { name: "Severance", exact: true })
+          .filter({ visible: true }),
+      ).toBeVisible();
+    });
   });
 }
 

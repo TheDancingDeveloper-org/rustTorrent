@@ -6,12 +6,17 @@ import {
   BsDownload,
   BsCheckCircleFill,
   BsBell,
+  BsUpload,
 } from "react-icons/bs";
 import { GoSearch, GoX } from "react-icons/go";
 import debounce from "lodash.debounce";
 import { APIContext } from "../context";
 import { RssAPI } from "../http-api";
 import { formatDuration } from "../helper/formatDuration.js";
+import {
+  FlexgetSeriesEntry,
+  parseFlexgetSeriesYaml,
+} from "../helper/flexgetImport";
 import {
   collectSeriesSuggestions,
   formatDirSuggestion,
@@ -972,6 +977,408 @@ const SeriesModal: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
+// Import Series Modal (FlexGet YAML config importer)
+// ---------------------------------------------------------------------------
+
+const ImportSeriesModal: React.FC<{
+  isOpen: boolean;
+  onClose: () => void;
+  feedNames: string[];
+  existingSeries: RssSeries[];
+  onSaved: () => void;
+}> = ({ isOpen, onClose, feedNames, existingSeries, onSaved }) => {
+  const [yamlText, setYamlText] = useState("");
+  const [selectedFeeds, setSelectedFeeds] = useState<string[]>([]);
+  const [defaultQuality, setDefaultQuality] = useState("");
+  const [defaultGroup, setDefaultGroup] = useState("");
+  const [defaultCategory, setDefaultCategory] = useState("");
+  const [defaultDestPath, setDefaultDestPath] = useState("");
+  const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
+  const [importing, setImporting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [fileName, setFileName] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const existingNames = useMemo(
+    () => new Set(existingSeries.map((s) => s.name.trim().toLowerCase())),
+    [existingSeries],
+  );
+
+  const parsed = useMemo(() => parseFlexgetSeriesYaml(yamlText), [yamlText]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setYamlText("");
+    setFileName(null);
+    setSelectedFeeds([]);
+    setDefaultQuality("");
+    setDefaultGroup("");
+    setDefaultCategory("");
+    setDefaultDestPath("");
+    setSelectedNames(new Set());
+    setError(null);
+    setImporting(false);
+  }, [isOpen]);
+
+  // Auto-select newly parsed shows that are not already tracked.
+  useEffect(() => {
+    if (!isOpen) return;
+    const next = new Set<string>();
+    for (const entry of parsed.entries) {
+      if (!existingNames.has(entry.name.toLowerCase())) {
+        next.add(entry.name.toLowerCase());
+      }
+    }
+    setSelectedNames(next);
+  }, [isOpen, parsed.entries, existingNames]);
+
+  if (!isOpen) return null;
+
+  const toggleFeed = (feed: string) => {
+    setSelectedFeeds((prev) =>
+      prev.includes(feed) ? prev.filter((f) => f !== feed) : [...prev, feed],
+    );
+  };
+
+  const toggleEntry = (name: string) => {
+    const key = name.toLowerCase();
+    setSelectedNames((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const newEntries = parsed.entries.filter(
+    (entry) => !existingNames.has(entry.name.toLowerCase()),
+  );
+
+  const selectAllNew = () => {
+    setSelectedNames(new Set(newEntries.map((e) => e.name.toLowerCase())));
+  };
+
+  const clearSelection = () => {
+    setSelectedNames(new Set());
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setYamlText(text);
+      setFileName(file.name);
+      setError(null);
+    } catch {
+      setError("Failed to read file.");
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const selectedEntries: FlexgetSeriesEntry[] = parsed.entries.filter((entry) =>
+    selectedNames.has(entry.name.toLowerCase()),
+  );
+
+  const handleImport = async () => {
+    if (selectedEntries.length === 0) {
+      setError("Select at least one series to import.");
+      return;
+    }
+    setImporting(true);
+    setError(null);
+    const failures: string[] = [];
+    let importedCount = 0;
+
+    const fallbackQuality = defaultQuality.trim() || null;
+    const fallbackGroup = defaultGroup.trim() || null;
+    const fallbackCategory = defaultCategory.trim() || null;
+    const fallbackDest = defaultDestPath.trim() || null;
+
+    for (const entry of selectedEntries) {
+      try {
+        await RssAPI.addSeries({
+          name: entry.name,
+          quality: entry.quality ?? fallbackQuality,
+          release_group: entry.release_group ?? fallbackGroup,
+          feed_names: selectedFeeds,
+          category: entry.category ?? fallbackCategory,
+          destination_path: entry.destination_path ?? fallbackDest,
+          enabled: entry.enabled,
+        });
+        importedCount++;
+      } catch (e: unknown) {
+        const msg =
+          e instanceof Error
+            ? e.message
+            : typeof e === "object" && e !== null && "text" in e
+              ? String((e as { text: unknown }).text)
+              : "Failed to add series";
+        failures.push(`${entry.name}: ${msg}`);
+      }
+    }
+
+    setImporting(false);
+    if (importedCount > 0) {
+      onSaved();
+    }
+    if (failures.length > 0) {
+      setError(
+        `Imported ${importedCount} series; ${failures.length} failed:\n${failures.join("\n")}`,
+      );
+      return;
+    }
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="import-series-title"
+        className="bg-surface-raised rounded-lg shadow-xl w-full max-w-lg mx-4 max-h-[90vh] flex flex-col"
+      >
+        <div className="px-4 py-3 border-b border-divider">
+          <h2 id="import-series-title" className="text-base font-semibold">
+            Import from FlexGet YAML
+          </h2>
+        </div>
+        <div className="px-4 py-3 space-y-3 overflow-y-auto flex-1">
+          {error && (
+            <div className={`${errorCls} whitespace-pre-wrap`} role="alert">
+              {error}
+            </div>
+          )}
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label htmlFor="flexget-yaml-input" className={labelCls}>
+                FlexGet config YAML
+              </label>
+              <div className="flex items-center gap-2">
+                {fileName && (
+                  <span className="text-[11px] text-tertiary truncate max-w-[160px]">
+                    {fileName}
+                  </span>
+                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".yml,.yaml,.txt"
+                  onChange={handleFileChange}
+                  className="hidden"
+                  aria-label="Upload FlexGet YAML file"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-2 py-0.5 text-xs bg-surface text-secondary border border-divider rounded hover:bg-surface-raised hover:text-text cursor-pointer focus-ring"
+                >
+                  Choose file…
+                </button>
+              </div>
+            </div>
+            <textarea
+              id="flexget-yaml-input"
+              rows={7}
+              value={yamlText}
+              onChange={(e) => {
+                setYamlText(e.target.value);
+                if (fileName) setFileName(null);
+              }}
+              className={`${inputCls} font-mono text-xs resize-y`}
+            />
+            <p className="text-[11px] text-tertiary mt-1">
+              Reads <code>series:</code> blocks from top-level config,{" "}
+              <code>templates:</code>, or <code>tasks:</code>.
+            </p>
+          </div>
+
+          {parsed.warnings.length > 0 && (
+            <div className="text-xs text-warning bg-warning-bg/10 px-2 py-1.5 rounded space-y-0.5">
+              {parsed.warnings.map((w, i) => (
+                <div key={i}>{w}</div>
+              ))}
+            </div>
+          )}
+
+          {parsed.entries.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <span className={labelCls}>
+                  Shows found ({parsed.entries.length})
+                </span>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={selectAllNew}
+                    className="text-primary hover:underline cursor-pointer"
+                  >
+                    Select new ({newEntries.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearSelection}
+                    className="text-secondary hover:underline cursor-pointer"
+                  >
+                    None
+                  </button>
+                </div>
+              </div>
+              <ul
+                aria-label="Parsed FlexGet series"
+                className="max-h-44 overflow-y-auto divide-y divide-divider border border-divider rounded bg-surface"
+              >
+                {parsed.entries.map((entry) => {
+                  const key = entry.name.toLowerCase();
+                  const alreadyTracked = existingNames.has(key);
+                  const checked = selectedNames.has(key);
+                  const details = [
+                    entry.quality,
+                    entry.release_group,
+                    entry.category,
+                    entry.destination_path,
+                    !entry.enabled ? "disabled" : null,
+                  ].filter(Boolean);
+                  return (
+                    <li
+                      key={key}
+                      className="flex items-start gap-2 px-2.5 py-1.5 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleEntry(entry.name)}
+                        className="mt-0.5"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-medium truncate">
+                            {entry.name}
+                          </span>
+                          {alreadyTracked && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface-sunken text-secondary">
+                              Already tracked
+                            </span>
+                          )}
+                        </div>
+                        {details.length > 0 && (
+                          <div className="text-[11px] text-tertiary truncate">
+                            {details.join(" · ")}
+                          </div>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          <div className="space-y-2 pt-1 border-t border-divider">
+            <div className="text-xs font-medium text-secondary">
+              Defaults for imported shows (only used when omitted in YAML)
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label htmlFor="import-default-quality" className={labelCls}>
+                  Quality
+                </label>
+                <input
+                  id="import-default-quality"
+                  className={inputCls}
+                  value={defaultQuality}
+                  onChange={(e) => setDefaultQuality(e.target.value)}
+                  placeholder="Any (e.g. 1080p)"
+                />
+              </div>
+              <div>
+                <label htmlFor="import-default-group" className={labelCls}>
+                  Release Group
+                </label>
+                <input
+                  id="import-default-group"
+                  className={inputCls}
+                  value={defaultGroup}
+                  onChange={(e) => setDefaultGroup(e.target.value)}
+                  placeholder="Any (e.g. FLUX)"
+                />
+              </div>
+              <div>
+                <label htmlFor="import-default-category" className={labelCls}>
+                  Category
+                </label>
+                <input
+                  id="import-default-category"
+                  className={inputCls}
+                  value={defaultCategory}
+                  onChange={(e) => setDefaultCategory(e.target.value)}
+                  placeholder="Optional"
+                />
+              </div>
+              <div>
+                <label htmlFor="import-default-dest" className={labelCls}>
+                  Destination Path
+                </label>
+                <input
+                  id="import-default-dest"
+                  className={`${inputCls} font-mono text-xs`}
+                  value={defaultDestPath}
+                  onChange={(e) => setDefaultDestPath(e.target.value)}
+                  placeholder="Optional"
+                />
+              </div>
+            </div>
+            {feedNames.length > 0 && (
+              <div>
+                <label className={labelCls}>
+                  Feeds (optional — empty matches all)
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {feedNames.map((f) => (
+                    <label
+                      key={f}
+                      className="flex items-center gap-1 text-xs bg-surface px-2 py-1 rounded border border-divider"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedFeeds.includes(f)}
+                        onChange={() => toggleFeed(f)}
+                      />
+                      {f}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 px-4 py-3 border-t border-divider">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 text-sm text-secondary hover:text-text rounded border border-divider cursor-pointer focus-ring"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handleImport}
+            disabled={importing || selectedEntries.length === 0}
+            className="px-3 py-1.5 text-sm text-white bg-primary hover:bg-primary/90 rounded disabled:opacity-50 cursor-pointer focus-ring"
+          >
+            {importing
+              ? "Importing..."
+              : `Import (${selectedEntries.length})`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Series Matches & Catch-Up Modal
 // ---------------------------------------------------------------------------
 
@@ -1507,6 +1914,7 @@ export const RSSPage: React.FC = () => {
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RssRule | null>(null);
   const [seriesModalOpen, setSeriesModalOpen] = useState(false);
+  const [importSeriesModalOpen, setImportSeriesModalOpen] = useState(false);
   const [editingSeries, setEditingSeries] = useState<RssSeries | null>(null);
   const [viewingSeries, setViewingSeries] = useState<RssSeries | null>(null);
   const [notificationModalOpen, setNotificationModalOpen] = useState(false);
@@ -2003,15 +2411,24 @@ export const RSSPage: React.FC = () => {
             </button>
           )}
           {tab === "series" && (
-            <button
-              onClick={() => {
-                setEditingSeries(null);
-                setSeriesModalOpen(true);
-              }}
-              className="flex items-center gap-1 px-2 py-1 text-xs text-white bg-primary-bg rounded hover:bg-primary-bg-hover cursor-pointer focus-ring"
-            >
-              <BsPlus className="w-4 h-4" /> Add Series
-            </button>
+            <>
+              <button
+                onClick={() => {
+                  setEditingSeries(null);
+                  setSeriesModalOpen(true);
+                }}
+                className="flex items-center gap-1 px-2 py-1 text-xs text-white bg-primary-bg rounded hover:bg-primary-bg-hover cursor-pointer focus-ring"
+              >
+                <BsPlus className="w-4 h-4" /> Add Series
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportSeriesModalOpen(true)}
+                className="flex items-center gap-1 px-2 py-1 text-xs bg-surface text-secondary border border-divider rounded hover:bg-surface-raised hover:text-text cursor-pointer focus-ring"
+              >
+                <BsUpload className="w-3.5 h-3.5" /> Import
+              </button>
+            </>
           )}
           {tab === "notifications" && (
             <button
@@ -2429,6 +2846,13 @@ export const RSSPage: React.FC = () => {
         isOpen={seriesModalOpen}
         onClose={() => setSeriesModalOpen(false)}
         series={editingSeries}
+        feedNames={feedNames}
+        existingSeries={series}
+        onSaved={loadAll}
+      />
+      <ImportSeriesModal
+        isOpen={importSeriesModalOpen}
+        onClose={() => setImportSeriesModalOpen(false)}
         feedNames={feedNames}
         existingSeries={series}
         onSaved={loadAll}
