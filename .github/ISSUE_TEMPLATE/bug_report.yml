@@ -5,6 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        Please [search existing issues](https://github.com/TheDancingDeveloper-org/rustTorrent/issues?q=is%3Aissue) first; your bug may already be reported.
+
         Please don't post secrets (passwords, API keys, tracker passkeys, private torrent or magnet links). For security vulnerabilities, follow `SECURITY.md` instead.
   - type: input
     id: version
@@ -37,7 +39,7 @@ body:
     attributes:
       label: What happened?
       placeholder: |
-        Describe the bug, what you expected, and how to reproduce it (if known).
+        Describe the bug, your OS and architecture (e.g. Linux x86_64, Windows x64), what you expected, and how to reproduce it (if known).
     validations:
       required: true
   - type: textarea
