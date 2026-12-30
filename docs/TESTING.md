@@ -25,6 +25,65 @@ read-only API keys and Basic users refused on writes, and unknown bearer
 tokens refused. qBittorrent compatibility tests cover its special
 category filter values in addition to numeric boundary behavior.
 
+### Targeted checks for the crates you touch
+
+The merge queue runs the full workspace, so check only the crates you changed
+before pushing. `-p` takes the Cargo package name, which is not always the
+directory name: `crates/librtbit` is `swarmforge`.
+
+| Package | Feature flags |
+|---|---|
+| `swarmforge` | `--no-default-features --features default-tls,http-api,http-api-client` |
+| `rtbit` | `--no-default-features --features default-tls` |
+| any other crate | none; `default-tls` exists only on the two packages above |
+
+```sh
+cargo fmt --all -- --check
+
+# crates/librtbit
+cargo clippy -p swarmforge --no-default-features --features default-tls,http-api,http-api-client -- -D warnings
+cargo nextest run -p swarmforge --all-targets --locked --no-default-features --features default-tls,http-api,http-api-client
+
+# crates/rtbit
+cargo clippy -p rtbit --no-default-features --features default-tls -- -D warnings
+cargo nextest run -p rtbit --all-targets --locked --no-default-features --features default-tls
+
+# any other crate
+cargo clippy -p <crate> -- -D warnings
+cargo nextest run -p <crate> --all-targets --locked
+```
+
+`swarmforge` also builds and passes with `default-tls` alone, but that silently
+leaves out about half of its tests. Workspace runs do not have this gap because
+`rtbit` turns the HTTP features on. Measured on 2026-12-30 with Rust 1.101.0:
+
+| `swarmforge` features | Result |
+|---|---|
+| `default-tls` | 343 passed, 5 skipped |
+| `default-tls,http-api,http-api-client` | 711 passed, 5 skipped |
+
+The 368 extra tests are all of `http_api`, `http_api_types`, `rss`, `autobrr`
+and `timestamp`, plus two in `safe_fetch`. `http-api` enables the `rss`
+feature, which gates `autobrr` and `timestamp` too. `http-api-client` compiles
+the `http_api_client` module, which has no unit tests of its own.
+
+On Linux, `default-tls` links the system OpenSSL, so it needs `pkg-config` and
+the OpenSSL headers (`libssl-dev` on Debian and Ubuntu). The
+`rust:1.101.0-bookworm` image already has both.
+
+When you change `crates/rtbit-client/`, `crates/rtbit-ui-core/` or
+`crates/librtbit/src/http_api_types.rs`, also test the desktop client, without
+`default-tls`. On Linux it needs the packages described under
+[Native desktop client](#native-desktop-client).
+
+```sh
+cargo nextest run -p rtbit-fluent --all-targets --locked
+```
+
+`cargo nextest` does not run doctests. It also skips `#[ignore]` tests, such as
+the [API end-to-end tests](#api-end-to-end-tests), unless you pass
+`--run-ignored only`.
+
 ## Native desktop client
 
 Run the toolkit-independent state tests, HTTP client tests and gpui tests together.
@@ -61,6 +120,16 @@ npm test
 npm run lint
 npm run build
 ```
+
+Run `npm ci` first on a fresh checkout; the other commands fail without
+`node_modules`.
+
+`npm run build` runs `tsc --noEmit`, and `tsconfig.json` sets `allowJs`,
+`checkJs` and `strict`, so it type-checks the unit tests in
+`src/helper/*.test.mjs` as well. Start a new `.test.mjs` file with
+`// @ts-nocheck`, as the existing helper tests do, unless it is fully typed
+with JSDoc. For UI-visible changes also run the
+[browser GUI tests](#browser-gui-tests).
 
 ## Release and packaging script checks
 
