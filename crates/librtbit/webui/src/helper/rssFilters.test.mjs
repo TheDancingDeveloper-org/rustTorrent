@@ -91,3 +91,39 @@ test("matchesRssNotificationSearch matches name, kind, and summary", () => {
     false,
   );
 });
+
+test("matchesRssItemSearch supports -exclude terms and multi-term AND matching", () => {
+  const episode = {
+    title: "[GroupA] Example Show - 12 (1080p).mkv",
+    feed_name: "Anime",
+  };
+  const batch = {
+    title: "[GroupA] Example Show (01-12) (1080p) [Batch]",
+    feed_name: "Anime",
+  };
+  assert.equal(matchesRssItemSearch(episode, "-batch"), true);
+  assert.equal(matchesRssItemSearch(batch, "-batch"), false);
+  assert.equal(matchesRssItemSearch(episode, "1080p -batch"), true);
+  assert.equal(matchesRssItemSearch(batch, "1080p -batch"), false);
+  assert.equal(matchesRssItemSearch(episode, "1080p -"), true);
+  assert.equal(matchesRssItemSearch(batch, '1080p -"[Batch]"'), false);
+});
+
+test("matchesRssItemSearch supports /regex/ and -/regex/ with safe invalid fallback", () => {
+  const v2 = {
+    title: "[GroupA] Example Show - 12v2 (1080p).mkv",
+    feed_name: "Anime",
+  };
+  const batch = {
+    title: "[GroupA] Example Show (01-12) (1080p) [Batch]",
+    feed_name: "Anime",
+  };
+  assert.equal(matchesRssItemSearch(v2, "/\\b12v\\d\\b/"), true);
+  assert.equal(matchesRssItemSearch(batch, "/\\b12v\\d\\b/"), false);
+  assert.equal(matchesRssItemSearch(v2, "-/\\(01-\\d+\\)|batch/"), true);
+  assert.equal(matchesRssItemSearch(batch, "-/\\(01-\\d+\\)|batch/"), false);
+  // Invalid regex falls back to literal substring matching instead of throwing.
+  assert.equal(matchesRssItemSearch(batch, "/[unclosed/"), false);
+  assert.equal(matchesRssItemSearch(batch, "/[batch]/"), true);
+});
+

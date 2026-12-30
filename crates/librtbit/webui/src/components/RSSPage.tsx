@@ -1766,6 +1766,7 @@ export const RSSPage: React.FC = () => {
               type="text"
               data-search-input
               aria-label="Filter RSS"
+              title="Use -term to exclude (e.g. -batch) or /pattern/ for regex"
               value={localSearch}
               onChange={handleSearchChange}
               placeholder="Filter RSS…"
