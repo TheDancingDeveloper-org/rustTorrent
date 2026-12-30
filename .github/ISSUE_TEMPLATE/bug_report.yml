@@ -6,6 +6,32 @@ body:
     attributes:
       value: |
         Please don't post secrets (passwords, API keys, tracker passkeys, private torrent or magnet links). For security vulnerabilities, follow `SECURITY.md` instead.
+  - type: input
+    id: version
+    attributes:
+      label: rustTorrent version
+      placeholder: "e.g. v0.2.0-beta.11 or commit SHA"
+  - type: checkboxes
+    id: install
+    attributes:
+      label: How are you running it?
+      options:
+        - label: Docker / Container
+        - label: Prebuilt binary
+        - label: Linux package (.deb / .rpm)
+        - label: Windows installer
+        - label: Built from source
+        - label: Other
+  - type: checkboxes
+    id: interface
+    attributes:
+      label: Which interface?
+      options:
+        - label: WebUI
+        - label: Desktop client (rtbit-fluent)
+        - label: CLI
+        - label: API / *arr
+        - label: Other
   - type: textarea
     id: description
     attributes:
@@ -14,11 +40,6 @@ body:
         Describe the bug, what you expected, and how to reproduce it (if known).
     validations:
       required: true
-  - type: input
-    id: environment
-    attributes:
-      label: Version & environment
-      placeholder: "e.g. v0.2.0-beta.11, Container image, Debian 13 x86_64"
   - type: textarea
     id: logs
     attributes:
