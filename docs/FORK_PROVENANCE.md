@@ -32,7 +32,8 @@ The native desktop client (`crates/rtbit-fluent`) depends on
 [gpui](https://github.com/zed-industries/zed/tree/main/crates/gpui) from
 Zed Industries, Inc. (Apache-2.0). The fork adds the Fluent design system
 crates (`fluent-app`, `fluent-core`, `fluent-layout`, `fluent-primitives`)
-and is pinned at revision `a7ba5dd`.
+and is pinned to [v4.1.0+zed.d5a7fa7a2247](https://github.com/thedancingdeveloper/fluent-gpui/releases/tag/v4.1.0%2Bzed.d5a7fa7a2247)
+at revision [`390da74`](https://github.com/thedancingdeveloper/fluent-gpui/commit/390da74d62da1dd3e27440b50d2b5fe72bff678c).
 
 ## Web UI
 

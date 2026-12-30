@@ -46,7 +46,7 @@ dependencies = [
  "accesskit_atspi_common",
  "async-channel",
  "async-executor",
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "atspi",
  "futures-lite",
  "futures-util",
@@ -403,7 +403,7 @@ version = "1.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f426a31126c735126297bc5ea7a521263c9faff4f63ca415267ee625651c4f37"
 dependencies = [
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "concurrent-queue",
  "fastrand",
  "futures-lite",
@@ -461,7 +461,7 @@ dependencies = [
  "async-io",
  "async-lock",
  "async-signal",
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "blocking",
  "cfg-if",
  "event-listener",
@@ -525,6 +525,11 @@ name = "async-task"
 version = "4.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
+
+[[package]]
+name = "async-task"
+version = "4.8.0"
+source = "git+https://github.com/Veykril/async-task?rev=e91a66cfe9fbdbebe189d86a30d7957cececdc71#e91a66cfe9fbdbebe189d86a30d7957cececdc71"
 
 [[package]]
 name = "async-trait"
@@ -897,7 +902,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a70e4329df6cb94385eed412ec92375c3cdd8a6e502493d1229b6414e4036dfa"
 dependencies = [
  "async-channel",
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "futures-io",
  "futures-lite",
  "piper",
@@ -1465,7 +1470,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be17b688510d934ce13f48a2beba700e11583e281e0fda99c22bb256a14eda73"
 dependencies = [
  "bitflags",
- "fontdb 0.23.0",
+ "fontdb",
  "harfrust 0.5.2",
  "linebender_resource_handle",
  "log",
@@ -2148,6 +2153,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
+
+[[package]]
 name = "feed-rs"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2186,6 +2197,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "filtra"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4fe2f96c3e8a70b25d12e19aee14e2680d8a8655e568debdc42803873014adc"
+dependencies = [
+ "filtra_core",
+ "filtra_kernels",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d882e6081d3977a22432dd752f4b031e0ec36b0dc7b038dd245b48c79b59a85"
+dependencies = [
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_kernels"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db6d702fd6fdb7ee6853aa518ede0e9eeb872f3ae0808e461d9f9c0ab2b851dc"
+dependencies = [
+ "fearless_simd",
+ "filtra_core",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2222,8 +2270,8 @@ checksum = "8ce81f49ae8a0482e4c55ea62ebbd7e5a686af544c00b9d090bba3ff9be97b3d"
 
 [[package]]
 name = "fluent-app"
-version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+version = "4.1.0"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "fluent-core",
  "fluent-layout",
@@ -2234,8 +2282,8 @@ dependencies = [
 
 [[package]]
 name = "fluent-core"
-version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+version = "4.1.0"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -2243,8 +2291,8 @@ dependencies = [
 
 [[package]]
 name = "fluent-layout"
-version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+version = "4.1.0"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "fluent-core",
  "fluent-primitives",
@@ -2254,8 +2302,8 @@ dependencies = [
 
 [[package]]
 name = "fluent-primitives"
-version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+version = "4.1.0"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "fluent-core",
  "gpui",
@@ -2264,8 +2312,8 @@ dependencies = [
 
 [[package]]
 name = "fluent-ribbon"
-version = "4.0.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+version = "4.1.0"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "fluent-core",
  "fluent-primitives",
@@ -2334,19 +2382,6 @@ dependencies = [
  "slotmap",
  "tinyvec",
  "ttf-parser",
-]
-
-[[package]]
-name = "fontdb"
-version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
-dependencies = [
- "fontconfig-parser",
- "log",
- "memmap2",
- "slotmap",
- "tinyvec",
 ]
 
 [[package]]
@@ -2743,16 +2778,15 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "accesskit",
  "anyhow",
  "async-channel",
- "async-task",
  "backtrace",
  "bitflags",
+ "blocking",
  "derive_more",
- "embed-resource",
  "env_logger",
  "etagere",
  "futures",
@@ -2766,8 +2800,8 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
+ "hashlink 0.12.3",
  "heapless",
- "icu_properties",
  "icu_segmenter",
  "image",
  "inventory",
@@ -2780,7 +2814,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-video",
  "parking",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "pin-project",
  "pollster 1.0.3",
  "postage",
@@ -2793,6 +2827,7 @@ dependencies = [
  "seahash",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "slotmap",
  "smallvec",
  "spin 0.10.1",
@@ -2800,20 +2835,18 @@ dependencies = [
  "taffy",
  "thiserror 2.0.21",
  "tiny-skia-path",
- "ttf-parser",
  "unicode-segmentation",
  "url",
  "usvg",
  "uuid",
  "waker-fn",
- "web-time",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2824,7 +2857,7 @@ dependencies = [
 [[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "anyhow",
  "criterion",
@@ -2836,7 +2869,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2846,7 +2879,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2854,17 +2887,16 @@ dependencies = [
  "http",
  "http-body",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "url",
 ]
 
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2876,7 +2908,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2895,13 +2927,13 @@ dependencies = [
  "gpui_util",
  "libc",
  "log",
+ "memmap2",
  "notify-rust",
  "oo7",
  "open",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "raw-window-handle",
  "smallvec",
- "strum",
  "url",
  "uuid",
  "wayland-backend",
@@ -2918,24 +2950,26 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "accesskit",
  "accesskit_windows",
  "anyhow",
  "dunce",
+ "embed-resource",
  "futures",
  "gpui",
  "gpui_renderer_d3d11",
  "gpui_scheduler",
  "gpui_util",
- "image",
  "itertools 0.14.0",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "rand 0.9.5",
  "raw-window-handle",
+ "serde_json",
  "smallvec",
+ "unicode-bidi",
  "uuid",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -2946,7 +2980,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -2954,7 +2988,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "anyhow",
  "etagere",
@@ -2963,14 +2997,13 @@ dependencies = [
  "gpui_util",
  "itertools 0.14.0",
  "log",
- "parking_lot 0.12.5",
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2981,13 +3014,13 @@ dependencies = [
  "itertools 0.14.0",
  "js-sys",
  "log",
- "parking_lot 0.12.5",
+ "parking_lot 0.13.0",
  "profiling",
  "raw-window-handle",
  "smallvec",
  "swash",
- "ttf-parser",
  "unicode-bidi",
+ "unicode-script",
  "unicode-segmentation",
  "web-sys",
  "wgpu",
@@ -2997,21 +3030,23 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
- "async-task",
+ "async-task 4.8.0 (git+https://github.com/Veykril/async-task?rev=e91a66cfe9fbdbebe189d86a30d7957cececdc71)",
  "backtrace",
- "flume",
+ "blocking",
  "futures",
- "parking_lot 0.12.5",
+ "indexmap 2.15.0",
+ "parking_lot 0.13.0",
  "rand 0.9.5",
+ "spin 0.10.1",
  "web-time",
 ]
 
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -3021,7 +3056,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "heapless",
  "rayon",
@@ -3030,7 +3065,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=a7ba5ddd84aa128a0b88b728f37a4d52767f1f21#a7ba5ddd84aa128a0b88b728f37a4d52767f1f21"
+source = "git+https://github.com/thedancingdeveloper/fluent-gpui?rev=390da74d62da1dd3e27440b50d2b5fe72bff678c#390da74d62da1dd3e27440b50d2b5fe72bff678c"
 dependencies = [
  "anyhow",
  "log",
@@ -3084,14 +3119,15 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.12.0"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
 dependencies = [
  "bitflags",
  "bytemuck",
- "read-fonts 0.41.0",
+ "read-fonts 0.47.0",
  "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -6044,6 +6080,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "read-fonts"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
+dependencies = [
+ "bytemuck",
+ "foldhash",
+ "font-types 0.12.7",
+ "once_cell",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6172,11 +6222,11 @@ dependencies = [
 
 [[package]]
 name = "resvg"
-version = "0.49.0"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1572844b6727a1bf842190e9947641a68ac44bed83f50afb4bd1407a2564bee8"
+checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
 dependencies = [
- "bytemuck",
+ "filtra",
  "gif",
  "image-webp",
  "log",
@@ -6909,6 +6959,19 @@ checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
 dependencies = [
  "bytemuck",
  "read-fonts 0.41.0",
+]
+
+[[package]]
+name = "skrifa"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
+dependencies = [
+ "bytemuck",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -8362,15 +8425,15 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "usvg"
-version = "0.49.0"
+version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d09b73ee83641d390ad7ffd9000f347b16eb128e437675b6ff277ea5c7fcf22c"
+checksum = "df9fda038c83cfdaa2e872e0ca3256df6e5c31961285e316e642520c66d72074"
 dependencies = [
  "base64 0.23.1",
  "data-url",
+ "filtra_types",
  "flate2",
- "fontdb 0.24.0",
- "harfrust 0.12.0",
+ "harfrust 0.16.2",
  "imagesize",
  "kurbo",
  "log",
@@ -8378,7 +8441,7 @@ dependencies = [
  "roxmltree",
  "simplecss",
  "siphasher",
- "skrifa 0.44.0",
+ "skrifa 0.50.0",
  "strict-num",
  "svgtypes",
  "tiny-skia-path",
@@ -9653,7 +9716,6 @@ checksum = "a7a974f48060a14e95705c01f24ad9c3345022f4d97441b8a36beb7ed5c4a02d"
 dependencies = [
  "as-raw-xcb-connection",
  "libc",
- "memmap2",
  "xkeysym",
 ]
 
@@ -9739,7 +9801,7 @@ dependencies = [
  "async-lock",
  "async-process",
  "async-recursion",
- "async-task",
+ "async-task 4.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "async-trait",
  "blocking",
  "enumflags2",
