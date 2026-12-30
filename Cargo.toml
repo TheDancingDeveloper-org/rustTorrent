@@ -58,6 +58,9 @@ debug = false
 
 [profile.release-github]
 inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [profile.release-debug]
 inherits = "release"
