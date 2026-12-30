@@ -82,20 +82,19 @@ cannot cancel the required `merge_group` run. Each queue entry has its own
 
 ### Runners
 
-The `classify changes`, `scripts` and `website` jobs in `ci.yml`, and
-`website.yml`, run on `ci-small`: no Docker and no Rust toolchain, with 500m
-CPU and 1 GiB requested (limits 2 CPU, 4 GiB). `ci-small` is an ARC scale set
-selected by its name alone, which both policy gates allow. The `rust` job runs
-on `[self-hosted, linux, rust-heavy]`. The other jobs use `self-hosted`
-runners; `policy` stays there because `cargo deny` needs cargo. No workflow
-targets GCP or spot labels.
+GitHub-hosted Ubuntu 24.04 runners handle CI, migration and runner policy,
+website checks, CodeQL, Fluent screenshots, MSE and uTP interop, nightly
+compatibility and live ISO tests. The local runner check limits hosted Linux
+jobs to these workflow files. The shared policy checks job names as well.
+
+Container publishing, retention, release rehearsals, releases and promotion
+still use self-hosted runners.
 
 ## Fork pull requests
 
 A fork pull request fails `policy` and skips `ci.yml` until a maintainer
-approves one commit of it. The code will run on self-hosted runners, both on
-the pull request and later in the merge queue (including container and interop
-jobs).
+approves one commit of it. The repository still has access to self-hosted
+runners and a fork can change which runners a workflow requests.
 
 1. Review the head commit and note its SHA. Read any change to `.github/`,
    `ci/`, `Dockerfile*`, build scripts and tests. A fork can edit the workflows
