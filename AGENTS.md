@@ -21,32 +21,22 @@ address, never a personal one.
 
 ## Writing and running tests
 
-See [docs/TESTING.md](docs/TESTING.md) and [CONTRIBUTING.md](CONTRIBUTING.md)
-for the full suite.
+[docs/TESTING.md](docs/TESTING.md) has the exact commands, package names and
+feature flags. Run only the checks for what you touch; the merge queue runs
+the full suite.
 
-- **Web UI unit tests (`crates/librtbit/webui/src/helper/*.test.mjs`)**:
-  `tsconfig.json` has `allowJs: true`, `checkJs: true`, and `strict: true`,
-  and `npm run build` runs `tsc --noEmit`. Start new `.test.mjs` files with
-  `// @ts-nocheck` (as used by existing helper tests) unless they are fully
-  type-checked with JSDoc, or `npm run build` will fail. Run from
-  `crates/librtbit/webui`:
-  - `npm test` (`node --test src/helper/*.test.mjs`)
-  - `npm run lint`
-  - `npm run build`
-  - `npm run test:e2e` for UI-visible changes (Playwright mock suite).
-- **Rust tests**: Run targeted checks for the crate(s) you touch (the merge
-  queue runs the full workspace). `<crate>` is the Cargo package name
-  (`crates/librtbit` is `swarmforge`). Only `swarmforge` and `rtbit` have
-  `default-tls`; for any other crate drop
-  `--no-default-features --features default-tls`:
-  - `cargo fmt --all -- --check`
-  - `cargo clippy -p <crate> --no-default-features --features default-tls -- -D warnings`
-  - `cargo nextest run -p <crate> --all-targets --locked --no-default-features --features default-tls`
-  - `cargo nextest` does not run doctests; API e2e tests in
-    `crates/rtbit/tests/api_e2e/` are `#[ignore]` and run with
-    `--run-ignored only`.
-  - When touching `crates/rtbit-client/`, `crates/rtbit-ui-core/`, or
-    `crates/librtbit/src/http_api_types.rs`, also run
-    `cargo nextest run -p rtbit-fluent` (without `default-tls`).
-- **Scripts / hygiene**: `make check-repo` (or the scripts listed in
-  `docs/TESTING.md`).
+- **Rust**: follow
+  [Targeted checks](docs/TESTING.md#targeted-checks-for-the-crates-you-touch).
+  `crates/librtbit` is the package `swarmforge`; test it with
+  `--features default-tls,http-api,http-api-client`, because `default-tls`
+  alone passes but skips the HTTP API and RSS tests. Changes to API types or
+  the client crates also need the `rtbit-fluent` tests.
+- **API end to end**: `#[ignore]` by default; see
+  [API end-to-end tests](docs/TESTING.md#api-end-to-end-tests).
+- **Web UI**: run `npm ci` first on a fresh checkout, then the
+  [unit and build checks](docs/TESTING.md#web-ui-unit-and-build-checks). Start
+  new `.test.mjs` files with `// @ts-nocheck` or `npm run build` can fail. For
+  UI-visible changes also run the
+  [browser suite](docs/TESTING.md#browser-gui-tests).
+- **Scripts and hygiene**: `make check-repo`, or the
+  [script checks](docs/TESTING.md#release-and-packaging-script-checks).
