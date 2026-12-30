@@ -355,6 +355,65 @@ pub struct InitLoggingResult {
     pub line_broadcast: LineBroadcast,
 }
 
+/// Custom text event formatter producing:
+/// `YYYY-MM-DD HH:MM:SS LEVEL target: message field=value`
+struct TextFormat;
+
+impl<S, N> fmt::FormatEvent<S, N> for TextFormat
+where
+    S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    N: for<'a> fmt::FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        ctx: &fmt::FmtContext<'_, S, N>,
+        mut writer: fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> std::fmt::Result {
+        let ts = jiff::Timestamp::now().strftime("%Y-%m-%d %H:%M:%S");
+        let meta = event.metadata();
+        let level = *meta.level();
+
+        if writer.has_ansi_escapes() {
+            let color = match level {
+                tracing::Level::TRACE => "35",
+                tracing::Level::DEBUG => "34",
+                tracing::Level::INFO => "32",
+                tracing::Level::WARN => "33",
+                tracing::Level::ERROR => "31",
+            };
+            write!(
+                writer,
+                "\x1b[2m{ts}\x1b[0m \x1b[{color}m{level}\x1b[0m \x1b[2m{}:\x1b[0m ",
+                meta.target()
+            )?;
+        } else {
+            write!(writer, "{ts} {level} {}: ", meta.target())?;
+        }
+
+        if let Some(scope) = ctx.event_scope() {
+            let mut seen = false;
+            for span in scope.from_root() {
+                seen = true;
+                write!(writer, "{}", span.metadata().name())?;
+                let ext = span.extensions();
+                if let Some(fields) = ext.get::<fmt::FormattedFields<N>>()
+                    && !fields.is_empty()
+                {
+                    write!(writer, "{{{fields}}}")?;
+                }
+                write!(writer, ":")?;
+            }
+            if seen {
+                write!(writer, " ")?;
+            }
+        }
+
+        ctx.field_format().format_fields(writer.by_ref(), event)?;
+        writeln!(writer)
+    }
+}
+
 /// A text or JSON formatting layer, boxed so both formats share one type.
 fn fmt_layer<S, W>(format: LogFormat, writer: W, ansi: bool) -> Box<dyn Layer<S> + Send + Sync>
 where
@@ -363,7 +422,7 @@ where
 {
     let layer = fmt::layer::<S>().with_ansi(ansi).with_writer(writer);
     match format {
-        LogFormat::Text => layer.boxed(),
+        LogFormat::Text => layer.event_format(TextFormat).boxed(),
         LogFormat::Json => layer.json().boxed(),
     }
 }
@@ -598,11 +657,16 @@ mod tests {
     #[test]
     fn text_format_is_plain_text_without_ansi() {
         let output = log_one_event(super::LogFormat::Text);
-        assert!(output.contains("INFO"), "output: {output:?}");
-        assert!(
-            output.contains("added torrent torrent_id=7"),
-            "output: {output:?}"
-        );
+        let line = output.trim_end_matches('\n');
+        let rest = line
+            .strip_suffix(" INFO librtbit::tracing_subscriber_config_utils::tests: added torrent torrent_id=7")
+            .unwrap_or_else(|| panic!("unexpected format: {output:?}"));
+        assert_eq!(rest.len(), 19, "expected YYYY-MM-DD HH:MM:SS, got {rest:?}");
+        assert_eq!(&rest[4..5], "-");
+        assert_eq!(&rest[7..8], "-");
+        assert_eq!(&rest[10..11], " ");
+        assert_eq!(&rest[13..14], ":");
+        assert_eq!(&rest[16..17], ":");
         assert!(serde_json::from_str::<serde_json::Value>(output.trim()).is_err());
         assert!(!output.contains('\x1b'), "ANSI escapes with ansi=false");
     }
