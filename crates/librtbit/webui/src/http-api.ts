@@ -833,4 +833,7 @@ export const RssAPI = {
   getSettings: (): Promise<RssSettings> => {
     return makeRequest("GET", "/rss/settings");
   },
+  setSettings: (settings: RssSettings): Promise<RssSettings> => {
+    return makeRequest("POST", "/rss/settings", settings);
+  },
 };

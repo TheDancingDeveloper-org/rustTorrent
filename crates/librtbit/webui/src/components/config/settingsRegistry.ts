@@ -14,7 +14,8 @@ export type SettingsTabId =
   | "http-api"
   | "rss"
   | "advanced"
-  | "connection";
+  | "connection"
+  | "backup";
 
 export interface SettingDefinition {
   id: string;
@@ -208,6 +209,17 @@ export const SETTINGS: readonly SettingDefinition[] = [
     id: "keep-alive-interval",
     tab: "advanced",
     label: "Keep-alive interval (seconds)",
+  },
+
+  {
+    id: "export-backup",
+    tab: "backup",
+    label: "Export settings backup (JSON)",
+  },
+  {
+    id: "import-backup",
+    tab: "backup",
+    label: "Import settings backup (JSON)",
   },
 ];
 

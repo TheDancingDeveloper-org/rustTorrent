@@ -1,0 +1,77 @@
+import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+
+test.beforeEach(async ({ page }) => {
+  await page.goto("/mock.html");
+});
+
+test("exports and imports settings backup as JSON", async ({ page }) => {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByRole("tab", { name: "Backup" }).click();
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "Export JSON" }).click(),
+  ]);
+
+  expect(download.suggestedFilename()).toMatch(
+    /^rusttorrent-settings-\d{4}-\d{2}-\d{2}\.json$/,
+  );
+  const path = await download.path();
+  expect(path).toBeTruthy();
+  const raw = await readFile(path!, "utf8");
+  const parsed = JSON.parse(raw);
+
+  expect(parsed.format).toBe("rusttorrent-settings");
+  expect(parsed.version).toBe(1);
+  expect(parsed.settings.limits).toBeTruthy();
+  expect(parsed.settings.folders).toBeTruthy();
+  expect(parsed.settings.network).toBeTruthy();
+  expect(parsed.settings.network.http_api_listen).toBeUndefined();
+  expect(parsed.settings.network.pex_enabled).toBeUndefined();
+  expect(parsed.settings.ui).toBeTruthy();
+  await expect(dialog.getByRole("status")).toContainText("Exported");
+
+  // Re-import the exported JSON with modified UI preference.
+  parsed.settings.ui.start_paused = true;
+  await dialog
+    .locator('input[type="file"]')
+    .setInputFiles({
+      name: "backup.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(parsed, null, 2)),
+    });
+
+  await expect(dialog.getByRole("status")).toContainText("Imported");
+  await expect(dialog.getByRole("status")).toContainText("UI preferences");
+});
+
+test("rejects invalid JSON backup files", async ({ page }) => {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("tab", { name: "Backup" }).click();
+
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "bad.json",
+    mimeType: "application/json",
+    buffer: Buffer.from("{not json"),
+  });
+
+  await expect(dialog.getByRole("alert")).toContainText(
+    "Could not import backup",
+  );
+});
+
+test("settings search finds backup export and import actions", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("searchbox", { name: "Search settings" }).fill("backup");
+  const results = dialog.getByRole("list", { name: "Matching settings" });
+  await expect(results).toContainText("Export settings backup (JSON)");
+  await expect(results).toContainText("Import settings backup (JSON)");
+});

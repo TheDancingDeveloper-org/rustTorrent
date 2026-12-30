@@ -12,6 +12,7 @@ import { FoldersTab } from "./FoldersTab";
 import { DownloadsTab } from "./DownloadsTab";
 import { AdvancedTab } from "./AdvancedTab";
 import { ProxyFilterTab } from "./ProxyFilterTab";
+import { BackupTab } from "./BackupTab";
 import { SETTINGS } from "./settingsRegistry";
 import { APIContext } from "../../context";
 import { LimitsConfig, ErrorDetails } from "../../api-types";
@@ -50,21 +51,27 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
 
   const API = useContext(APIContext);
 
+  const reloadSharedSettings = async () => {
+    const [limitsConfig, foldersConfig] = await Promise.all([
+      API.getLimits(),
+      API.getFolders(),
+    ]);
+    setLimits(limitsConfig);
+    setDownloadFolder(foldersConfig.download_folder);
+    setCompletedFolder(foldersConfig.completed_folder ?? "");
+  };
+
   useEffect(() => {
     if (isOpen) {
       setLoading(true);
       setError(null);
-      Promise.all([API.getLimits(), API.getFolders()])
-        .then(([limitsConfig, foldersConfig]) => {
-          setLimits(limitsConfig);
-          setDownloadFolder(foldersConfig.download_folder);
-          setCompletedFolder(foldersConfig.completed_folder ?? "");
-        })
+      reloadSharedSettings()
         .catch((e: ErrorDetails) => {
           setError({ text: "Error loading settings", details: e });
         })
         .finally(() => setLoading(false));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, API]);
 
   const handleSave = async () => {
@@ -224,6 +231,11 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
               onRssHistoryLimitChange={setRssHistoryLimit}
             />
           ),
+        },
+        {
+          id: "backup",
+          label: "Backup",
+          content: <BackupTab onImported={reloadSharedSettings} />,
         },
       ]}
       onSave={handleSave}
