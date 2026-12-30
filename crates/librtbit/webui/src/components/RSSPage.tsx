@@ -2117,6 +2117,20 @@ export const RSSPage: React.FC = () => {
   };
 
   const feedNames = useMemo(() => feeds.map((f) => f.name), [feeds]);
+  const enabledFeedNames = useMemo(
+    () => feeds.filter((f) => f.enabled).map((f) => f.name),
+    [feeds],
+  );
+
+  useEffect(() => {
+    if (
+      selectedFeedFilter &&
+      feeds.length > 0 &&
+      !enabledFeedNames.includes(selectedFeedFilter)
+    ) {
+      setSelectedFeedFilter(null);
+    }
+  }, [enabledFeedNames, feeds.length, selectedFeedFilter, setSelectedFeedFilter]);
 
   const hasSearch = searchQuery.trim().length > 0;
   const filteredItems = useMemo(
@@ -2477,7 +2491,7 @@ export const RSSPage: React.FC = () => {
               onChange={(e) => setSelectedFeedFilter(e.target.value || null)}
             >
               <option value="">All feeds</option>
-              {feedNames.map((f) => (
+              {enabledFeedNames.map((f) => (
                 <option key={f} value={f}>
                   {f}
                 </option>

@@ -169,7 +169,7 @@ pub async fn h_rss_items_list(
     let limit = q.limit.unwrap_or(500);
     let items = db
         .lock()
-        .rss_items_list(q.feed.as_deref(), limit)
+        .rss_items_list_enabled(q.feed.as_deref(), limit)
         .map_err(ApiError::from)?;
     Ok(Json(items))
 }
@@ -1490,5 +1490,78 @@ mod tests {
             db.lock().rss_series_list().unwrap()[0].destination_path,
             None
         );
+    }
+
+    #[tokio::test]
+    async fn disabling_a_feed_hides_its_items_from_items_list() {
+        let (state, db, _dir) = rss_state().await;
+        let feed = |enabled: bool| RssFeedConfig {
+            name: "feed".into(),
+            url: "https://example.com/a.xml".into(),
+            poll_interval_secs: 900,
+            category: None,
+            filter_regex: None,
+            enabled,
+            auto_download: false,
+        };
+        db.lock().feed_upsert(&feed(true)).unwrap();
+        store_item(&db, "a", "Item", "https://example.com/a.torrent");
+
+        let (status, items) = json(
+            h_rss_items_list(State(state.clone()), Query(RssItemsQuery::default()))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(items.as_array().unwrap().len(), 1);
+
+        h_rss_feed_update(State(state.clone()), Path("feed".into()), Json(feed(false)))
+            .await
+            .unwrap();
+
+        let (status, items) = json(
+            h_rss_items_list(State(state.clone()), Query(RssItemsQuery::default()))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(items.as_array().unwrap().is_empty());
+
+        let (status, items) = json(
+            h_rss_items_list(
+                State(state.clone()),
+                Query(RssItemsQuery {
+                    feed: Some("feed".into()),
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap()
+            .into_response(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(items.as_array().unwrap().is_empty());
+
+        // Still persisted so re-enabling does not lose history.
+        assert_eq!(db.lock().rss_items_list(Some("feed"), 10).unwrap().len(), 1);
+
+        h_rss_feed_update(State(state.clone()), Path("feed".into()), Json(feed(true)))
+            .await
+            .unwrap();
+
+        let (status, items) = json(
+            h_rss_items_list(State(state.clone()), Query(RssItemsQuery::default()))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(items.as_array().unwrap().len(), 1);
     }
 }
