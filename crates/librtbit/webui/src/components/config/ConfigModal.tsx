@@ -12,6 +12,7 @@ import { FoldersTab } from "./FoldersTab";
 import { DownloadsTab } from "./DownloadsTab";
 import { AdvancedTab } from "./AdvancedTab";
 import { ProxyFilterTab } from "./ProxyFilterTab";
+import { BackupTab } from "./BackupTab";
 import { SETTINGS } from "./settingsRegistry";
 import { APIContext } from "../../context";
 import { RssAPI } from "../../http-api";
@@ -53,34 +54,35 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
 
   const API = useContext(APIContext);
 
+  const reloadSharedSettings = async () => {
+    const [limitsConfig, foldersConfig, rssSettings] = await Promise.all([
+      API.getLimits(),
+      API.getFolders(),
+      RssAPI.getSettings().catch(() => null),
+    ]);
+    setLimits(limitsConfig);
+    setDownloadFolder(foldersConfig.download_folder);
+    setCompletedFolder(foldersConfig.completed_folder ?? "");
+    if (rssSettings) {
+      setRssHistoryLimit(rssSettings.rss_history_limit);
+      setCombineDuplicateItems(rssSettings.combine_duplicate_items ?? false);
+      setRssSettingsLoaded(true);
+    } else {
+      setRssSettingsLoaded(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       setLoading(true);
       setError(null);
-      Promise.all([
-        API.getLimits(),
-        API.getFolders(),
-        RssAPI.getSettings().catch(() => null),
-      ])
-        .then(([limitsConfig, foldersConfig, rssSettings]) => {
-          setLimits(limitsConfig);
-          setDownloadFolder(foldersConfig.download_folder);
-          setCompletedFolder(foldersConfig.completed_folder ?? "");
-          if (rssSettings) {
-            setRssHistoryLimit(rssSettings.rss_history_limit);
-            setCombineDuplicateItems(
-              rssSettings.combine_duplicate_items ?? false,
-            );
-            setRssSettingsLoaded(true);
-          } else {
-            setRssSettingsLoaded(false);
-          }
-        })
+      reloadSharedSettings()
         .catch((e: ErrorDetails) => {
           setError({ text: "Error loading settings", details: e });
         })
         .finally(() => setLoading(false));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, API]);
 
   const handleSave = async () => {
@@ -251,6 +253,11 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
               onCombineDuplicateItemsChange={setCombineDuplicateItems}
             />
           ),
+        },
+        {
+          id: "backup",
+          label: "Backup",
+          content: <BackupTab onImported={reloadSharedSettings} />,
         },
       ]}
       onSave={handleSave}
