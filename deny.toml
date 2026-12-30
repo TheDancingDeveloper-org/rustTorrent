@@ -57,6 +57,8 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
+    # gpui_scheduler pins this fork by revision.
+    "https://github.com/Veykril/async-task",
     "https://github.com/thedancingdeveloper/fluent-gpui",
     "https://github.com/zed-industries/font-kit",
     "https://github.com/zed-industries/xim-rs.git",
