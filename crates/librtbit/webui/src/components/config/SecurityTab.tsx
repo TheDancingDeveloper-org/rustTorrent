@@ -9,6 +9,11 @@ import {
 } from "../../http-api";
 import { useAuthStore } from "../../stores/authStore";
 import { formatUnixDate } from "../../helper/formatUnixDate";
+import { Button } from "../buttons/Button";
+import { Modal } from "../modal/Modal";
+import { ModalBody } from "../modal/ModalBody";
+import { ModalFooter } from "../modal/ModalFooter";
+import { Spinner } from "../Spinner";
 import { Fieldset } from "../forms/Fieldset";
 import { SettingRow } from "../forms/SettingRow";
 import {
@@ -20,7 +25,19 @@ import {
 const roleLabel = (role: ApiKeyRole): string =>
   role === "admin" ? "Admin" : "Read-only";
 
-export const SecurityTab: React.FC = () => {
+export interface UncopiedKey {
+  name: string;
+  discard: () => void;
+}
+
+export interface SecurityTabProps {
+  // Called with the new key while it is shown but not copied, else with null
+  onUncopiedKeyChange?: (key: UncopiedKey | null) => void;
+}
+
+export const SecurityTab: React.FC<SecurityTabProps> = ({
+  onUncopiedKeyChange,
+}) => {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -37,8 +54,11 @@ export const SecurityTab: React.FC = () => {
   const [newKeyRole, setNewKeyRole] = useState<ApiKeyRole>("read_only");
   const [creatingKey, setCreatingKey] = useState(false);
   const [createdKey, setCreatedKey] = useState<CreatedApiKey | null>(null);
+  // Whether the key was ever copied; copiedKey only drives the brief "Copied"
+  const [createdKeyCopied, setCreatedKeyCopied] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [revokeTarget, setRevokeTarget] = useState<ApiKeyInfo | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const createdKeyInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -65,6 +85,15 @@ export const SecurityTab: React.FC = () => {
       loadApiKeys();
     }
   }, [authState, loadApiKeys]);
+
+  useEffect(() => {
+    if (!onUncopiedKeyChange || !createdKey || createdKeyCopied) return;
+    onUncopiedKeyChange({
+      name: createdKey.name,
+      discard: () => setCreatedKey(null),
+    });
+    return () => onUncopiedKeyChange(null);
+  }, [createdKey, createdKeyCopied, onUncopiedKeyChange]);
 
   const handleSave = async () => {
     setError(null);
@@ -127,6 +156,7 @@ export const SecurityTab: React.FC = () => {
     try {
       const created = await AuthAPI.createApiKey(trimmed, newKeyRole);
       setCreatedKey(created);
+      setCreatedKeyCopied(false);
       setCopiedKey(false);
       setCopyFailed(false);
       setNewKeyName("");
@@ -167,7 +197,10 @@ export const SecurityTab: React.FC = () => {
     }
     setCopyFailed(!copied);
     setCopiedKey(copied);
-    if (copied) setTimeout(() => setCopiedKey(false), 2000);
+    if (copied) {
+      setCreatedKeyCopied(true);
+      setTimeout(() => setCopiedKey(false), 2000);
+    }
   };
 
   const handleRevokeKey = async (id: string) => {
@@ -185,7 +218,13 @@ export const SecurityTab: React.FC = () => {
       void loadApiKeys();
     } finally {
       setRevokingId(null);
+      setRevokeTarget(null);
     }
+  };
+
+  const closeRevokeDialog = () => {
+    // The request can't be taken back once it is sent
+    if (!revokingId) setRevokeTarget(null);
   };
 
   const inputClass = settingInputClass;
@@ -349,6 +388,16 @@ export const SecurityTab: React.FC = () => {
                 aria-label="Newly created API key"
                 className={`${inputClass} font-mono text-xs`}
                 onFocus={(e) => e.currentTarget.select()}
+                onCopy={(e) => {
+                  // Copying the whole key by hand counts too
+                  const field = e.currentTarget;
+                  if (
+                    field.selectionStart === 0 &&
+                    field.selectionEnd === field.value.length
+                  ) {
+                    setCreatedKeyCopied(true);
+                  }
+                }}
               />
               <button
                 type="button"
@@ -470,7 +519,7 @@ export const SecurityTab: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleRevokeKey(apiKey.id)}
+                    onClick={() => setRevokeTarget(apiKey)}
                     disabled={revokingId === apiKey.id}
                     aria-label={`Revoke API key ${apiKey.name}`}
                     className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded border border-error/40 text-error hover:bg-error-bg/10 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors focus-ring"
@@ -484,6 +533,45 @@ export const SecurityTab: React.FC = () => {
           )}
         </div>
       </div>
+
+      {revokeTarget && (
+        <Modal
+          isOpen
+          onClose={closeRevokeDialog}
+          title="Revoke API key"
+          className="border border-divider-strong"
+        >
+          <ModalBody>
+            <p className="text-text mb-3">
+              Are you sure you want to revoke this API key?
+            </p>
+            <div className="rounded-md bg-surface-sunken p-3 text-text font-medium break-words">
+              {revokeTarget.name}
+            </div>
+            <p className="text-secondary text-sm mt-3">
+              It cannot be restored, and any script or app using it will stop
+              working immediately.
+            </p>
+          </ModalBody>
+          <ModalFooter>
+            {revokingId && <Spinner />}
+            <Button
+              variant="cancel"
+              onClick={closeRevokeDialog}
+              disabled={revokingId !== null}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => handleRevokeKey(revokeTarget.id)}
+              disabled={revokingId !== null}
+            >
+              {revokingId ? "Revoking..." : "Revoke API Key"}
+            </Button>
+          </ModalFooter>
+        </Modal>
+      )}
     </div>
   );
 };
