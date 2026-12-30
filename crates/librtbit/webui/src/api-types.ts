@@ -587,6 +587,8 @@ export interface RssNotificationBody {
 
 export interface RssSettings {
   rss_history_limit: number;
+  /** Combine RSS items from different feeds when their torrent or magnet hash matches. */
+  combine_duplicate_items?: boolean;
 }
 
 // Folder configuration

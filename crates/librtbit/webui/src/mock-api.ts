@@ -760,6 +760,11 @@ const mockRssSeriesMatches: Record<string, RssSeriesMatch[]> = {
 // Catch-up of this item always fails, so the demo and its tests show the error.
 const mockRssFailingItemId = "match-docs-1";
 
+let mockRssSettings = {
+  rss_history_limit: 500,
+  combine_duplicate_items: false,
+};
+
 let mockRssNotifications: RssNotificationTarget[] = [
   {
     id: "notif-1",
@@ -967,7 +972,17 @@ export const MockRssAPI = {
     );
   },
   testNotification: async (_id: string) => {},
-  getSettings: async () => ({ rss_history_limit: 500 }),
+  getSettings: async () => ({ ...mockRssSettings }),
+  setSettings: async (settings: {
+    rss_history_limit: number;
+    combine_duplicate_items?: boolean;
+  }) => {
+    mockRssSettings = {
+      rss_history_limit: settings.rss_history_limit,
+      combine_duplicate_items: !!settings.combine_duplicate_items,
+    };
+    return { ...mockRssSettings };
+  },
 };
 
 // Mock API implementation

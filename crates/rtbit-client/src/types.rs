@@ -1438,6 +1438,9 @@ pub struct RssRuleBody {
 pub struct RssSettings {
     /// Feed items the daemon keeps, 100 to 100000.
     pub rss_history_limit: usize,
+    /// Combine RSS items from different feeds when their torrent or magnet hash matches.
+    #[serde(default)]
+    pub combine_duplicate_items: bool,
 }
 
 /// `GET /indexarr/config`. The daemon never returns the API key itself.

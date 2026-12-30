@@ -14,6 +14,7 @@ import { AdvancedTab } from "./AdvancedTab";
 import { ProxyFilterTab } from "./ProxyFilterTab";
 import { SETTINGS } from "./settingsRegistry";
 import { APIContext } from "../../context";
+import { RssAPI } from "../../http-api";
 import { LimitsConfig, ErrorDetails } from "../../api-types";
 import { ErrorWithLabel } from "../../rtbit-web";
 import { Spinner } from "../Spinner";
@@ -41,6 +42,8 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
     max_active_total: null,
   });
   const [rssHistoryLimit, setRssHistoryLimit] = useState<number | null>(500);
+  const [combineDuplicateItems, setCombineDuplicateItems] = useState(false);
+  const [rssSettingsLoaded, setRssSettingsLoaded] = useState(false);
   const [downloadFolder, setDownloadFolder] = useState("");
   const [completedFolder, setCompletedFolder] = useState("");
   const [loading, setLoading] = useState(true);
@@ -54,11 +57,24 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
     if (isOpen) {
       setLoading(true);
       setError(null);
-      Promise.all([API.getLimits(), API.getFolders()])
-        .then(([limitsConfig, foldersConfig]) => {
+      Promise.all([
+        API.getLimits(),
+        API.getFolders(),
+        RssAPI.getSettings().catch(() => null),
+      ])
+        .then(([limitsConfig, foldersConfig, rssSettings]) => {
           setLimits(limitsConfig);
           setDownloadFolder(foldersConfig.download_folder);
           setCompletedFolder(foldersConfig.completed_folder ?? "");
+          if (rssSettings) {
+            setRssHistoryLimit(rssSettings.rss_history_limit);
+            setCombineDuplicateItems(
+              rssSettings.combine_duplicate_items ?? false,
+            );
+            setRssSettingsLoaded(true);
+          } else {
+            setRssSettingsLoaded(false);
+          }
         })
         .catch((e: ErrorDetails) => {
           setError({ text: "Error loading settings", details: e });
@@ -71,13 +87,22 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
     setSaving(true);
     setError(null);
     try {
-      await Promise.all([
+      const saves: Promise<unknown>[] = [
         API.setLimits(limits),
         API.setFolders({
           download_folder: downloadFolder,
           completed_folder: completedFolder || null,
         }),
-      ]);
+      ];
+      if (rssSettingsLoaded) {
+        saves.push(
+          RssAPI.setSettings({
+            rss_history_limit: rssHistoryLimit ?? 500,
+            combine_duplicate_items: combineDuplicateItems,
+          }),
+        );
+      }
+      await Promise.all(saves);
       onClose();
     } catch (e) {
       setError({ text: "Error saving settings", details: e as ErrorDetails });
@@ -222,6 +247,8 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
             <RSSTab
               rssHistoryLimit={rssHistoryLimit}
               onRssHistoryLimitChange={setRssHistoryLimit}
+              combineDuplicateItems={combineDuplicateItems}
+              onCombineDuplicateItemsChange={setCombineDuplicateItems}
             />
           ),
         },
