@@ -6,26 +6,28 @@ use std::time::Duration;
 
 // `allow`, not `expect`: only called from the `webui` feature block in `main`, so `dead_code` fires when that feature is off.
 #[allow(dead_code)]
-fn run_cmd(cwd: &Path, cmd: &str) -> anyhow::Result<()> {
+fn shell_command(cwd: &Path, cmd: &str) -> Command {
     #[cfg(target_os = "windows")]
     let (shell, shell_args) = ("powershell", ["-command"].as_slice());
     #[cfg(not(target_os = "windows"))]
     let (shell, shell_args) = ("sh", ["-c"].as_slice());
 
-    // Run "npm install" in the webui directory
-    let output = Command::new(shell)
-        .args(shell_args)
-        .arg(cmd)
-        .current_dir(cwd)
-        .output()
-        .with_context(|| {
-            format!(
-                "Failed to execute {} in {:?}. PATH: {:?}",
-                cmd,
-                cwd,
-                std::env::var("PATH").unwrap_or_default()
-            )
-        })?;
+    let mut command = Command::new(shell);
+    command.args(shell_args).arg(cmd).current_dir(cwd);
+    command
+}
+
+// `allow`, not `expect`: only called from the `webui` feature block in `main`, so `dead_code` fires when that feature is off.
+#[allow(dead_code)]
+fn run_cmd(cwd: &Path, cmd: &str) -> anyhow::Result<()> {
+    let output = shell_command(cwd, cmd).output().with_context(|| {
+        format!(
+            "Failed to execute {} in {:?}. PATH: {:?}",
+            cmd,
+            cwd,
+            std::env::var("PATH").unwrap_or_default()
+        )
+    })?;
 
     if !output.status.success() {
         bail!(
@@ -78,10 +80,10 @@ fn main() {
             webui_dir.join("package-lock.json").to_str().unwrap()
         );
 
-        // Skip `npm ci` only when `node_modules` matches the exact contents of
-        // `package.json` and `package-lock.json` from the previous successful
-        // `npm ci` (never relying on file mtimes, which checkouts, tarballs, and
-        // cache restores can preserve or equalize).
+        // Skip `npm ci` only when `node_modules` came from a successful `npm ci`
+        // with the same `package.json` and `package-lock.json` contents, host
+        // platform, Node and npm (never relying on file mtimes, which checkouts,
+        // tarballs, and cache restores can preserve or equalize).
         let stamp_contents = npm_ci_stamp_contents(webui_dir);
         if needs_npm_ci(webui_dir, stamp_contents.as_deref()) {
             // Registry connections can reset during slow cross-architecture
@@ -102,16 +104,40 @@ fn npm_ci_stamp_path(webui_dir: &Path) -> std::path::PathBuf {
     webui_dir.join("node_modules").join(".rtbit-npm-ci-stamp")
 }
 
+/// Everything that decides what `npm ci` installs, as length-prefixed fields.
+/// Packages with native code differ by platform and Node version, so the
+/// manifests alone do not identify a `node_modules` tree. `None` means an input
+/// is unknown and the existing tree must not be reused.
 #[cfg(feature = "webui")]
 fn npm_ci_stamp_contents(webui_dir: &Path) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    for name in ["package.json", "package-lock.json"] {
-        let bytes = std::fs::read(webui_dir.join(name)).ok()?;
-        let len = u64::try_from(bytes.len()).ok()?;
+    let host = std::env::var("HOST")
+        .unwrap_or_else(|_| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH));
+    let fields = [
+        host.into_bytes(),
+        tool_version(webui_dir, "node --version")?.into_bytes(),
+        tool_version(webui_dir, "npm --version")?.into_bytes(),
+        std::fs::read(webui_dir.join("package.json")).ok()?,
+        std::fs::read(webui_dir.join("package-lock.json")).ok()?,
+    ];
+    let mut out = b"rtbit-npm-ci-stamp-v2\0".to_vec();
+    for field in fields {
+        let len = u64::try_from(field.len()).ok()?;
         out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&bytes);
+        out.extend_from_slice(&field);
     }
     Some(out)
+}
+
+/// The trimmed output of a version command, run through the same shell as
+/// `npm ci` so both resolve the same executable (`npm` is a script on Windows).
+#[cfg(feature = "webui")]
+fn tool_version(cwd: &Path, cmd: &str) -> Option<String> {
+    let output = shell_command(cwd, cmd).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (!version.is_empty()).then_some(version)
 }
 
 #[cfg(feature = "webui")]
