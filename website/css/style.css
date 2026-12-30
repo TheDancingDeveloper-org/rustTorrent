@@ -1,5 +1,5 @@
 /* ==========================================================
-   rustTorrent — v3 redesign
+   rustTorrent — desktop
    Editorial/engineering aesthetic: hairline rules, mono
    accents, adaptive light & dark. No frameworks, no CDNs.
    ========================================================== */
@@ -168,7 +168,7 @@ code {
 /* --- Hero ------------------------------------------------- */
 
 .hero {
-    padding: 88px 0 72px;
+    padding: 64px 0;
     border-bottom: 1px solid var(--line);
 }
 
@@ -192,7 +192,7 @@ code {
 }
 
 .hero h1 {
-    font-size: clamp(2.4rem, 6vw, 4.2rem);
+    font-size: clamp(2.4rem, 5vw, 3.8rem);
     line-height: 1.05;
     letter-spacing: -0.03em;
     font-weight: 700;
@@ -239,129 +239,25 @@ code {
 
 .btn-ghost:hover { border-color: var(--accent); }
 
-.hero-meta {
-    margin-top: 26px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-}
-
-.hero-meta code {
-    padding: 0.4em 0.7em;
-    color: var(--ink-dim);
-}
-
-/* copy buttons */
-.copy {
-    font-family: var(--mono);
-    font-size: 0.72rem;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    background: none;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 4px 8px;
-    cursor: pointer;
-    transition: color 0.15s ease, border-color 0.15s ease;
-}
-
-.copy:hover {
-    color: var(--ink);
-    border-color: var(--line-strong);
-}
-
-.copy.copied {
-    color: var(--green);
-    border-color: var(--green);
-}
-
-/* --- Hero vignette ---------------------------------------- */
-
-.vignette {
-    margin-top: 56px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    overflow: hidden;
-    background: var(--bg-raised);
-}
-
-.vig-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--line);
-}
-
-.vig-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--line-strong);
-}
-
-.vig-url {
-    margin-left: 10px;
-    font-family: var(--mono);
-    font-size: 0.75rem;
-    color: var(--ink-faint);
-}
-
-.vig-rows {
-    padding: 6px 0;
-}
-
-.vig-row {
+.hero-grid {
     display: grid;
-    grid-template-columns: minmax(0, 2.2fr) minmax(0, 3fr) 3.2em 7.5em;
+    grid-template-columns: 2fr 3fr;
     align-items: center;
-    gap: 16px;
-    padding: 11px 18px;
-    font-family: var(--mono);
-    font-size: 0.82rem;
+    gap: 36px;
 }
 
-.vig-row + .vig-row { border-top: 1px solid var(--line); }
-
-.vig-name {
-    color: var(--ink);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.vig-track {
-    height: 5px;
-    border-radius: 3px;
-    background: var(--bg-alt);
-    overflow: hidden;
-}
-
-.vig-track span {
+.preview {
     display: block;
-    height: 100%;
-    border-radius: 3px;
-    background: var(--accent);
+    width: 100%;
+    height: auto;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 18px 44px #0003;
 }
 
-.vig-track .done { background: var(--green); }
-
-.vig-val {
-    color: var(--ink-dim);
-    text-align: right;
+@media (max-width: 900px) {
+    .hero-grid { grid-template-columns: 1fr; }
 }
-
-.vig-state {
-    text-align: right;
-    font-size: 0.75rem;
-    letter-spacing: 0.03em;
-}
-
-.is-down { color: var(--accent-ink); }
-.is-seed { color: var(--green); }
-.is-paused { color: var(--ink-faint); }
 
 /* --- Sections --------------------------------------------- */
 
@@ -410,7 +306,7 @@ code {
 .feat-n {
     font-family: var(--mono);
     font-size: 0.75rem;
-    color: var(--ink-faint);
+    color: var(--ink-dim);
 }
 
 .feat h3 {
@@ -425,61 +321,6 @@ code {
     font-size: 0.92rem;
     color: var(--ink-dim);
 }
-
-/* --- Tabs / code ------------------------------------------ */
-
-.tabs {
-    margin-top: 44px;
-    display: flex;
-    gap: 4px;
-    border-bottom: 1px solid var(--line);
-}
-
-.tab {
-    font-family: var(--mono);
-    font-size: 0.85rem;
-    color: var(--ink-dim);
-    background: none;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    padding: 10px 16px;
-    cursor: pointer;
-    margin-bottom: -1px;
-}
-
-.tab:hover { color: var(--ink); }
-
-.tab.active {
-    color: var(--ink);
-    border-bottom-color: var(--accent);
-}
-
-.pane { display: none; padding-top: 28px; }
-.pane.active { display: block; }
-
-.code {
-    position: relative;
-    background: var(--bg-raised);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    overflow-x: auto;
-}
-
-.code pre {
-    font-family: var(--mono);
-    font-size: 0.88rem;
-    line-height: 1.7;
-    padding: 20px 22px;
-    color: var(--ink);
-}
-
-.code .copy {
-    position: absolute;
-    top: 10px;
-    right: 10px;
-}
-
-.code-static pre { color: var(--ink-dim); }
 
 .pane-note {
     margin-top: 14px;
@@ -522,7 +363,7 @@ code {
 .dl-v {
     font-family: var(--mono);
     font-size: 0.78rem;
-    color: var(--ink-faint);
+    color: var(--ink-dim);
 }
 
 .alpha-note {
@@ -534,6 +375,16 @@ code {
     font-size: 0.9rem;
     color: var(--ink-dim);
     max-width: 56em;
+}
+
+.docker { margin-top: 24px; }
+.docker summary { cursor: pointer; color: var(--accent-ink); }
+.docker pre {
+    overflow-x: auto;
+    margin: 16px 0;
+    padding: 16px;
+    background: var(--bg-raised);
+    border-radius: 8px;
 }
 
 /* --- Split content ----------------------------------------- */
@@ -578,7 +429,7 @@ code {
 .footer-attr {
     margin-top: 10px;
     font-size: 0.85rem;
-    color: var(--ink-faint);
+    color: var(--ink-dim);
     max-width: 30em;
 }
 
@@ -601,7 +452,7 @@ code {
     font-size: 0.72rem;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    color: var(--ink-faint);
+    color: var(--ink-dim);
 }
 
 /* --- Responsive -------------------------------------------- */
@@ -647,10 +498,4 @@ code {
     .feat-grid { grid-template-columns: 1fr; }
     .dl-row { grid-template-columns: 1fr; }
     .footer-grid { grid-template-columns: 1fr; gap: 28px; }
-
-    .vig-row {
-        grid-template-columns: minmax(0, 1fr) 3.2em;
-    }
-
-    .vig-track, .vig-state { display: none; }
 }

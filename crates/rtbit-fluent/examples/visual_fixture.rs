@@ -28,6 +28,7 @@ const SCREENS: &[&str] = &[
     "main-populated",
     "detail",
     "add-dialog",
+    "remove-dialog",
     "settings",
     "rss",
 ];
@@ -319,7 +320,7 @@ fn main() {
             "connect" => {
                 WindowTitle::set_status(cx, Connection::Disconnected.label());
             }
-            "main-empty" | "main-populated" | "detail" | "add-dialog" => {
+            "main-empty" | "main-populated" | "detail" | "add-dialog" | "remove-dialog" => {
                 shell.update(cx, |s, cx| {
                     s.set_connection(Connection::Connected, cx);
                     s.select_screen("torrents", cx);
@@ -359,7 +360,7 @@ fn main() {
             for _ in 0..200 {
                 let loaded = cx.update(|cx| match wait_screen.as_str() {
                     "connect" => true,
-                    "main-empty" | "main-populated" | "detail" | "add-dialog" => {
+                    "main-empty" | "main-populated" | "detail" | "add-dialog" | "remove-dialog" => {
                         wait_main.read(cx).is_loaded()
                     }
                     "settings" => {
@@ -383,14 +384,19 @@ fn main() {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
-            } else if wait_screen == "add-dialog" {
-                cx.update(|cx| {
-                    wait_shell.update(cx, |s, cx| s.run_command(Command::AddFile, cx));
-                });
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
             } else {
+                if wait_screen == "add-dialog" {
+                    cx.update(|cx| {
+                        wait_shell.update(cx, |s, cx| s.run_command(Command::AddFile, cx));
+                    });
+                } else if wait_screen == "remove-dialog" {
+                    cx.update(|cx| {
+                        wait_main.update(cx, |m, cx| {
+                            m.run(MainCommand::SelectAll, cx);
+                            m.run(MainCommand::Delete, cx);
+                        });
+                    });
+                }
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
@@ -423,6 +429,8 @@ fn main() {
                     "rss_item_count": wait_shell.read(cx).rss_item_count(cx),
                     "detail_open": wait_main.read(cx).detail_open(),
                     "add_open": wait_main.read(cx).add_open(),
+                    "remove_open": wait_main.read(cx).delete_pending(),
+                    "marked_count": wait_main.read(cx).marked_count(),
                 })
             });
 
