@@ -10,10 +10,58 @@ export function normalizeRssSearchQuery(query: string): string {
   return query.trim().toLowerCase();
 }
 
+const MAX_REGEX_LENGTH = 128;
+const MAX_CACHED_QUERIES = 50;
+
 interface FilterTerm {
   exclude: boolean;
   regex: RegExp | null;
   text: string;
+}
+
+const parsedQueryCache = new Map<string, FilterTerm[]>();
+
+function hasNestedQuantifier(pattern: string): boolean {
+  // Reject groups that contain a quantifier (+, *, {) and are themselves
+  // repeated by a quantifier (+, *, {), preventing catastrophic backtracking
+  // from patterns like /(a+)+/ or /(.*)+/.
+  const stack: boolean[] = [];
+  let inCharClass = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      continue;
+    }
+    if (ch === "(") {
+      stack.push(false);
+      continue;
+    }
+    if (ch === ")") {
+      const hadQuantifier = stack.pop() ?? false;
+      const next = pattern[i + 1];
+      const isRepeated = next === "+" || next === "*" || next === "{";
+      if (hadQuantifier && isRepeated) {
+        return true;
+      }
+      if ((hadQuantifier || isRepeated) && stack.length > 0) {
+        stack[stack.length - 1] = true;
+      }
+      continue;
+    }
+    if ((ch === "+" || ch === "*" || ch === "{") && stack.length > 0) {
+      stack[stack.length - 1] = true;
+    }
+  }
+  return false;
 }
 
 function tokenizeQuery(raw: string): string[] {
@@ -61,7 +109,14 @@ function tokenizeQuery(raw: string): string[] {
         i++;
         continue;
       }
-      if (ch === '"' || ch === "'") {
+      // Only treat quotes as delimiters at the start of a token (or after leading '-')
+      // and only when a matching closing quote exists later in the query, so ordinary
+      // apostrophes like "JoJo's" or "don't" remain literal text.
+      if (
+        (ch === '"' || ch === "'") &&
+        (token === "" || token === "-") &&
+        trimmed.indexOf(ch, i + 1) !== -1
+      ) {
         inQuote = ch;
         i++;
         continue;
@@ -75,6 +130,9 @@ function tokenizeQuery(raw: string): string[] {
 }
 
 function parseFilterTerms(query: string): FilterTerm[] {
+  const cached = parsedQueryCache.get(query);
+  if (cached) return cached;
+
   const terms: FilterTerm[] = [];
   for (const rawToken of tokenizeQuery(query)) {
     let exclude = false;
@@ -89,19 +147,22 @@ function parseFilterTerms(query: string): FilterTerm[] {
     const regexMatch = body.match(/^\/(.+)\/([dgimsuvy]*)$/);
     if (regexMatch) {
       const [, pattern, rawFlags] = regexMatch;
-      // Default to case-insensitive and strip sticky/global flags so .test() is stateless.
-      const flags = rawFlags.replace(/[gy]/g, "").includes("i")
-        ? rawFlags.replace(/[gy]/g, "")
-        : `${rawFlags.replace(/[gy]/g, "")}i`;
-      try {
-        terms.push({
-          exclude,
-          regex: new RegExp(pattern, flags),
-          text: body.toLowerCase(),
-        });
-        continue;
-      } catch {
-        // Invalid regex falls back to literal substring matching.
+      if (pattern.length <= MAX_REGEX_LENGTH && !hasNestedQuantifier(pattern)) {
+        // Default to case-insensitive and strip sticky/global flags so .test() is stateless.
+        const strippedFlags = rawFlags.replace(/[gy]/g, "");
+        const flags = strippedFlags.includes("i")
+          ? strippedFlags
+          : `${strippedFlags}i`;
+        try {
+          terms.push({
+            exclude,
+            regex: new RegExp(pattern, flags),
+            text: body.toLowerCase(),
+          });
+          continue;
+        } catch {
+          // Invalid regex falls back to literal substring matching.
+        }
       }
     }
 
@@ -110,6 +171,14 @@ function parseFilterTerms(query: string): FilterTerm[] {
       terms.push({ exclude, regex: null, text: lower });
     }
   }
+
+  if (parsedQueryCache.size >= MAX_CACHED_QUERIES) {
+    const oldestKey = parsedQueryCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      parsedQueryCache.delete(oldestKey);
+    }
+  }
+  parsedQueryCache.set(query, terms);
   return terms;
 }
 
@@ -125,13 +194,23 @@ function termMatchesAnyField(
   return lowerFields.some((field) => field.includes(term.text));
 }
 
-function matchesAnyField(
+function matchesSubstring(
   fields: (string | null | undefined)[],
+  normalizedQuery: string,
+): boolean {
+  if (!normalizedQuery) return true;
+  return fields.some((field) =>
+    (field ?? "").toLowerCase().includes(normalizedQuery),
+  );
+}
+
+export function matchesRssItemSearch(
+  item: Pick<RssItem, "title" | "feed_name">,
   query: string,
 ): boolean {
   const terms = parseFilterTerms(query);
   if (terms.length === 0) return true;
-  const rawFields = fields.map((field) => field ?? "");
+  const rawFields = [item.title ?? "", item.feed_name ?? ""];
   const lowerFields = rawFields.map((field) => field.toLowerCase());
   return terms.every((term) => {
     const matched = termMatchesAnyField(lowerFields, rawFields, term);
@@ -139,27 +218,23 @@ function matchesAnyField(
   });
 }
 
-export function matchesRssItemSearch(
-  item: Pick<RssItem, "title" | "feed_name">,
-  query: string,
-): boolean {
-  return matchesAnyField([item.title, item.feed_name], query);
-}
-
 export function matchesRssFeedSearch(
   feed: Pick<RssFeedConfig, "name" | "url" | "category">,
   query: string,
 ): boolean {
-  return matchesAnyField([feed.name, feed.url, feed.category], query);
+  return matchesSubstring(
+    [feed.name, feed.url, feed.category],
+    normalizeRssSearchQuery(query),
+  );
 }
 
 export function matchesRssRuleSearch(
   rule: Pick<RssRule, "name" | "match_regex" | "feed_names" | "category">,
   query: string,
 ): boolean {
-  return matchesAnyField(
+  return matchesSubstring(
     [rule.name, rule.match_regex, rule.category, ...rule.feed_names],
-    query,
+    normalizeRssSearchQuery(query),
   );
 }
 
@@ -170,7 +245,7 @@ export function matchesRssSeriesSearch(
   >,
   query: string,
 ): boolean {
-  return matchesAnyField(
+  return matchesSubstring(
     [
       series.name,
       series.quality,
@@ -178,7 +253,7 @@ export function matchesRssSeriesSearch(
       series.category,
       ...series.feed_names,
     ],
-    query,
+    normalizeRssSearchQuery(query),
   );
 }
 
@@ -187,5 +262,8 @@ export function matchesRssNotificationSearch(
   summary: string,
   query: string,
 ): boolean {
-  return matchesAnyField([target.name, target.kind, summary], query);
+  return matchesSubstring(
+    [target.name, target.kind, summary],
+    normalizeRssSearchQuery(query),
+  );
 }
