@@ -5,7 +5,7 @@ import { GeneralTab } from "./GeneralTab";
 import { ConnectionTab } from "./ConnectionTab";
 import { DHTTab } from "./DHTTab";
 import { HttpApiTab } from "./HttpApiTab";
-import { SecurityTab } from "./SecurityTab";
+import { SecurityTab, type UncopiedKey } from "./SecurityTab";
 import { BehaviourTab } from "./BehaviourTab";
 import { RSSTab } from "./RSSTab";
 import { FoldersTab } from "./FoldersTab";
@@ -46,6 +46,7 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<ErrorWithLabel | null>(null);
+  const [uncopiedKey, setUncopiedKey] = useState<UncopiedKey | null>(null);
 
   const API = useContext(APIContext);
 
@@ -103,6 +104,20 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
       onClose={onClose}
       title="Settings"
       settings={SETTINGS}
+      leaveGuard={
+        uncopiedKey && {
+          tabId: "security",
+          title: "API key not copied",
+          message: (
+            <>
+              API key &ldquo;{uncopiedKey.name}&rdquo; has not been copied and
+              will not be shown again.
+            </>
+          ),
+          confirmText: "Discard Key",
+          onLeave: uncopiedKey.discard,
+        }
+      }
       tabs={[
         {
           id: "general",
@@ -183,7 +198,7 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
         {
           id: "security",
           label: "Security",
-          content: <SecurityTab />,
+          content: <SecurityTab onUncopiedKeyChange={setUncopiedKey} />,
         },
         {
           id: "http-api",

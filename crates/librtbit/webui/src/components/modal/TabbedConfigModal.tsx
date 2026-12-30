@@ -23,6 +23,17 @@ export interface ConfigTab {
   content: ReactNode;
 }
 
+// Something on one tab would be lost by leaving it: ask before switching to
+// another tab, closing or saving.
+export interface LeaveGuard {
+  tabId: string;
+  title: string;
+  message: ReactNode;
+  confirmText: string;
+  // Called when the user leaves anyway, before the switch, close or save
+  onLeave: () => void;
+}
+
 export interface TabbedConfigModalProps {
   isOpen: boolean;
   onClose?: () => void;
@@ -37,6 +48,7 @@ export interface TabbedConfigModalProps {
   showResetButton?: boolean;
   isSaving?: boolean;
   error?: ErrorWithLabel | null;
+  leaveGuard?: LeaveGuard | null;
 }
 
 export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
@@ -52,11 +64,16 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
   showResetButton = false,
   isSaving = false,
   error,
+  leaveGuard,
 }) => {
   const [currentTab, setCurrentTab] = useState(initialTab || tabs[0]?.id);
   const [query, setQuery] = useState("");
   // Set by a search result; the field is focused once its tab is showing
   const [focusSettingId, setFocusSettingId] = useState<string | null>(null);
+  // What the user was doing when the leave guard stopped them
+  const [pendingLeave, setPendingLeave] = useState<{
+    proceed: () => void;
+  } | null>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const tabIdPrefix = useId();
   const hasTabs = tabs.length > 1;
@@ -65,17 +82,44 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
   const matches = matchSettings(settings, tabs, query);
   const matchedTabIds = new Set<string>(matches.map((s) => s.tab));
   const visibleTabs = searching
-    ? tabs.filter((tab) => matchedTabIds.has(tab.id))
+    ? tabs.filter(
+        // Searching must not hide the guarded tab either
+        (tab) => matchedTabIds.has(tab.id) || tab.id === leaveGuard?.tabId,
+      )
     : tabs;
   const activeTab = visibleTabs.some((tab) => tab.id === currentTab)
     ? currentTab
     : visibleTabs[0]?.id;
 
-  const jumpTo = (setting: SettingDefinition) => {
-    setCurrentTab(setting.tab);
-    setFocusSettingId(setting.id);
-    setQuery("");
+  const guarded = (proceed: () => void) => {
+    if (leaveGuard) setPendingLeave({ proceed });
+    else proceed();
   };
+
+  const guardedTabChange = (tabId: string, proceed: () => void) => {
+    if (tabId === leaveGuard?.tabId) proceed();
+    else guarded(proceed);
+  };
+
+  const goBack = () => {
+    setPendingLeave(null);
+    if (leaveGuard) setCurrentTab(leaveGuard.tabId);
+  };
+
+  const leaveAnyway = () => {
+    setPendingLeave(null);
+    leaveGuard?.onLeave();
+    pendingLeave?.proceed();
+  };
+
+  const requestClose = onClose && (() => guarded(onClose));
+
+  const jumpTo = (setting: SettingDefinition) =>
+    guardedTabChange(setting.tab, () => {
+      setCurrentTab(setting.tab);
+      setFocusSettingId(setting.id);
+      setQuery("");
+    });
 
   useEffect(() => {
     if (!focusSettingId) return;
@@ -91,7 +135,7 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={requestClose}
       title={title}
       className="sm:my-4! sm:max-w-[min(80rem,calc(100vw-2rem))]"
     >
@@ -147,7 +191,9 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
                   id={tab.id}
                   label={tab.label}
                   active={tab.id === activeTab}
-                  onClick={() => setCurrentTab(tab.id)}
+                  onClick={() =>
+                    guardedTabChange(tab.id, () => setCurrentTab(tab.id))
+                  }
                 />
               ))}
             </TabList>
@@ -176,8 +222,8 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
         </div>
       </ModalBody>
       <ModalFooter>
-        {onClose && (
-          <Button variant="cancel" onClick={onClose}>
+        {requestClose && (
+          <Button variant="cancel" onClick={requestClose}>
             Cancel
           </Button>
         )}
@@ -186,10 +232,34 @@ export const TabbedConfigModal: React.FC<TabbedConfigModalProps> = ({
             Reset to defaults
           </Button>
         )}
-        <Button variant="primary" onClick={onSave} disabled={isSaving}>
+        <Button
+          variant="primary"
+          onClick={() => guarded(onSave)}
+          disabled={isSaving}
+        >
           {saveButtonText}
         </Button>
       </ModalFooter>
+      {leaveGuard && pendingLeave && (
+        <Modal
+          isOpen
+          onClose={goBack}
+          title={leaveGuard.title}
+          className="border border-divider-strong"
+        >
+          <ModalBody>
+            <p className="text-text break-words">{leaveGuard.message}</p>
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="cancel" onClick={goBack}>
+              Go Back
+            </Button>
+            <Button variant="danger" onClick={leaveAnyway}>
+              {leaveGuard.confirmText}
+            </Button>
+          </ModalFooter>
+        </Modal>
+      )}
     </Modal>
   );
 };
