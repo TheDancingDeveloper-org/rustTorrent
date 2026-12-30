@@ -165,7 +165,9 @@ jobs:
           # CycloneDX SBOM of the rtbit crate graph, built with the release
           # features. Its rtbit-* name puts it under SHA256SUMS, the
           # provenance attestation and the cosign signature.
-          cargo install --locked cargo-cyclonedx --version 0.5.7 --root "$RUNNER_TEMP/cyclonedx"
+          if [ ! -x "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" ]; then
+            cargo install --locked cargo-cyclonedx --version 0.5.7 --root "$RUNNER_TEMP/cyclonedx"
+          fi
           "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" cyclonedx \
             --manifest-path crates/rtbit/Cargo.toml \
             --no-default-features --features default-tls,webui \
