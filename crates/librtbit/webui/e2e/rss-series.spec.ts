@@ -170,6 +170,33 @@ tasks:
           .filter({ visible: true }),
       ).toBeVisible();
     });
+
+    test("batch adds multiple series using commas", async ({ page }) => {
+      await openRss(page, /^Series/);
+      await page.getByRole("button", { name: "Add Series" }).click();
+      await expect(
+        page.getByRole("heading", { name: "Add Series" }),
+      ).toBeVisible();
+
+      await page.getByLabel("Show Name").fill("Andor, Silo, andor, ,");
+      const saveBtn = page.getByRole("button", { name: "Save (2)" });
+      await expect(saveBtn).toBeVisible();
+      await saveBtn.click();
+
+      await expect(
+        page.getByRole("heading", { name: "Add Series" }),
+      ).toBeHidden();
+      await expect(
+        page
+          .getByRole("button", { name: "Andor", exact: true })
+          .filter({ visible: true }),
+      ).toBeVisible();
+      await expect(
+        page
+          .getByRole("button", { name: "Silo", exact: true })
+          .filter({ visible: true }),
+      ).toBeVisible();
+    });
   });
 }
 

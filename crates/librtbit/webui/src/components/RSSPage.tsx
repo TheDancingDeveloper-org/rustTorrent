@@ -22,6 +22,7 @@ import {
   formatDirSuggestion,
   loadSeriesDefaults,
   parentDirForAutocomplete,
+  parseSeriesNames,
   saveSeriesDefaults,
 } from "../helper/rssSeriesPrefs";
 import { useRssStore } from "../stores/rssStore";
@@ -756,43 +757,93 @@ const SeriesModal: React.FC<{
     ...new Set([...feedNames, ...(series?.feed_names ?? [])]),
   ];
 
+  const parsedNames = series ? [] : parseSeriesNames(name);
+
   const handleSave = async () => {
-    if (!name.trim()) {
+    const trimmedQuality = quality.trim();
+    const trimmedGroup = releaseGroup.trim();
+    const trimmedDest = destinationPath.trim();
+    const sharedBody = {
+      quality: trimmedQuality || null,
+      release_group: trimmedGroup || null,
+      feed_names: selectedFeeds,
+      category: category.trim() || null,
+      destination_path: trimmedDest || null,
+      enabled,
+    };
+
+    if (series) {
+      const trimmedName = name.trim();
+      if (!trimmedName) {
+        setError("Show name is required");
+        return;
+      }
+      setSaving(true);
+      setError(null);
+      try {
+        await RssAPI.updateSeries(series.id, {
+          ...sharedBody,
+          name: trimmedName,
+        });
+        saveSeriesDefaults({
+          quality: trimmedQuality,
+          releaseGroup: trimmedGroup,
+          destinationPath: trimmedDest,
+        });
+        onSaved();
+        onClose();
+      } catch (e: any) {
+        setError(e?.text || e?.message || "Failed to save series");
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
+    if (parsedNames.length === 0) {
       setError("Show name is required");
       return;
     }
     setSaving(true);
     setError(null);
-    try {
-      const trimmedQuality = quality.trim();
-      const trimmedGroup = releaseGroup.trim();
-      const trimmedDest = destinationPath.trim();
-      const body = {
-        name: name.trim(),
-        quality: trimmedQuality || null,
-        release_group: trimmedGroup || null,
-        feed_names: selectedFeeds,
-        category: category.trim() || null,
-        destination_path: trimmedDest || null,
-        enabled,
-      };
-      if (series) {
-        await RssAPI.updateSeries(series.id, body);
-      } else {
-        await RssAPI.addSeries(body);
+    let addedCount = 0;
+    const failedNames: string[] = [];
+    const failures: string[] = [];
+    for (const showName of parsedNames) {
+      try {
+        await RssAPI.addSeries({
+          ...sharedBody,
+          name: showName,
+        });
+        addedCount++;
+      } catch (e: any) {
+        failedNames.push(showName);
+        failures.push(
+          `${showName}: ${e?.text || e?.message || "Failed to save series"}`,
+        );
       }
+    }
+    setSaving(false);
+    if (addedCount > 0) {
       saveSeriesDefaults({
         quality: trimmedQuality,
         releaseGroup: trimmedGroup,
         destinationPath: trimmedDest,
       });
       onSaved();
-      onClose();
-    } catch (e: any) {
-      setError(e?.text || e?.message || "Failed to save series");
-    } finally {
-      setSaving(false);
     }
+    if (failures.length > 0) {
+      if (parsedNames.length === 1) {
+        setError(failures[0].replace(/^[^:]+:\s*/, ""));
+      } else {
+        setName(failedNames.join(", "));
+        setError(
+          `Added ${addedCount} series; ${failures.length} failed:\n${failures.join("\n")}`,
+        );
+      }
+      return;
+    }
+    onClose();
   };
 
   return (
@@ -805,7 +856,7 @@ const SeriesModal: React.FC<{
         </div>
         <div className="px-4 py-3 space-y-3">
           {error && (
-            <div className={errorCls} role="alert">
+            <div className={`${errorCls} whitespace-pre-line`} role="alert">
               {error}
             </div>
           )}
@@ -818,7 +869,13 @@ const SeriesModal: React.FC<{
               className={inputCls}
               value={name}
               onChange={(e) => setName(e.target.value)}
+              placeholder={series ? undefined : "e.g. Show One, Show Two"}
             />
+            {!series && (
+              <p className="text-[11px] text-tertiary mt-1">
+                Separate multiple show names with commas to add them in batch.
+              </p>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -969,7 +1026,11 @@ const SeriesModal: React.FC<{
             disabled={saving}
             className="px-3 py-1.5 text-sm text-white bg-primary hover:bg-primary/90 rounded disabled:opacity-50 cursor-pointer"
           >
-            {saving ? "Saving..." : "Save"}
+            {saving
+              ? "Saving..."
+              : !series && parsedNames.length > 1
+                ? `Save (${parsedNames.length})`
+                : "Save"}
           </button>
         </div>
       </div>

@@ -126,3 +126,22 @@ export function formatDirSuggestion(dirPath: string): string {
   const sep = trimmed.includes("\\") && !trimmed.includes("/") ? "\\" : "/";
   return `${trimmed}${sep}`;
 }
+
+/**
+ * Split a comma-separated show name input into trimmed, unique (case-insensitive)
+ * non-empty series names while preserving the first occurrence's casing and order.
+ */
+export function parseSeriesNames(input: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of input.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
