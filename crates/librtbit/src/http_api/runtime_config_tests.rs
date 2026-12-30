@@ -231,6 +231,7 @@ async fn read_only_mode_does_not_route_the_rss_series_and_notification_writes() 
             release_group: None,
             feed_names: vec![],
             category: None,
+            destination_path: None,
             enabled: true,
             latest_season: None,
             latest_episode: None,

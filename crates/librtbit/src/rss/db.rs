@@ -287,6 +287,22 @@ impl RssDatabase {
             tx.commit()?;
         }
 
+        // Per-series destination path override.
+        if version < 8 {
+            info!("Applying RSS database migration v8");
+            let tx = self.conn.unchecked_transaction()?;
+            let has_destination_path: bool = tx.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('rss_series') WHERE name = 'destination_path'",
+                [],
+                |row| row.get::<_, i64>(0).map(|n| n > 0),
+            )?;
+            if !has_destination_path {
+                tx.execute_batch("ALTER TABLE rss_series ADD COLUMN destination_path TEXT;")?;
+            }
+            tx.execute_batch("UPDATE schema_version SET version = 8;")?;
+            tx.commit()?;
+        }
+
         Ok(())
     }
 
@@ -766,8 +782,8 @@ impl RssDatabase {
     pub fn rss_series_insert(&self, series: &RssSeries) -> anyhow::Result<()> {
         let feed_names_str = series.feed_names.join(",");
         self.conn.execute(
-            "INSERT INTO rss_series (id, name, quality, release_group, feed_names, category, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO rss_series (id, name, quality, release_group, feed_names, category, destination_path, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 series.id,
                 series.name,
@@ -775,6 +791,7 @@ impl RssDatabase {
                 series.release_group,
                 feed_names_str,
                 series.category,
+                series.destination_path,
                 series.enabled as i32,
             ],
         )?;
@@ -785,7 +802,7 @@ impl RssDatabase {
     /// and total recorded episode count.
     pub fn rss_series_list(&self) -> anyhow::Result<Vec<RssSeries>> {
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.name, s.quality, s.release_group, s.feed_names, s.category, s.enabled,
+            "SELECT s.id, s.name, s.quality, s.release_group, s.feed_names, s.category, s.destination_path, s.enabled,
                     (SELECT season FROM rss_series_episodes e WHERE e.series_id = s.id
                      ORDER BY season DESC, episode DESC LIMIT 1),
                     (SELECT episode FROM rss_series_episodes e WHERE e.series_id = s.id
@@ -808,14 +825,15 @@ impl RssDatabase {
                     release_group: row.get(3)?,
                     feed_names,
                     category: row.get(5)?,
-                    enabled: row.get::<_, i32>(6)? != 0,
+                    destination_path: row.get(6)?,
+                    enabled: row.get::<_, i32>(7)? != 0,
                     latest_season: row
-                        .get::<_, Option<i64>>(7)?
-                        .and_then(|v| u32::try_from(v).ok()),
-                    latest_episode: row
                         .get::<_, Option<i64>>(8)?
                         .and_then(|v| u32::try_from(v).ok()),
-                    episode_count: usize::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
+                    latest_episode: row
+                        .get::<_, Option<i64>>(9)?
+                        .and_then(|v| u32::try_from(v).ok()),
+                    episode_count: usize::try_from(row.get::<_, i64>(10)?).unwrap_or(0),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -827,7 +845,7 @@ impl RssDatabase {
         let feed_names_str = series.feed_names.join(",");
         self.conn.execute(
             "UPDATE rss_series SET name=?2, quality=?3, release_group=?4, feed_names=?5,
-             category=?6, enabled=?7 WHERE id=?1",
+             category=?6, destination_path=?7, enabled=?8 WHERE id=?1",
             params![
                 series.id,
                 series.name,
@@ -835,6 +853,7 @@ impl RssDatabase {
                 series.release_group,
                 feed_names_str,
                 series.category,
+                series.destination_path,
                 series.enabled as i32,
             ],
         )?;
@@ -1349,7 +1368,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 7, "later migrations run too");
+        assert_eq!(version, 8, "later migrations run too");
         assert!(db.rule_episodes_list("any", 10).unwrap().is_empty());
         drop(db);
         RssDatabase::open(&path).unwrap();
@@ -1450,6 +1469,7 @@ mod tests {
             release_group: None,
             feed_names: vec!["only".into()],
             category: None,
+            destination_path: None,
             enabled: true,
             latest_season: None,
             latest_episode: None,
@@ -1503,6 +1523,7 @@ mod tests {
             release_group: None,
             feed_names: vec!["old-feed".into(), "keep-feed".into()],
             category: None,
+            destination_path: None,
             enabled: true,
             latest_season: None,
             latest_episode: None,
@@ -1546,5 +1567,40 @@ mod tests {
             [5, 4, 3]
         );
         assert_eq!(db.rule_episodes_list("b", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn series_destination_path_persists_and_survives_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rss.db");
+        let db = RssDatabase::open(&path).unwrap();
+        let mut s = RssSeries {
+            id: "s1".into(),
+            name: "Severance".into(),
+            quality: Some("1080p".into()),
+            release_group: Some("FLUX".into()),
+            feed_names: vec!["tv".into()],
+            category: Some("tv".into()),
+            destination_path: Some("/path/to/tv/show/season {season}/".into()),
+            enabled: true,
+            latest_season: None,
+            latest_episode: None,
+            episode_count: 0,
+        };
+        db.rss_series_insert(&s).unwrap();
+        assert_eq!(
+            db.rss_series_list().unwrap()[0].destination_path.as_deref(),
+            Some("/path/to/tv/show/season {season}/")
+        );
+
+        s.destination_path = Some("/path/to/anime/show/season 1".into());
+        db.rss_series_update(&s).unwrap();
+        drop(db);
+
+        let db = RssDatabase::open(&path).unwrap();
+        assert_eq!(
+            db.rss_series_list().unwrap()[0].destination_path.as_deref(),
+            Some("/path/to/anime/show/season 1")
+        );
     }
 }

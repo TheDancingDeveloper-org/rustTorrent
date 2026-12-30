@@ -819,6 +819,7 @@ export const MockRssAPI = {
     release_group: string | null;
     feed_names: string[];
     category: string | null;
+    destination_path: string | null;
     enabled: boolean;
   }) => {
     mockRssSeries = [
@@ -840,6 +841,7 @@ export const MockRssAPI = {
       release_group: string | null;
       feed_names: string[];
       category: string | null;
+      destination_path: string | null;
       enabled: boolean;
     },
   ) => {
@@ -1417,16 +1419,20 @@ export const MockAPI: RtbitAPI & { getVersion: () => Promise<string> } = {
     can_save: true,
   }),
   setNetworkConfig: async () => {},
-  browseDirectory: async (path?: string) => ({
-    current: path ?? "/",
-    parent:
-      path && path !== "/"
-        ? path.split("/").slice(0, -1).join("/") || "/"
-        : null,
-    entries: [
-      { name: "downloads", path: (path ?? "/") + "/downloads", is_dir: true },
-      { name: "completed", path: (path ?? "/") + "/completed", is_dir: true },
-      { name: "media", path: (path ?? "/") + "/media", is_dir: true },
-    ],
-  }),
+  browseDirectory: async (path?: string) => {
+    const current = path ?? "/";
+    const base = current === "/" ? "" : current.replace(/\/+$/, "");
+    return {
+      current,
+      parent:
+        current !== "/"
+          ? current.split("/").slice(0, -1).join("/") || "/"
+          : null,
+      entries: [
+        { name: "downloads", path: `${base}/downloads`, is_dir: true },
+        { name: "completed", path: `${base}/completed`, is_dir: true },
+        { name: "media", path: `${base}/media`, is_dir: true },
+      ],
+    };
+  },
 };
