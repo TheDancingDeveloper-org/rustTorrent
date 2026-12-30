@@ -78,13 +78,19 @@ fn main() {
             webui_dir.join("package-lock.json").to_str().unwrap()
         );
 
-        // Skip `npm ci` when `node_modules` is already up to date with the
-        // lockfile and manifest (e.g. repeated local builds after editing `webui/src`).
-        if needs_npm_ci(webui_dir) {
+        // Skip `npm ci` only when `node_modules` matches the exact contents of
+        // `package.json` and `package-lock.json` from the previous successful
+        // `npm ci` (never relying on file mtimes, which checkouts, tarballs, and
+        // cache restores can preserve or equalize).
+        let stamp_contents = npm_ci_stamp_contents(webui_dir);
+        if needs_npm_ci(webui_dir, stamp_contents.as_deref()) {
             // Registry connections can reset during slow cross-architecture
             // container builds. Retry only the network-dependent install step;
             // keep the deterministic build command fail-fast.
             run_cmd_with_retry(webui_dir, "npm ci --no-audit --no-fund", 3).unwrap();
+            if let Some(bytes) = stamp_contents {
+                std::fs::write(npm_ci_stamp_path(webui_dir), bytes).unwrap();
+            }
         }
         run_cmd(webui_dir, "npm run build").unwrap();
         write_asset_manifest(&webui_dir.join("dist")).unwrap();
@@ -92,21 +98,38 @@ fn main() {
 }
 
 #[cfg(feature = "webui")]
-fn needs_npm_ci(webui_dir: &Path) -> bool {
-    let installed_lock = webui_dir.join("node_modules").join(".package-lock.json");
-    let Ok(installed_time) = std::fs::metadata(installed_lock).and_then(|m| m.modified()) else {
+fn npm_ci_stamp_path(webui_dir: &Path) -> std::path::PathBuf {
+    webui_dir.join("node_modules").join(".rtbit-npm-ci-stamp")
+}
+
+#[cfg(feature = "webui")]
+fn npm_ci_stamp_contents(webui_dir: &Path) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    for name in ["package.json", "package-lock.json"] {
+        let bytes = std::fs::read(webui_dir.join(name)).ok()?;
+        let len = u64::try_from(bytes.len()).ok()?;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&bytes);
+    }
+    Some(out)
+}
+
+#[cfg(feature = "webui")]
+fn needs_npm_ci(webui_dir: &Path, expected_stamp: Option<&[u8]>) -> bool {
+    let Some(expected) = expected_stamp else {
         return true;
     };
-    for name in ["package.json", "package-lock.json"] {
-        let Ok(input_time) = std::fs::metadata(webui_dir.join(name)).and_then(|m| m.modified())
-        else {
-            return true;
-        };
-        if installed_time < input_time {
-            return true;
-        }
+    if !webui_dir
+        .join("node_modules")
+        .join(".package-lock.json")
+        .is_file()
+    {
+        return true;
     }
-    false
+    match std::fs::read(npm_ci_stamp_path(webui_dir)) {
+        Ok(actual) => actual != expected,
+        Err(_) => true,
+    }
 }
 
 /// Emit `$OUT_DIR/webui_assets.rs`: every file under `dist/` (entry files,
