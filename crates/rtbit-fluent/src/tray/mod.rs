@@ -4,9 +4,9 @@
 //!
 //! gpui has no tray API, so this module wraps a small crate per platform and exposes only
 //! [`Tray::spawn`] and [`Tray::poll`]:
-//! - Linux: `ksni` 0.3.8 (StatusNotifierItem over D-Bus, no GTK). Desktops without a tray host
+//! - Linux: `ksni` 0.4.0 (StatusNotifierItem over D-Bus, no GTK). Desktops without a tray host
 //!   still accept it; the icon simply does not show.
-//! - Windows: `tray-icon` 0.28.0 (Shell_NotifyIcon), created on the UI thread, whose message
+//! - Windows: `tray-icon` 0.29.0 (Shell_NotifyIcon), created on the UI thread, whose message
 //!   loop gpui already runs.
 //!
 //! Other platforms get no tray, and closing the window quits.

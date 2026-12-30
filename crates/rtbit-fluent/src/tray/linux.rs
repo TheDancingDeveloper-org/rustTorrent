@@ -4,7 +4,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use ksni::blocking::{Handle, TrayMethods as _};
-use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
+use ksni::menu::{CheckmarkItem, StandardItem, Submenu};
 use ksni::{Icon, MenuItem, ToolTip};
 
 use super::{LIMIT_PRESETS, TOOLTIP, TrayCommand, TrayStatus, icon_rgba};
@@ -17,7 +17,7 @@ struct Item {
 fn command(label: &str, command: TrayCommand) -> MenuItem<Item> {
     StandardItem {
         label: label.into(),
-        activate: Box::new(move |item: &mut Item| {
+        activate: Box::new(move |item: &mut Item, _xdg_token| {
             let _ = item.tx.send(command);
         }),
         ..Default::default()
@@ -26,7 +26,7 @@ fn command(label: &str, command: TrayCommand) -> MenuItem<Item> {
 }
 
 fn presets(label: &str, make: fn(Option<u32>) -> TrayCommand) -> MenuItem<Item> {
-    SubMenu {
+    Submenu {
         label: label.into(),
         submenu: LIMIT_PRESETS
             .iter()
@@ -68,7 +68,7 @@ impl ksni::Tray for Item {
         }]
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         let _ = self.tx.send(TrayCommand::Show);
     }
 
@@ -85,7 +85,7 @@ impl ksni::Tray for Item {
             CheckmarkItem {
                 label: "Alternative speed limits".into(),
                 checked: self.status.alt_enabled,
-                activate: Box::new(|item: &mut Self| {
+                activate: Box::new(|item: &mut Self, _xdg_token| {
                     let _ = item.tx.send(TrayCommand::ToggleAltSpeed);
                 }),
                 ..Default::default()
