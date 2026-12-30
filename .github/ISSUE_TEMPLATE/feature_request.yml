@@ -2,6 +2,10 @@ name: Feature request
 description: Suggest a change or addition to rustTorrent.
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Please [search existing issues](https://github.com/TheDancingDeveloper-org/rustTorrent/issues?q=is%3Aissue) first; your idea may already be requested.
   - type: textarea
     id: request
     attributes:
