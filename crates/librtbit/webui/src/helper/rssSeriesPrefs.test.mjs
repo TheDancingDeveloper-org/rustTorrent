@@ -6,6 +6,7 @@ import {
   formatDirSuggestion,
   loadSeriesDefaults,
   parentDirForAutocomplete,
+  parseSeriesNames,
   saveSeriesDefaults,
 } from "./rssSeriesPrefs.ts";
 
@@ -101,4 +102,14 @@ test("formatDirSuggestion appends a trailing separator cleanly", () => {
   assert.equal(formatDirSuggestion("/home/user/tv/"), "/home/user/tv/");
   assert.equal(formatDirSuggestion("C:\\media\\tv"), "C:\\media\\tv\\");
   assert.equal(formatDirSuggestion("C:\\media\\tv\\"), "C:\\media\\tv\\");
+});
+
+test("parseSeriesNames splits on commas, trims, skips empties, and deduplicates case-insensitively", () => {
+  assert.deepEqual(parseSeriesNames(""), []);
+  assert.deepEqual(parseSeriesNames("   , , "), []);
+  assert.deepEqual(parseSeriesNames("Severance"), ["Severance"]);
+  assert.deepEqual(
+    parseSeriesNames(" Severance , Andor, severance , , Silo, "),
+    ["Severance", "Andor", "Silo"],
+  );
 });
