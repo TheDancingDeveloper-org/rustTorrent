@@ -282,3 +282,30 @@ test("suggests and saves a templated series destination path", async ({
     page.getByText(templatePath).filter({ visible: true }),
   ).toBeVisible();
 });
+
+test("FlexGet preserves choices on refresh and locks a running import", async ({ page }) => {
+  await page.clock.install();
+  await openRss(page, /^Series/);
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Import from FlexGet YAML" });
+  const yaml = dialog.getByLabel("FlexGet config YAML");
+  await yaml.fill("series:\n  - First Show\n  - Second Show");
+  await dialog.getByRole("button", { name: "None", exact: true }).click();
+  await page.evaluate(async () => {
+    const path = "/src/http-api.ts";
+    const { RssAPI } = await import(path);
+    await RssAPI.addSeries({ name: "First Show", feed_names: [], enabled: true });
+    RssAPI.addSeries = () => new Promise<void>((resolve) => {
+      window.addEventListener("finish-import", () => resolve(), { once: true });
+    });
+  });
+  await page.clock.fastForward(31_000);
+  await expect(dialog.getByText("Already tracked")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Import (0)" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Select new (1)" }).click();
+  await dialog.getByRole("button", { name: "Import (1)" }).click();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await expect(yaml).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-import")));
+  await expect(dialog).toBeHidden();
+});
