@@ -6,6 +6,9 @@ import {
   SETTINGS_BACKUP_FORMAT,
   SETTINGS_BACKUP_VERSION,
   backupFileName,
+  extractRssNotificationBackup,
+  extractRssRuleBackup,
+  extractRssSeriesBackup,
   extractWritableNetworkSettings,
   parseSettingsBackup,
   serializeSettingsBackup,
@@ -32,6 +35,66 @@ test("round-trips a full settings backup through JSON", () => {
       keep_alive_secs: 60,
     },
     rss: { rss_history_limit: 500 },
+    rss_feeds: [
+      {
+        name: "Demo Feed",
+        url: "https://example.com/rss",
+        poll_interval_secs: 300,
+        category: "tv",
+        filter_regex: null,
+        enabled: true,
+        auto_download: false,
+      },
+    ],
+    rss_rules: [
+      extractRssRuleBackup({
+        id: "rule-1",
+        name: "HD Rule",
+        feed_names: ["Demo Feed"],
+        category: "tv",
+        priority: 10,
+        match_regex: "1080p",
+        enabled: true,
+        track_episodes: true,
+      }),
+    ],
+    rss_series: [
+      extractRssSeriesBackup({
+        id: "series-1",
+        name: "Example Show",
+        quality: "1080p",
+        release_group: "DEMO",
+        feed_names: ["Demo Feed"],
+        category: "tv",
+        destination_path: "/shows/{show}",
+        enabled: true,
+        latest_season: 1,
+        latest_episode: 5,
+        episode_count: 5,
+      }),
+    ],
+    rss_notifications: [
+      extractRssNotificationBackup({
+        id: "notif-1",
+        name: "My Webhook",
+        kind: "webhook",
+        enabled: true,
+        url: "https://example.com/hook",
+        has_url: true,
+        has_pushover_user_key: false,
+        has_pushover_api_token: false,
+        has_pushbullet_token: false,
+        include_show: true,
+        include_episode: true,
+        include_quality: false,
+        include_release_group: false,
+        include_title: true,
+        include_feed: false,
+        title_template: null,
+        message_template: null,
+        webhook_body_template: null,
+      }),
+    ],
     ui: {
       start_paused: true,
       double_click_action: "toggle",
@@ -48,6 +111,9 @@ test("round-trips a full settings backup through JSON", () => {
   assert.equal(parsed.exported_at, "2026-12-30T10:30:00.000Z");
   assert.deepEqual(parsed.settings, settings);
   assert.equal(backupFileName(now), "rusttorrent-settings-2026-12-30.json");
+  assert.equal("id" in parsed.settings.rss_rules[0], false);
+  assert.equal("episode_count" in parsed.settings.rss_series[0], false);
+  assert.equal("has_pushover_api_token" in parsed.settings.rss_notifications[0], false);
 });
 
 test("extractWritableNetworkSettings drops read-only runtime fields", () => {
@@ -78,11 +144,19 @@ test("extractWritableNetworkSettings drops read-only runtime fields", () => {
 test("parseSettingsBackup accepts partial backups and summarizes sections", () => {
   const json = serializeSettingsBackup({
     folders: { download_folder: "/data", completed_folder: null },
+    rss_feeds: [],
+    rss_rules: [],
+    rss_series: [],
+    rss_notifications: [],
     ui: { start_paused: false },
   });
   const parsed = parseSettingsBackup(json);
   assert.deepEqual(summarizeBackupSections(parsed.settings), [
     "Folders",
+    "RSS feeds",
+    "RSS rules",
+    "RSS series",
+    "RSS notifications",
     "UI preferences",
   ]);
 });
@@ -136,6 +210,22 @@ test("parseSettingsBackup rejects invalid section field types", () => {
   assert.throws(
     () => parseSettingsBackup(wrap({ rss: { rss_history_limit: "500" } })),
     /rss_history_limit/i,
+  );
+  assert.throws(
+    () => parseSettingsBackup(wrap({ rss_feeds: {} })),
+    /rss_feeds.*array/i,
+  );
+  assert.throws(
+    () => parseSettingsBackup(wrap({ rss_rules: [{ name: "bad" }] })),
+    /rss_rules\[0\]/i,
+  );
+  assert.throws(
+    () => parseSettingsBackup(wrap({ rss_series: [{ name: "bad" }] })),
+    /rss_series\[0\]/i,
+  );
+  assert.throws(
+    () => parseSettingsBackup(wrap({ rss_notifications: [{ name: "bad", kind: "fax" }] })),
+    /rss_notifications\[0\]/i,
   );
   assert.throws(
     () => parseSettingsBackup(wrap({ ui: { double_click_action: "explode" } })),

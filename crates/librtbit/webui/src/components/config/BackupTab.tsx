@@ -14,6 +14,9 @@ import {
 import { loadViewPref, oneOf, saveViewPref } from "../../helper/viewPrefs";
 import {
   backupFileName,
+  extractRssNotificationBackup,
+  extractRssRuleBackup,
+  extractRssSeriesBackup,
   extractWritableNetworkSettings,
   parseSettingsBackup,
   serializeSettingsBackup,
@@ -67,6 +70,10 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
         ipFilter,
         advanced,
         rss,
+        rssFeeds,
+        rssRules,
+        rssSeries,
+        rssNotifications,
       ] = await Promise.all([
         API.getLimits(),
         API.getFolders(),
@@ -78,6 +85,10 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
         API.getIpFilter(),
         API.getAdvanced(),
         RssAPI.getSettings().catch(() => null),
+        RssAPI.getFeeds().catch(() => null),
+        RssAPI.getRules().catch(() => null),
+        RssAPI.getSeries().catch(() => null),
+        RssAPI.getNotifications().catch(() => null),
       ]);
 
       const settings: SettingsBackupSections = {
@@ -108,6 +119,14 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
         settings.rss = {
           rss_history_limit: rss.rss_history_limit,
         };
+      }
+      if (rssFeeds) settings.rss_feeds = rssFeeds;
+      if (rssRules) settings.rss_rules = rssRules.map(extractRssRuleBackup);
+      if (rssSeries) settings.rss_series = rssSeries.map(extractRssSeriesBackup);
+      if (rssNotifications) {
+        settings.rss_notifications = rssNotifications.map(
+          extractRssNotificationBackup,
+        );
       }
 
       const json = serializeSettingsBackup(settings);
@@ -151,6 +170,7 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
 
       const applied: string[] = [];
       const failed: string[] = [];
+      const warnings: string[] = [];
 
       const applySection = async (label: string, fn: () => Promise<unknown>) => {
         try {
@@ -215,6 +235,105 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
           }),
         );
       }
+      if (settings.rss_feeds) {
+        const feeds = settings.rss_feeds;
+        await applySection("RSS feeds", async () => {
+          const existingNames = new Set(
+            (await RssAPI.getFeeds()).map((f) => f.name),
+          );
+          for (const feed of feeds) {
+            if (existingNames.has(feed.name)) {
+              await RssAPI.updateFeed(feed.name, feed);
+            } else {
+              await RssAPI.addFeed(feed);
+            }
+          }
+        });
+      }
+      if (settings.rss_rules) {
+        const rules = settings.rss_rules;
+        await applySection("RSS rules", async () => {
+          const existingByName = new Map(
+            (await RssAPI.getRules()).map((r) => [r.name, r.id]),
+          );
+          for (const rule of rules) {
+            const existingId = existingByName.get(rule.name);
+            if (existingId) {
+              await RssAPI.updateRule(existingId, rule);
+            } else {
+              await RssAPI.addRule(rule);
+            }
+          }
+        });
+      }
+      if (settings.rss_series) {
+        const seriesList = settings.rss_series;
+        await applySection("RSS series", async () => {
+          const existingByName = new Map(
+            (await RssAPI.getSeries()).map((s) => [s.name, s.id]),
+          );
+          for (const series of seriesList) {
+            const payload = {
+              name: series.name,
+              quality: series.quality,
+              release_group: series.release_group,
+              feed_names: series.feed_names,
+              category: series.category,
+              destination_path: series.destination_path ?? null,
+              enabled: series.enabled,
+            };
+            const existingId = existingByName.get(series.name);
+            if (existingId) {
+              await RssAPI.updateSeries(existingId, payload);
+            } else {
+              await RssAPI.addSeries(payload);
+            }
+          }
+        });
+      }
+      if (settings.rss_notifications) {
+        const notifications = settings.rss_notifications;
+        await applySection("RSS notifications", async () => {
+          const existingByName = new Map(
+            (await RssAPI.getNotifications()).map((n) => [n.name, n.id]),
+          );
+          const skipped: string[] = [];
+          for (const target of notifications) {
+            const body = {
+              name: target.name,
+              kind: target.kind,
+              enabled: target.enabled,
+              url: target.url ?? undefined,
+              include_show: target.include_show,
+              include_episode: target.include_episode,
+              include_quality: target.include_quality,
+              include_release_group: target.include_release_group,
+              include_title: target.include_title,
+              include_feed: target.include_feed,
+              title_template: target.title_template,
+              message_template: target.message_template,
+              webhook_body_template: target.webhook_body_template,
+            };
+            const existingId = existingByName.get(target.name);
+            if (existingId) {
+              await RssAPI.updateNotification(existingId, body);
+            } else if (
+              target.kind === "pushover" ||
+              target.kind === "pushbullet" ||
+              !target.url
+            ) {
+              skipped.push(target.name);
+            } else {
+              await RssAPI.addNotification(body);
+            }
+          }
+          if (skipped.length > 0) {
+            warnings.push(
+              `Skipped new notifications missing secrets/URL (${skipped.join(", ")}).`,
+            );
+          }
+        });
+      }
       if (settings.ui) {
         const ui = settings.ui;
         if (ui.start_paused !== undefined) saveStartPaused(ui.start_paused);
@@ -231,10 +350,13 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
         await onImported();
       }
 
+      const warningSuffix = warnings.length > 0 ? ` ${warnings.join(" ")}` : "";
       if (failed.length === 0) {
-        setStatus(`Imported ${applied.length} setting groups: ${applied.join(", ")}.`);
+        setStatus(
+          `Imported ${applied.length} setting groups: ${applied.join(", ")}.${warningSuffix}`,
+        );
       } else if (applied.length > 0) {
-        setStatus(`Imported: ${applied.join(", ")}.`);
+        setStatus(`Imported: ${applied.join(", ")}.${warningSuffix}`);
         setError(`Could not apply: ${failed.join(", ")}.`);
       } else {
         setError(`Could not apply: ${failed.join(", ")}.`);
@@ -250,8 +372,9 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
     <div className="py-2">
       <Fieldset label="JSON backup">
         <p className="text-sm text-secondary mb-2">
-          Export your settings to a JSON file or restore them from a previous
-          backup. Passwords, API keys, and auth tokens are never included.
+          Export your settings, RSS feeds, rules, series, and notifications to a
+          JSON file or restore them from a backup. Passwords, API keys, auth
+          tokens, and notification secrets are never included.
         </p>
 
         <SettingRow

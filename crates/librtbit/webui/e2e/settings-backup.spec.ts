@@ -32,6 +32,10 @@ test("exports and imports settings backup as JSON", async ({ page }) => {
   expect(parsed.settings.network).toBeTruthy();
   expect(parsed.settings.network.http_api_listen).toBeUndefined();
   expect(parsed.settings.network.pex_enabled).toBeUndefined();
+  expect(Array.isArray(parsed.settings.rss_feeds)).toBe(true);
+  expect(Array.isArray(parsed.settings.rss_rules)).toBe(true);
+  expect(Array.isArray(parsed.settings.rss_series)).toBe(true);
+  expect(Array.isArray(parsed.settings.rss_notifications)).toBe(true);
   expect(parsed.settings.ui).toBeTruthy();
   await expect(dialog.getByRole("status")).toContainText("Exported");
 
@@ -46,6 +50,10 @@ test("exports and imports settings backup as JSON", async ({ page }) => {
     });
 
   await expect(dialog.getByRole("status")).toContainText("Imported");
+  await expect(dialog.getByRole("status")).toContainText("RSS feeds");
+  await expect(dialog.getByRole("status")).toContainText("RSS rules");
+  await expect(dialog.getByRole("status")).toContainText("RSS series");
+  await expect(dialog.getByRole("status")).toContainText("RSS notifications");
   await expect(dialog.getByRole("status")).toContainText("UI preferences");
 });
 

@@ -9,6 +9,11 @@ import type {
   NetworkConfig,
   NetworkSettings,
   ProxyConfig,
+  RssFeedConfig,
+  RssNotificationKind,
+  RssNotificationTarget,
+  RssRule,
+  RssSeries,
   RssSettings,
   SeedLimitsConfig,
 } from "../api-types";
@@ -17,6 +22,7 @@ import type { SpeedLimitUnit } from "./speedLimitUnit";
 
 const VALID_DOUBLE_CLICK_ACTIONS = ["details", "toggle", "none"] as const;
 const VALID_SPEED_LIMIT_UNITS = ["bps", "mbps"] as const;
+const VALID_NOTIFICATION_KINDS = ["webhook", "pushover", "pushbullet"] as const;
 
 export const SETTINGS_BACKUP_FORMAT = "rusttorrent-settings" as const;
 export const SETTINGS_BACKUP_VERSION = 1 as const;
@@ -33,6 +39,42 @@ export interface UiPrefsBackup {
   speed_limit_unit?: SpeedLimitUnit;
 }
 
+export interface RssRuleBackup {
+  name: string;
+  feed_names: string[];
+  category?: string | null;
+  priority: number;
+  match_regex: string;
+  enabled: boolean;
+  track_episodes?: boolean;
+}
+
+export interface RssSeriesBackup {
+  name: string;
+  quality: string | null;
+  release_group: string | null;
+  feed_names: string[];
+  category: string | null;
+  destination_path?: string | null;
+  enabled: boolean;
+}
+
+export interface RssNotificationBackup {
+  name: string;
+  kind: RssNotificationKind;
+  enabled: boolean;
+  url: string | null;
+  include_show: boolean;
+  include_episode: boolean;
+  include_quality: boolean;
+  include_release_group: boolean;
+  include_title: boolean;
+  include_feed: boolean;
+  title_template: string | null;
+  message_template: string | null;
+  webhook_body_template: string | null;
+}
+
 export interface SettingsBackupSections {
   limits?: LimitsConfig;
   folders?: FoldersConfig;
@@ -44,6 +86,10 @@ export interface SettingsBackupSections {
   ip_filter?: IpFilterConfig;
   advanced?: AdvancedConfig;
   rss?: RssSettings;
+  rss_feeds?: RssFeedConfig[];
+  rss_rules?: RssRuleBackup[];
+  rss_series?: RssSeriesBackup[];
+  rss_notifications?: RssNotificationBackup[];
   ui?: UiPrefsBackup;
 }
 
@@ -68,6 +114,70 @@ const assertSectionObject = (
   }
   return val;
 };
+
+const assertSectionArray = (
+  sections: Record<string, unknown>,
+  key: keyof SettingsBackupSections,
+): unknown[] | undefined => {
+  if (!(key in sections) || sections[key] === undefined) return undefined;
+  const val = sections[key];
+  if (!Array.isArray(val)) {
+    throw new Error(`Invalid "${key}" section: expected an array.`);
+  }
+  return val;
+};
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
+const isOptionalStringOrNull = (value: unknown): boolean =>
+  value === undefined || value === null || typeof value === "string";
+
+export function extractRssRuleBackup(rule: RssRule): RssRuleBackup {
+  return {
+    name: rule.name,
+    feed_names: [...rule.feed_names],
+    category: rule.category ?? null,
+    priority: rule.priority,
+    match_regex: rule.match_regex,
+    enabled: rule.enabled,
+    ...(rule.track_episodes !== undefined
+      ? { track_episodes: rule.track_episodes }
+      : {}),
+  };
+}
+
+export function extractRssSeriesBackup(series: RssSeries): RssSeriesBackup {
+  return {
+    name: series.name,
+    quality: series.quality,
+    release_group: series.release_group,
+    feed_names: [...series.feed_names],
+    category: series.category,
+    destination_path: series.destination_path ?? null,
+    enabled: series.enabled,
+  };
+}
+
+export function extractRssNotificationBackup(
+  target: RssNotificationTarget,
+): RssNotificationBackup {
+  return {
+    name: target.name,
+    kind: target.kind,
+    enabled: target.enabled,
+    url: target.url,
+    include_show: target.include_show,
+    include_episode: target.include_episode,
+    include_quality: target.include_quality,
+    include_release_group: target.include_release_group,
+    include_title: target.include_title,
+    include_feed: target.include_feed,
+    title_template: target.title_template,
+    message_template: target.message_template,
+    webhook_body_template: target.webhook_body_template,
+  };
+}
 
 /** Extract only writable network fields so read-only runtime info is not exported. */
 export function extractWritableNetworkSettings(
@@ -243,6 +353,137 @@ export function parseSettingsBackup(raw: string): SettingsBackupData {
     };
   }
 
+  const rssFeeds = assertSectionArray(s, "rss_feeds");
+  if (rssFeeds) {
+    settings.rss_feeds = rssFeeds.map((entry, i) => {
+      if (
+        !isRecord(entry) ||
+        typeof entry.name !== "string" ||
+        typeof entry.url !== "string" ||
+        typeof entry.poll_interval_secs !== "number" ||
+        !Number.isFinite(entry.poll_interval_secs) ||
+        typeof entry.enabled !== "boolean" ||
+        typeof entry.auto_download !== "boolean" ||
+        !isOptionalStringOrNull(entry.category) ||
+        !isOptionalStringOrNull(entry.filter_regex)
+      ) {
+        throw new Error(`Invalid "rss_feeds[${i}]" entry.`);
+      }
+      return {
+        name: entry.name,
+        url: entry.url,
+        poll_interval_secs: entry.poll_interval_secs,
+        category: (entry.category as string | null | undefined) ?? null,
+        filter_regex: (entry.filter_regex as string | null | undefined) ?? null,
+        enabled: entry.enabled,
+        auto_download: entry.auto_download,
+      };
+    });
+  }
+
+  const rssRules = assertSectionArray(s, "rss_rules");
+  if (rssRules) {
+    settings.rss_rules = rssRules.map((entry, i) => {
+      if (
+        !isRecord(entry) ||
+        typeof entry.name !== "string" ||
+        !isStringArray(entry.feed_names) ||
+        typeof entry.priority !== "number" ||
+        !Number.isFinite(entry.priority) ||
+        typeof entry.match_regex !== "string" ||
+        typeof entry.enabled !== "boolean" ||
+        !isOptionalStringOrNull(entry.category) ||
+        (entry.track_episodes !== undefined &&
+          typeof entry.track_episodes !== "boolean")
+      ) {
+        throw new Error(`Invalid "rss_rules[${i}]" entry.`);
+      }
+      return {
+        name: entry.name,
+        feed_names: entry.feed_names,
+        category: (entry.category as string | null | undefined) ?? null,
+        priority: entry.priority,
+        match_regex: entry.match_regex,
+        enabled: entry.enabled,
+        ...(entry.track_episodes !== undefined
+          ? { track_episodes: entry.track_episodes }
+          : {}),
+      };
+    });
+  }
+
+  const rssSeries = assertSectionArray(s, "rss_series");
+  if (rssSeries) {
+    settings.rss_series = rssSeries.map((entry, i) => {
+      if (
+        !isRecord(entry) ||
+        typeof entry.name !== "string" ||
+        !isOptionalStringOrNull(entry.quality) ||
+        !isOptionalStringOrNull(entry.release_group) ||
+        !isStringArray(entry.feed_names) ||
+        !isOptionalStringOrNull(entry.category) ||
+        !isOptionalStringOrNull(entry.destination_path) ||
+        typeof entry.enabled !== "boolean"
+      ) {
+        throw new Error(`Invalid "rss_series[${i}]" entry.`);
+      }
+      return {
+        name: entry.name,
+        quality: (entry.quality as string | null | undefined) ?? null,
+        release_group:
+          (entry.release_group as string | null | undefined) ?? null,
+        feed_names: entry.feed_names,
+        category: (entry.category as string | null | undefined) ?? null,
+        destination_path:
+          (entry.destination_path as string | null | undefined) ?? null,
+        enabled: entry.enabled,
+      };
+    });
+  }
+
+  const rssNotifications = assertSectionArray(s, "rss_notifications");
+  if (rssNotifications) {
+    settings.rss_notifications = rssNotifications.map((entry, i) => {
+      if (
+        !isRecord(entry) ||
+        typeof entry.name !== "string" ||
+        typeof entry.kind !== "string" ||
+        !(VALID_NOTIFICATION_KINDS as readonly string[]).includes(entry.kind) ||
+        typeof entry.enabled !== "boolean" ||
+        !isOptionalStringOrNull(entry.url) ||
+        typeof entry.include_show !== "boolean" ||
+        typeof entry.include_episode !== "boolean" ||
+        typeof entry.include_quality !== "boolean" ||
+        typeof entry.include_release_group !== "boolean" ||
+        typeof entry.include_title !== "boolean" ||
+        typeof entry.include_feed !== "boolean" ||
+        !isOptionalStringOrNull(entry.title_template) ||
+        !isOptionalStringOrNull(entry.message_template) ||
+        !isOptionalStringOrNull(entry.webhook_body_template)
+      ) {
+        throw new Error(`Invalid "rss_notifications[${i}]" entry.`);
+      }
+      return {
+        name: entry.name,
+        kind: entry.kind as RssNotificationKind,
+        enabled: entry.enabled,
+        url: (entry.url as string | null | undefined) ?? null,
+        include_show: entry.include_show,
+        include_episode: entry.include_episode,
+        include_quality: entry.include_quality,
+        include_release_group: entry.include_release_group,
+        include_title: entry.include_title,
+        include_feed: entry.include_feed,
+        title_template:
+          (entry.title_template as string | null | undefined) ?? null,
+        message_template:
+          (entry.message_template as string | null | undefined) ?? null,
+        webhook_body_template:
+          (entry.webhook_body_template as string | null | undefined) ?? null,
+      };
+    });
+  }
+
   const ui = assertSectionObject(s, "ui");
   if (ui) {
     const cleanUi: UiPrefsBackup = {};
@@ -301,6 +542,10 @@ const SECTION_LABELS: Record<keyof SettingsBackupSections, string> = {
   ip_filter: "IP filter",
   advanced: "Advanced timeouts",
   rss: "RSS",
+  rss_feeds: "RSS feeds",
+  rss_rules: "RSS rules",
+  rss_series: "RSS series",
+  rss_notifications: "RSS notifications",
   ui: "UI preferences",
 };
 
