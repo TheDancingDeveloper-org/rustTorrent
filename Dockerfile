@@ -3,15 +3,28 @@
 
 FROM rust:1.101.0-alpine AS builder
 
-RUN apk update && apk add clang lld npm pkgconf musl-dev openssl-dev openssl-libs-static curl git
+RUN apk update && apk add clang lld npm pkgconf musl-dev openssl-dev openssl-libs-static curl git xz
 
 # cargo-auditable embeds the dependency tree in the binary (.dep-v0 section) so
 # Trivy and secscan can report Rust crate CVEs for /bin/rtbit (WI-5589).
-# Install before COPY . /src/ so source edits don't invalidate this layer.
+# Install the pinned, checksum-verified prebuilt musl binary before COPY . /src/
+# so source edits don't invalidate this layer and cold builds skip compiling it.
 ARG CARGO_AUDITABLE_VERSION=0.7.8
-RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
-    --mount=type=cache,target=/usr/local/cargo/registry/index \
-    cargo install cargo-auditable --version "${CARGO_AUDITABLE_VERSION}" --locked
+ARG TARGETARCH
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+        amd64) target="x86_64-unknown-linux-musl"; sha256="6de0005fc0d414551da45d679bca258565d521ff8ee51c9da10ceed6b957a033" ;; \
+        arm64) target="aarch64-unknown-linux-musl"; sha256="3a84e9242f1309e519e7eeb941e08c7857ca62ce663913c222a73481120461a5" ;; \
+        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    url="https://github.com/rust-secure-code/cargo-auditable/releases/download/v${CARGO_AUDITABLE_VERSION}/cargo-auditable-${target}.tar.xz"; \
+    tmp="$(mktemp -d)"; \
+    curl -fsSL "$url" -o "$tmp/cargo-auditable.tar.xz"; \
+    echo "${sha256}  $tmp/cargo-auditable.tar.xz" | sha256sum -c -; \
+    tar -xJf "$tmp/cargo-auditable.tar.xz" -C "$tmp"; \
+    install -m 0755 "$(find "$tmp" -type f -name cargo-auditable | head -n 1)" /usr/local/cargo/bin/cargo-auditable; \
+    rm -rf "$tmp"; \
+    cargo auditable --version
 
 COPY . /src/
 WORKDIR /src/
