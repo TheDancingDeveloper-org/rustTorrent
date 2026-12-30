@@ -2,7 +2,7 @@ name: CI
 
 # Pull requests run only the areas their diff touches (see `changes`), and the
 # `rust` job narrows further to the changed crates. The merge queue
-# (merge_group), pushes and manual runs run everything. Skipped jobs report
+# (merge_group) and manual runs run everything. Skipped jobs report
 # success, so a required check never stays pending. See docs/ci.md.
 on:
   pull_request:
@@ -35,7 +35,9 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
       rust_full: ${{ steps.classify.outputs.rust_full }}
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
+      rust_client_packages: ${{ steps.classify.outputs.rust_client_packages }}
       rust_fluent: ${{ steps.classify.outputs.rust_fluent }}
+      rust_webui_build: ${{ steps.classify.outputs.rust_webui_build }}
       webui: ${{ steps.classify.outputs.webui }}
       website: ${{ steps.classify.outputs.website }}
     steps:
@@ -49,54 +51,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT" != pull_request ]]; then
-            printf 'rust=true\nrust_full=true\nrust_packages=\nrust_fluent=true\nwebui=true\nwebsite=true\n' >>"$GITHUB_OUTPUT"
-            exit 0
-          fi
-          files="$(git diff --name-only "$(git merge-base "$BASE_SHA" HEAD)" HEAD)"
-          rust=false full=false fluent=false webui=false website=false
-          packages=()
-          add_package() {
-            local pkg
-            for pkg in "${packages[@]}"; do
-              [[ "$pkg" == "$1" ]] && return 0
-            done
-            packages+=("$1")
-          }
-          while IFS= read -r f; do
-            case "$f" in
-              '') ;;
-              # Anything that can change how the workspace resolves or builds
-              # (workflows, task scripts, the lockfile or root manifest, the
-              # toolchain, cargo config, the nested workspaces) takes the full
-              # workspace.
-              .github/*|ci/*|Dockerfile*|.dockerignore|rust-toolchain.toml|.cargo/*|\
-              Cargo.toml|Cargo.lock|fuzz/*|tests/*|benchv2/*)
-                rust=true webui=true website=true full=true ;;
-              # The web UI is tested by its own jobs, not by a Rust build.
-              crates/librtbit/webui/*) webui=true ;;
-              # The native app consumes the daemon's API types directly.
-              crates/librtbit/src/http_api_types.rs)
-                rust=true; fluent=true ;;
-              crates/librtbit/*) rust=true; add_package swarmforge ;;
-              crates/rtbit/*) rust=true; add_package rtbit ;;
-              # The native client and UI crates are reverse dependencies of the
-              # fluent app, so changes to either must test the app as well.
-              crates/rtbit-client/*|crates/rtbit-ui-core/*)
-                rust=true; fluent=true ;;
-              website/*) website=true ;;
-              # An unrecognised crate path (a new member, or a path we have not
-              # mapped yet) is not safe to narrow, so it takes everything.
-              crates/*) rust=true full=true ;;
-            esac
-          done <<<"$files"
-          # A Rust change we could not attribute to a package still needs the
-          # full workspace rather than no check at all.
-          if [[ "$rust" == true && "$full" == false && "$fluent" == false && ${#packages[@]} -eq 0 ]]; then
-            full=true
-          fi
-          printf 'rust=%s\nrust_full=%s\nrust_packages=%s\nrust_fluent=%s\nwebui=%s\nwebsite=%s\n' \
-            "$rust" "$full" "${packages[*]-}" "$fluent" "$webui" "$website" | tee -a "$GITHUB_OUTPUT"
+          bash ci/classify-changes.sh | tee -a "$GITHUB_OUTPUT"
 
   # Shell checks for the release scripts and repository layout. They take
   # seconds and touch no network, so they run on every event.
@@ -106,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: bash scripts/check-repo-hygiene.sh
+      - run: bash scripts/test-ci-classify.sh
       - run: bash scripts/test-publish.sh
       - run: bash scripts/test-runner-policy.sh
       - run: bash packaging/scripts/test-render.sh
@@ -138,27 +94,41 @@ jobs:
             sleep $((attempt * 5))
           done
           [[ "$apt_ok" == true ]] || { echo "::error::apt install failed after retries" >&2; exit 1; }
-      # `cargo` resolves `--features` against the selected packages, and
-      # `default-tls` exists only on `swarmforge` (crates/librtbit) and
-      # `rtbit`. Any other crate, and any path that can change how the
-      # workspace builds, therefore takes the full workspace instead.
+      # `default-tls` exists only on the daemon packages, `swarmforge`
+      # (crates/librtbit) and `rtbit`. The client packages are therefore
+      # checked by separate commands without it. Any other crate, and any path
+      # that can change how the workspace builds, takes the full workspace.
+      #
+      # On its own `swarmforge` leaves out the HTTP API and its types, so a
+      # narrowed run names those features; `rtbit` always enables them.
       - name: Resolve the Rust scope
         id: scope
         shell: bash
         env:
           RUST_FULL: ${{ needs.changes.outputs.rust_full }}
           RUST_PACKAGES: ${{ needs.changes.outputs.rust_packages }}
+          RUST_CLIENT_PACKAGES: ${{ needs.changes.outputs.rust_client_packages }}
         run: |
           set -euo pipefail
+          daemon=() client=() features=default-tls
           if [[ "$RUST_FULL" == true ]]; then
-            printf 'full=true\nargs=--workspace\n' >>"$GITHUB_OUTPUT"
-            exit 0
+            daemon=(--workspace)
+          else
+            for pkg in $RUST_PACKAGES; do
+              daemon+=(-p "$pkg")
+              if [[ "$pkg" == swarmforge ]]; then
+                features+=,swarmforge/http-api,swarmforge/http-api-client
+              fi
+            done
+            for pkg in $RUST_CLIENT_PACKAGES; do
+              client+=(-p "$pkg")
+            done
           fi
-          args=()
-          for pkg in $RUST_PACKAGES; do
-            args+=(-p "$pkg")
-          done
-          printf 'full=false\nargs=%s\n' "${args[*]}" >>"$GITHUB_OUTPUT"
+          if ((${#daemon[@]})); then
+            daemon+=(--no-default-features --features "$features")
+          fi
+          printf '%s\n' "full=$RUST_FULL" "daemon_args=${daemon[*]-}" \
+            "client_args=${client[*]-}" | tee -a "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: cargo-nextest
@@ -171,24 +141,43 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo fmt --all -- --check
       - name: Clippy
+        shell: bash
         env:
-          SCOPE_ARGS: ${{ steps.scope.outputs.args }}
+          DAEMON_ARGS: ${{ steps.scope.outputs.daemon_args }}
+          CLIENT_ARGS: ${{ steps.scope.outputs.client_args }}
         run: |
-          read -r -a args <<<"$SCOPE_ARGS"
-          cargo clippy "${args[@]}" --no-default-features --features default-tls -- -D warnings
+          read -r -a daemon_args <<<"$DAEMON_ARGS"
+          read -r -a client_args <<<"$CLIENT_ARGS"
+          if ((${#daemon_args[@]})); then
+            cargo clippy "${daemon_args[@]}" -- -D warnings
+          fi
+          if ((${#client_args[@]})); then
+            cargo clippy "${client_args[@]}" --locked -- -D warnings
+          fi
       # nextest runs each test in its own process and does not run doctests.
       # Every doc fence in this workspace is `text`, `ignore` or `no_run`
       # without assertions, so it has nothing to skip; keep it that way, or add
       # a separate `cargo test --doc` step.
       - name: Test
+        shell: bash
         env:
-          SCOPE_ARGS: ${{ steps.scope.outputs.args }}
+          DAEMON_ARGS: ${{ steps.scope.outputs.daemon_args }}
+          CLIENT_ARGS: ${{ steps.scope.outputs.client_args }}
+          RUST_FULL: ${{ steps.scope.outputs.full }}
           RUST_FLUENT: ${{ needs.changes.outputs.rust_fluent }}
           CARGO_PROFILE_TEST_DEBUG: 0
         run: |
-          read -r -a args <<<"$SCOPE_ARGS"
-          cargo nextest run "${args[@]}" --all-targets --locked --no-default-features --features default-tls
-          if [[ "$RUST_FLUENT" == true ]]; then
+          read -r -a daemon_args <<<"$DAEMON_ARGS"
+          read -r -a client_args <<<"$CLIENT_ARGS"
+          if ((${#daemon_args[@]})); then
+            cargo nextest run "${daemon_args[@]}" --all-targets --locked
+          fi
+          if ((${#client_args[@]})); then
+            cargo nextest run "${client_args[@]}" --all-targets --locked
+          fi
+          # A full run also tests the app with only its own dependency features,
+          # without those the daemon packages add to a workspace build.
+          if [[ "$RUST_FULL" == true && "$RUST_FLUENT" == true ]]; then
             cargo nextest run -p rtbit-fluent --all-targets --locked
           fi
       # The default features leave the Postgres store out, so its tests (which
@@ -208,6 +197,36 @@ jobs:
       - name: Build the release binary
         if: steps.scope.outputs.full == 'true' || contains(format(' {0} ', needs.changes.outputs.rust_packages), ' rtbit ')
         run: cargo build --profile release-github -p rtbit --no-default-features --features default-tls
+      # No other step here is certain to run the web UI half of
+      # crates/librtbit/build.rs. The second pass must rebuild the UI but
+      # keep node_modules: `npm ci` recreates it, which changes the inode and
+      # mtime of the lockfile copy npm writes there.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: steps.scope.outputs.full == 'true' || needs.changes.outputs.rust_webui_build == 'true'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: crates/librtbit/webui/package-lock.json
+      - name: Embedded web UI build skips a repeated npm ci
+        if: steps.scope.outputs.full == 'true' || needs.changes.outputs.rust_webui_build == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          webui=crates/librtbit/webui
+          check() { cargo check -p swarmforge --locked --no-default-features --features default-tls,webui; }
+          rm -rf "$webui/node_modules"
+          touch "$webui/src/main.tsx"
+          check
+          [[ -s "$webui/node_modules/.rtbit-npm-ci-stamp" ]] ||
+            { echo "::error::build.rs wrote no npm ci stamp" >&2; exit 1; }
+          installed="$(stat -c '%i %y' "$webui/node_modules/.package-lock.json")"
+          built="$(stat -c '%i %y' "$webui/dist/index.html")"
+          touch "$webui/src/main.tsx"
+          check
+          [[ "$(stat -c '%i %y' "$webui/dist/index.html")" != "$built" ]] ||
+            { echo "::error::the second pass did not run build.rs" >&2; exit 1; }
+          [[ "$(stat -c '%i %y' "$webui/node_modules/.package-lock.json")" == "$installed" ]] ||
+            { echo "::error::build.rs ran npm ci again with unchanged inputs" >&2; exit 1; }
 
   webui:
     needs: changes
