@@ -1741,7 +1741,7 @@ async fn runtime_settings_read_and_write_their_routes() {
         ("/rust_log", serde_json::json!({"filter": "info"})),
         (
             "/rss/settings",
-            serde_json::json!({"rss_history_limit": 500}),
+            serde_json::json!({"rss_history_limit": 500, "combine_duplicate_items": false}),
         ),
         (
             "/indexarr/config",
@@ -1757,10 +1757,12 @@ async fn runtime_settings_read_and_write_their_routes() {
     }
     Mock::given(method("POST"))
         .and(path("/rss/settings"))
-        .and(body_json(serde_json::json!({"rss_history_limit": 250})))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"rss_history_limit": 250})),
-        )
+        .and(body_json(
+            serde_json::json!({"rss_history_limit": 250, "combine_duplicate_items": true}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"rss_history_limit": 250, "combine_duplicate_items": true}),
+        ))
         .expect(1)
         .mount(&server)
         .await;
@@ -1780,9 +1782,11 @@ async fn runtime_settings_read_and_write_their_routes() {
     assert_eq!(client.log_filter().await.unwrap(), "info");
     let rss = client.rss_settings().await.unwrap();
     assert_eq!(rss.rss_history_limit, 500);
+    assert!(!rss.combine_duplicate_items);
     client
         .set_rss_settings(&rtbit_client::RssSettings {
             rss_history_limit: 250,
+            combine_duplicate_items: true,
         })
         .await
         .unwrap();
