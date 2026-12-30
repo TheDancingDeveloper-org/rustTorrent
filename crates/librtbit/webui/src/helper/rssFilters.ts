@@ -22,9 +22,9 @@ interface FilterTerm {
 const parsedQueryCache = new Map<string, FilterTerm[]>();
 
 function hasNestedQuantifier(pattern: string): boolean {
-  // Reject groups that contain a quantifier (+, *, {) and are themselves
-  // repeated by a quantifier (+, *, {), preventing catastrophic backtracking
-  // from patterns like /(a+)+/ or /(.*)+/.
+  // Reject groups that contain a quantifier (+, *, {) or alternation (|) and are
+  // themselves repeated by a quantifier (+, *, {), preventing catastrophic
+  // backtracking from patterns like /(a+)+/, /(.*)+/, or /(a|a)+$/.
   const stack: boolean[] = [];
   let inCharClass = false;
   for (let i = 0; i < pattern.length; i++) {
@@ -46,18 +46,21 @@ function hasNestedQuantifier(pattern: string): boolean {
       continue;
     }
     if (ch === ")") {
-      const hadQuantifier = stack.pop() ?? false;
+      const hadUnsafeContent = stack.pop() ?? false;
       const next = pattern[i + 1];
       const isRepeated = next === "+" || next === "*" || next === "{";
-      if (hadQuantifier && isRepeated) {
+      if (hadUnsafeContent && isRepeated) {
         return true;
       }
-      if ((hadQuantifier || isRepeated) && stack.length > 0) {
+      if ((hadUnsafeContent || isRepeated) && stack.length > 0) {
         stack[stack.length - 1] = true;
       }
       continue;
     }
-    if ((ch === "+" || ch === "*" || ch === "{") && stack.length > 0) {
+    if (
+      (ch === "+" || ch === "*" || ch === "{" || ch === "|") &&
+      stack.length > 0
+    ) {
       stack[stack.length - 1] = true;
     }
   }

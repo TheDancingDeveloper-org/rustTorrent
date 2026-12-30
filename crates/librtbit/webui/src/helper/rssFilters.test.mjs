@@ -160,6 +160,11 @@ test("matchesRssItemSearch guards against oversized and nested-quantifier regexe
   };
   assert.equal(matchesRssItemSearch(literalNested, "/(a+)+!/"), true);
 
+  // Repeated alternation group falls back to literal substring matching.
+  assert.equal(matchesRssItemSearch(item, "/(a|a)+$/"), false);
+  // Non-repeated alternation still works as regex.
+  assert.equal(matchesRssItemSearch(literalNested, "/(foo|nested|literally)/"), true);
+
   // Oversized regex (>128 chars) falls back to literal substring matching.
   const longPattern = `/${"a".repeat(129)}/`;
   assert.equal(matchesRssItemSearch(item, longPattern), false);
