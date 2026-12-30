@@ -122,4 +122,14 @@ pub enum Error {
     Core(#[from] librtbit_core::Error),
 }
 
+/// The request has to wait until the saved torrents are back. The HTTP APIs
+/// answer it with 503 and `Retry-After`.
+#[derive(thiserror::Error, Debug)]
+#[error("the session is still restoring its saved torrents; try again in a moment")]
+pub(crate) struct SessionRestoring;
+
+/// Seconds to suggest in `Retry-After` for [`SessionRestoring`].
+#[cfg(feature = "http-api")]
+pub(crate) const RESTORING_RETRY_AFTER_SECS: u64 = 5;
+
 pub type Result<T> = core::result::Result<T, Error>;

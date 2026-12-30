@@ -1218,6 +1218,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
         concurrent_init_limit: Some(opts.concurrent_init_limit),
         recheck_read_mibps: opts.recheck_read_mibps,
         root_span: None,
+        defer_restore: false,
         fastresume: false,
         fastresume_validation_denom: None,
         cancellation_token: Some(cancel.clone()),
@@ -1340,6 +1341,7 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                 }
 
                 http_api_opts.read_only = false;
+                sopts.defer_restore = true;
                 sopts.fastresume = start_opts.fastresume;
                 sopts.fastresume_validation_denom = start_opts.fastresume_validation_denom;
                 sopts.completed_folder = start_opts.completed_folder.as_deref().map(PathBuf::from);
@@ -1390,7 +1392,8 @@ async fn async_main(mut opts: Opts, cancel: CancellationToken) -> anyhow::Result
                 }
 
                 // Saved watch folders start here; the startup flag is added to
-                // the saved list (runtime CRUD: /session/watch_folders).
+                // the saved list (runtime CRUD: /session/watch_folders). Their
+                // watchers wait for the restore themselves.
                 session
                     .start_watch_folders(start_opts.watch_folder.as_deref().map(Path::new))
                     .await;
@@ -1908,8 +1911,16 @@ async fn start_http_api(
 
                 let monitor =
                     librtbit::rss::monitor::RssMonitor::new(db.clone(), api.clone(), Some(500));
+                // Feed items are recorded as seen before they are added, and adds
+                // fail while the saved torrents are restoring: wait, or a match
+                // would be dropped for good.
                 let rss_notify = monitor.notify_handle();
-                tokio::spawn(async move { monitor.run().await });
+                let restoring = api.session().clone();
+                tokio::spawn(async move {
+                    if restoring.wait_restored().await {
+                        monitor.run().await
+                    }
+                });
                 info!("RSS monitor started");
 
                 http_api_opts.rss_db = Some(db);
@@ -1932,7 +1943,15 @@ async fn start_http_api(
                     Arc::new(parking_lot::Mutex::new(db)),
                     Arc::new(librtbit::autobrr::service::SessionSink::new(api.clone())),
                 );
-                svc.start();
+                // An IRC announce can't be replayed and adds fail while the
+                // saved torrents are restoring, so start listening afterwards.
+                let started = svc.clone();
+                let restoring = api.session().clone();
+                tokio::spawn(async move {
+                    if restoring.wait_restored().await {
+                        started.start();
+                    }
+                });
                 info!("autobrr started ({})", path.display());
                 http_api_opts.autobrr = Some(svc);
             }

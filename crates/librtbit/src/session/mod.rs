@@ -61,12 +61,13 @@ use crate::{
     api::TorrentIdOrHash,
     bitv_factory::{BitVFactory, NonPersistentBitVFactory},
     category::CategoryManager,
+    error::SessionRestoring,
     ip_ranges::IpRanges,
     limits::Limits,
     merge_streams::merge_streams,
     peer_connection::PeerConnectionOptions,
     session_persistence::{
-        AdvancedSettings, NetworkSettings, SessionPersistenceStore, SessionSettings,
+        AdvancedSettings, NetworkSettings, RestoredState, SessionPersistenceStore, SessionSettings,
         json::JsonSessionPersistenceStore,
     },
     session_stats::SessionStats,
@@ -197,6 +198,16 @@ pub struct Session {
     /// torrent is out of the session; the store's flush (fsync) finishes here,
     /// and `stop` waits for it.
     persistence_deletes: tokio_util::task::TaskTracker,
+    /// Saved torrents are still being added back (see `SessionOptions::defer_restore`).
+    restore_done: tokio::sync::watch::Sender<bool>,
+    // Startup can finish with missing records. Destructive migrations need all of them.
+    restore_complete: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    restore_gate: Option<Arc<tokio::sync::Semaphore>>,
+    #[cfg(test)]
+    restore_step_gate: Option<Arc<tokio::sync::Semaphore>>,
+    #[cfg(test)]
+    pub(crate) schedulers_started: std::sync::atomic::AtomicBool,
     trackers: HashSet<url::Url>,
 
     pub(crate) lsd: parking_lot::RwLock<Option<LocalServiceDiscovery>>,
@@ -491,6 +502,7 @@ impl Session {
                 .unwrap_or_else(|| generate_azereus_style(*b"rQ", crate_version!()));
             let token = opts.cancellation_token.take().unwrap_or_default();
             let persist_interval = opts.persist_interval.unwrap_or(PERSIST_INTERVAL);
+            let defer_restore = opts.defer_restore;
 
             async fn persistence_factory(
                 opts: &SessionOptions,
@@ -912,6 +924,14 @@ impl Session {
             let session = Arc::new(Self {
                 persistence,
                 persistence_deletes: tokio_util::task::TaskTracker::new(),
+                restore_done: tokio::sync::watch::channel(true).0,
+                restore_complete: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(test)]
+                restore_gate: opts.restore_gate.clone(),
+                #[cfg(test)]
+                restore_step_gate: opts.restore_step_gate.clone(),
+                #[cfg(test)]
+                schedulers_started: std::sync::atomic::AtomicBool::new(false),
                 bitv_factory,
                 peer_id,
                 net,
@@ -1021,62 +1041,149 @@ impl Session {
             }
             session.start_bind_watch();
 
-            if let Some(persistence) = session.persistence.as_ref() {
-                info!("will use {persistence:?} for session persistence");
-
-                let mut ps = persistence.stream_all().await?;
-                let mut added_all = false;
-                let mut futs = FuturesUnordered::new();
-
-                while !added_all || !futs.is_empty() {
-                    // NOTE: this closure exists purely to workaround rustfmt screwing up when inlining it.
-                    let add_torrent_span = |info_hash: &Id20| -> tracing::Span {
-                        debug_span!(parent: session.rs(), "add_torrent", info_hash=?info_hash)
-                    };
-                    tokio::select! {
-                        Some(res) = futs.next(), if !futs.is_empty() => {
-                            if let Err(e) = res {
-                                error!("error adding torrent to session: {e:#}");
-                            }
-                        }
-                        st = ps.next(), if !added_all => {
-                            match st {
-                                Some(st) => {
-                                    let (id, st) = st?;
-                                    let span = add_torrent_span(st.info_hash());
-                                    let restored = st.restored_state();
-                                    let (add_torrent, mut opts) = st.into_add_torrent()?;
-                                    opts.preferred_id = Some(id);
-                                    let fut = session.add_torrent(add_torrent, Some(opts));
-                                    // Restored torrents come back paused. Reapply the
-                                    // policy flags so queued and held torrents rejoin the
-                                    // policy pass. The pass starts after this loop, so it
-                                    // cannot see a restored torrent before its flags.
-                                    let fut = async move {
-                                        let resp = fut.await?;
-                                        if let AddTorrentResponse::Added(_, handle) = &resp {
-                                            restored.apply(handle.shared());
-                                        }
-                                        Ok::<_, anyhow::Error>(resp)
-                                    };
-                                    let fut = fut.instrument(span);
-                                    futs.push(fut);
-                                },
-                                None => added_all = true
-                            };
-                        }
-                    };
-                }
-            }
-
             session.start_speed_estimator_updater();
             session.spawn_alt_speed_scheduler();
-            session.spawn_policy_scheduler();
-            session.spawn_persist_scheduler(persist_interval);
+
+            if defer_restore {
+                // The caller wants the API up before the (slow) restore ends.
+                // Adds from the API are refused until it ends (see `add_torrent`).
+                session.restore_done.send_replace(false);
+                let guard = RestoreGuard {
+                    session: session.clone(),
+                    persist_interval,
+                };
+                session.spawn(
+                    debug_span!(parent: session.rs(), "restore_persisted"),
+                    "restore_persisted",
+                    async move {
+                        // The guard finishes the startup even if the restore
+                        // errors, panics or is cancelled: what did come back
+                        // should still be managed.
+                        let guard = guard;
+                        let res = guard.session.restore_persisted_torrents().await;
+                        if let Err(e) = &res {
+                            error!(
+                                "restoring the saved torrents failed: {e:#}. The session carries on WITHOUT the torrents not yet restored, and accepts adds: a torrent added now may duplicate a saved one. Restart to retry."
+                            );
+                        }
+                        res
+                    },
+                );
+            } else {
+                session.restore_persisted_torrents().await?;
+                session.start_policy_schedulers(persist_interval);
+            }
 
             Ok(session)
         }
         .boxed()
+    }
+
+    /// Add back every torrent saved by the persistence store. Slow on a large
+    /// library on a spinning disk: each torrent opens its files.
+    async fn restore_persisted_torrents(self: &Arc<Self>) -> anyhow::Result<()> {
+        let session = self;
+        let mut complete = true;
+        #[cfg(test)]
+        if let Some(gate) = &session.restore_gate {
+            gate.acquire().await?.forget();
+        }
+        if let Some(persistence) = session.persistence.as_ref() {
+            info!("will use {persistence:?} for session persistence");
+
+            let mut ps = persistence.stream_all().await?;
+            let mut added_all = false;
+            let mut futs = FuturesUnordered::new();
+
+            while !added_all || !futs.is_empty() {
+                // NOTE: this closure exists purely to workaround rustfmt screwing up when inlining it.
+                let add_torrent_span = |info_hash: &Id20| -> tracing::Span {
+                    debug_span!(parent: session.rs(), "add_torrent", info_hash=?info_hash)
+                };
+                tokio::select! {
+                    Some(res) = futs.next(), if !futs.is_empty() => {
+                        if let Err(e) = res {
+                            complete = false;
+                            error!("error adding torrent to session: {e:#}");
+                        }
+                    }
+                    st = ps.next(), if !added_all => {
+                        match st {
+                            Some(st) => {
+                                // One bad record must not stop the others coming back.
+                                let (id, st) = match st {
+                                    Ok(v) => v,
+                                    Err(e) => {
+                                        complete = false;
+                                        error!("error reading a saved torrent, skipping it: {e:#}");
+                                        continue;
+                                    }
+                                };
+                                let span = add_torrent_span(st.info_hash());
+                                let restored = st.restored_state();
+                                let (add_torrent, mut opts) = match st.into_add_torrent() {
+                                    Ok(v) => v,
+                                    Err(e) => {
+                                        complete = false;
+                                        error!(id, "error restoring a saved torrent, skipping it: {e:#}");
+                                        continue;
+                                    }
+                                };
+                                opts.preferred_id = Some(id);
+                                // The saved state goes in with the add, so the
+                                // torrent is never visible (or saved) without it.
+                                let fut =
+                                    session.add_torrent_impl(add_torrent, Some(opts), Some(restored));
+                                #[cfg(test)]
+                                let fut = async move {
+                                    if let Some(gate) = &session.restore_step_gate {
+                                        gate.acquire().await?.forget();
+                                    }
+                                    fut.await
+                                };
+                                futs.push(fut.instrument(span));
+                            },
+                            None => added_all = true
+                        };
+                    }
+                };
+            }
+        }
+        self.restore_complete.store(complete, Ordering::Release);
+        Ok(())
+    }
+
+    #[cfg(feature = "http-api")]
+    pub(crate) fn restore_complete(&self) -> bool {
+        self.restore_complete.load(Ordering::Acquire)
+    }
+
+    /// Start the schedulers that must not see a half-restored session: a
+    /// restored torrent has its policy flags applied only after it is added.
+    fn start_policy_schedulers(self: &Arc<Self>, persist_interval: Duration) {
+        #[cfg(test)]
+        self.schedulers_started
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.spawn_policy_scheduler();
+        self.spawn_persist_scheduler(persist_interval);
+    }
+
+    /// True while the saved torrents are still being added back. Only ever
+    /// true with [`SessionOptions::defer_restore`].
+    pub fn is_restoring(&self) -> bool {
+        !*self.restore_done.borrow()
+    }
+
+    /// Resolves to `true` once the saved torrents are all back (at once
+    /// without [`SessionOptions::defer_restore`]), or to `false` if the
+    /// session is cancelled before that.
+    pub async fn wait_restored(&self) -> bool {
+        let mut rx = self.restore_done.subscribe();
+        tokio::select! {
+            biased;
+            _ = self.cancellation_token.cancelled() => false,
+            res = rx.wait_for(|done| *done) => res.is_ok(),
+        }
     }
 
     pub fn get_dht(&self) -> Option<Dht> {
@@ -1298,8 +1405,23 @@ impl Session {
         add: AddTorrent<'a>,
         opts: Option<AddTorrentOptions>,
     ) -> BoxFuture<'a, anyhow::Result<AddTorrentResponse>> {
+        self.add_torrent_impl(add, opts, None)
+    }
+
+    /// [`Self::add_torrent`], with the saved state of a torrent being restored.
+    fn add_torrent_impl<'a>(
+        self: &'a Arc<Self>,
+        add: AddTorrent<'a>,
+        opts: Option<AddTorrentOptions>,
+        restored: Option<RestoredState>,
+    ) -> BoxFuture<'a, anyhow::Result<AddTorrentResponse>> {
         async move {
             let mut opts = opts.unwrap_or_default();
+            // While saved torrents are still coming back, an add could duplicate
+            // one that is not restored yet.
+            if self.is_restoring() && restored.is_none() && !opts.list_only {
+                return Err(SessionRestoring.into());
+            }
             let add_res = match add {
                 AddTorrent::Url(magnet)
                     if magnet.starts_with("magnet:")
@@ -1407,7 +1529,7 @@ impl Session {
             };
 
             let to_top = opts.preferred_id.is_none() && !opts.list_only && self.add_to_top_of_queue();
-            let res = self.add_torrent_internal(add_res, opts).await?;
+            let res = self.add_torrent_internal(add_res, opts, restored).await?;
             if to_top && let AddTorrentResponse::Added(id, _) = &res {
                 self.move_in_queue(&[*id], QueueMove::Top).await;
             }
@@ -1465,6 +1587,7 @@ impl Session {
         self: &Arc<Self>,
         add_res: InternalAddResult,
         mut opts: AddTorrentOptions,
+        restored: Option<RestoredState>,
     ) -> anyhow::Result<AddTorrentResponse> {
         let InternalAddResult {
             info_hash,
@@ -1515,6 +1638,12 @@ impl Session {
         };
 
         let mut seen_peers = Vec::new();
+
+        // A torrent restored from its saved metadata already has its record:
+        // there is nothing to store. A magnet fallback has to save what it
+        // resolved.
+        let is_restore = restored.is_some();
+        let already_saved = is_restore && metadata.is_some();
 
         let (metadata, peer_rx) = {
             match metadata {
@@ -1808,6 +1937,11 @@ impl Session {
                 uploaded_bytes_at_load: std::sync::atomic::AtomicU64::new(0),
                 session_fetched_bytes_base: std::sync::atomic::AtomicU64::new(0),
             });
+            // Before the torrent is published: nothing may see or save it with
+            // default flags, limits or totals.
+            if let Some(restored) = restored {
+                restored.apply(&minfo);
+            }
 
             let initializing = Arc::new(TorrentStateInitializing::new(
                 minfo.clone(),
@@ -1839,7 +1973,8 @@ impl Session {
             (handle, metadata)
         };
 
-        if let Some(p) = self.persistence.as_ref()
+        if !already_saved
+            && let Some(p) = self.persistence.as_ref()
             && let Err(e) = p.store(id, &managed_torrent).await
         {
             self.db.write().remove_torrent(&id);
@@ -1863,7 +1998,10 @@ impl Session {
         // Track completion time for compatibility APIs; the same watcher also
         // moves completed files when a completed folder is configured.
         self.spawn_completion_watcher(id, managed_torrent.clone());
-        self.spawn_event_hook(TorrentEvent::ADDED, &managed_torrent, |h| &h.on_added);
+        // A restored torrent was added in an earlier run.
+        if !is_restore {
+            self.spawn_event_hook(TorrentEvent::ADDED, &managed_torrent, |h| &h.on_added);
+        }
 
         Ok(AddTorrentResponse::Added(id, managed_torrent))
     }
@@ -3500,6 +3638,25 @@ fn apply_file_renames(metadata: TorrentMetadata, renames: &[(usize, PathBuf)]) -
             warn!(?error, "ignoring stored file renames");
             metadata
         }
+    }
+}
+
+/// Finishes a deferred startup when the restore task ends, unless it ended
+/// because the session is shutting down.
+struct RestoreGuard {
+    session: Arc<Session>,
+    persist_interval: Duration,
+}
+
+impl Drop for RestoreGuard {
+    fn drop(&mut self) {
+        // Stay "restoring": no schedulers, feeds or adds on a session that is
+        // going away with only part of its torrents.
+        if self.session.cancellation_token.is_cancelled() {
+            return;
+        }
+        self.session.start_policy_schedulers(self.persist_interval);
+        self.session.restore_done.send_replace(true);
     }
 }
 

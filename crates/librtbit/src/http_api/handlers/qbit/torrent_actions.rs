@@ -231,6 +231,10 @@ pub(super) async fn h_torrents_add(
     }
 
     let api = &state.api_state.api;
+    // Checked after the body is read, so the client gets the reply.
+    if api.session().is_restoring() {
+        return restoring_response();
+    }
     let mut had_error = false;
 
     // Incomplete-download directory: `downloadPath`, else (unless
@@ -339,9 +343,9 @@ pub(super) async fn h_torrents_add(
     }
 
     if had_error {
-        (StatusCode::INTERNAL_SERVER_ERROR, "Error adding torrent(s)")
+        (StatusCode::INTERNAL_SERVER_ERROR, "Error adding torrent(s)").into_response()
     } else {
-        (StatusCode::OK, "Ok.")
+        (StatusCode::OK, "Ok.").into_response()
     }
 }
 

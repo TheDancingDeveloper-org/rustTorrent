@@ -26,6 +26,30 @@ use super::{
 };
 
 async fn qbit_state() -> (Arc<QbitState>, Arc<Session>, tempfile::TempDir) {
+    qbit_state_with(SessionOptions::default()).await
+}
+
+/// A state whose restore is held back until `gate` gets a permit.
+async fn restoring_qbit_state() -> (
+    Arc<QbitState>,
+    Arc<Session>,
+    tempfile::TempDir,
+    Arc<tokio::sync::Semaphore>,
+) {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (state, session, output) = qbit_state_with(SessionOptions {
+        defer_restore: true,
+        restore_gate: Some(gate.clone()),
+        ..Default::default()
+    })
+    .await;
+    assert!(session.is_restoring());
+    (state, session, output, gate)
+}
+
+async fn qbit_state_with(
+    opts: SessionOptions,
+) -> (Arc<QbitState>, Arc<Session>, tempfile::TempDir) {
     let output = tempfile::TempDir::with_prefix("qbit_preferences").unwrap();
     let session = Session::new_with_opts(
         output.path().to_owned(),
@@ -38,7 +62,7 @@ async fn qbit_state() -> (Arc<QbitState>, Arc<Session>, tempfile::TempDir) {
                 announce_port: Some(4241),
                 ..Default::default()
             }),
-            ..Default::default()
+            ..opts
         },
     )
     .await
@@ -3438,6 +3462,160 @@ async fn read_endpoint_post_body_handling() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// The legacy tag import waits for the restore: run earlier, it would drop the
+/// tags of torrents not back yet and rename the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_tag_import_waits_for_the_restore() {
+    let (state, session, output, gate) = restoring_qbit_state().await;
+    let path = output.path().join("qbit-tags.json");
+    std::fs::write(&path, serde_json::json!({"all": ["movies"]}).to_string()).unwrap();
+
+    let api = state.api_state.api.clone();
+    let import = tokio::spawn({
+        let path = path.clone();
+        async move { super::migrate_legacy_tag_store(&api, &path).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!import.is_finished());
+    assert!(path.exists());
+
+    gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(30), import)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.tags().list(), vec!["movies"]);
+    assert!(!path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_safety_failed_import_keeps_legacy_file() {
+    let (state, session, output, gate) = restoring_qbit_state().await;
+    let path = output.path().join("qbit-tags.json");
+    let contents = serde_json::json!({"all": ["movies"]}).to_string();
+    std::fs::write(&path, &contents).unwrap();
+    gate.close();
+    assert!(session.wait_restored().await);
+    super::migrate_legacy_tag_store(&state.api_state.api, &path).await;
+    assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
+    assert!(session.tags().list().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_safety_native_bulk_changes_wait_for_restore() {
+    let (state, session, _output, gate) = restoring_qbit_state().await;
+    let api = &state.api_state.api;
+    let tags = ["movies".to_owned()];
+    api.api_create_tags(&tags).await.unwrap();
+    for result in [
+        api.api_rename_tag("movies", "films").await,
+        api.api_delete_tags(&tags).await,
+        api.api_create_or_edit_category("films".into(), None, Default::default())
+            .await,
+        api.api_remove_category("films").await,
+    ] {
+        assert_eq!(
+            result.err().unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    assert_eq!(session.tags().list(), vec!["movies"]);
+    gate.add_permits(1);
+    assert!(session.wait_restored().await);
+    api.api_rename_tag("movies", "films").await.unwrap();
+    assert_eq!(session.tags().list(), vec!["films"]);
+}
+
+/// A shutdown during the restore leaves the legacy file for the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_tag_import_is_skipped_on_shutdown() {
+    let (state, session, output, _gate) = restoring_qbit_state().await;
+    let path = output.path().join("qbit-tags.json");
+    std::fs::write(&path, serde_json::json!({"all": ["movies"]}).to_string()).unwrap();
+    session.stop().await;
+    super::migrate_legacy_tag_store(&state.api_state.api, &path).await;
+    assert!(path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_are_refused_with_503_while_restoring() {
+    let (state, session, _output, gate) = restoring_qbit_state().await;
+    let router = super::make_qbit_router(state.api_state.clone());
+    let unknown = "f".repeat(40);
+    let post = |uri: &str, body: String| {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        router.clone().oneshot(request)
+    };
+
+    for (uri, body) in [
+        ("/torrents/pause", "hashes=all".to_owned()),
+        ("/torrents/delete", format!("hashes={unknown}")),
+        (
+            "/torrents/setCategory",
+            format!("hashes={unknown}&category="),
+        ),
+        ("/torrents/addTrackers", format!("hash={unknown}")),
+        ("/torrents/topPrio", "hashes=".to_owned()),
+        ("/torrents/deleteTags", "tags=a".to_owned()),
+        ("/transfer/pauseSession", String::new()),
+        ("/torrents/bottomPrio", "hashes=all".to_owned()),
+        ("/torrents/increasePrio", "hashes=all".to_owned()),
+        ("/torrents/decreasePrio", "hashes=all".to_owned()),
+        ("/torrents/renameTag", "oldName=a&newName=b".to_owned()),
+        ("/torrents/editCategory", "category=a&savePath=".to_owned()),
+        ("/torrents/removeCategories", "categories=a".to_owned()),
+        ("/transfer/resumeSession", String::new()),
+    ] {
+        let response = post(uri, body).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        assert!(response.headers().contains_key(http::header::RETRY_AFTER));
+    }
+
+    // qBittorrent clients add with a multipart form.
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/torrents/add")
+        .header("content-type", "multipart/form-data; boundary=x")
+        .body(axum::body::Body::from(format!(
+            "--x\r\nContent-Disposition: form-data; name=\"urls\"\r\n\r\n\
+             magnet:?xt=urn:btih:{unknown}\r\n--x--\r\n"
+        )))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(response.headers().contains_key(http::header::RETRY_AFTER));
+
+    let error = state
+        .api_state
+        .api
+        .api_add_torrent(
+            AddTorrent::from_url(format!("magnet:?xt=urn:btih:{unknown}")),
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        error
+            .into_response()
+            .headers()
+            .contains_key(http::header::RETRY_AFTER)
+    );
+
+    gate.add_permits(1);
+    assert!(session.wait_restored().await);
+    let response = post("/torrents/pause", "hashes=all".to_owned())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 /// `*_session` fields count this process's transfers only, and the all-time

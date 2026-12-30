@@ -3,7 +3,9 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use serde::{Serialize, Serializer};
 
-use crate::api::TorrentIdOrHash;
+#[cfg(feature = "http-api")]
+use crate::error::RESTORING_RETRY_AFTER_SECS;
+use crate::{api::TorrentIdOrHash, error::SessionRestoring};
 
 // Convenience error type.
 #[derive(Debug)]
@@ -154,7 +156,11 @@ impl Serialize for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     fn from(value: anyhow::Error) -> Self {
-        let status = value.downcast_ref::<ApiError>().and_then(|e| e.status);
+        let status = if value.is::<SessionRestoring>() {
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        } else {
+            value.downcast_ref::<ApiError>().and_then(|e| e.status)
+        };
         Self {
             status,
             kind: ApiErrorKind::OtherAnyhow(value),
@@ -213,6 +219,12 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut response = axum::Json(&self).into_response();
         *response.status_mut() = self.status();
+        if matches!(&self.kind, ApiErrorKind::OtherAnyhow(e) if e.is::<SessionRestoring>()) {
+            response.headers_mut().insert(
+                http::header::RETRY_AFTER,
+                http::HeaderValue::from(RESTORING_RETRY_AFTER_SECS),
+            );
+        }
         response
     }
 }
