@@ -35,7 +35,10 @@ for the full suite.
   - `npm run build`
   - `npm run test:e2e` for UI-visible changes (Playwright mock suite).
 - **Rust tests**: Run targeted checks for the crate(s) you touch (the merge
-  queue runs the full workspace):
+  queue runs the full workspace). `<crate>` is the Cargo package name
+  (`crates/librtbit` is `swarmforge`). Only `swarmforge` and `rtbit` have
+  `default-tls`; for any other crate drop
+  `--no-default-features --features default-tls`:
   - `cargo fmt --all -- --check`
   - `cargo clippy -p <crate> --no-default-features --features default-tls -- -D warnings`
   - `cargo nextest run -p <crate> --all-targets --locked --no-default-features --features default-tls`
