@@ -799,7 +799,7 @@ pub(crate) mod fake {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext as _, TestAppContext};
+    use gpui::{AppContext as _, TestAppContext, TestForegroundExecutorExt as _};
 
     use super::fake::Fake;
     use super::*;
@@ -1080,7 +1080,7 @@ mod tests {
         let apply = daemon.update(cx, |d, cx| d.apply(plan, cx));
         let stop = daemon.update(cx, |d, cx| d.shutdown(LocalPhase::Stopped, cx));
         for _ in 0..10 {
-            cx.executor().advance_clock(Duration::from_millis(50));
+            cx.advance_clock(Duration::from_millis(50));
             cx.run_until_parked();
         }
         assert_eq!(cx.foreground_executor().block_test(apply), Ok(()));

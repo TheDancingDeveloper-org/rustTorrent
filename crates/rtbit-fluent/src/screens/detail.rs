@@ -210,7 +210,10 @@ impl DetailPane {
         else {
             return;
         };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(hash));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(hash),
+        );
         self.notice = Some("Info hash copied.".to_owned());
         cx.notify();
     }
@@ -426,7 +429,10 @@ impl DetailPane {
             cx.notify();
             return;
         };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(addr));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(addr),
+        );
         self.notice = Some("Peer address copied.".to_owned());
         cx.notify();
     }
@@ -1983,7 +1989,9 @@ mod tests {
     fn copy_info_hash_writes_the_hash_to_the_clipboard(cx: &mut TestAppContext) {
         let (_r, _s, pane) = loaded(cx);
         pane.update(cx, |p, cx| p.copy_info_hash(cx));
-        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let copied = cx
+            .update(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("abc"));
     }
 

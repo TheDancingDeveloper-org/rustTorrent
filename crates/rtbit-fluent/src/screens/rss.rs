@@ -1544,7 +1544,7 @@ mod tests {
                 .await;
         });
         cx.update(fluent_core::Theme::init);
-        let (screen, vcx) = cx.add_window_view(|_, cx| RssScreen::new(cx));
+        let (screen, ref mut vcx) = cx.add_window_view(|_, cx| RssScreen::new(cx));
         screen.update(vcx, |screen, cx| screen.load(cx));
         for _ in 0..500 {
             vcx.run_until_parked();
@@ -1641,7 +1641,7 @@ mod tests {
                 .await;
         });
         cx.update(fluent_core::Theme::init);
-        let (screen, vcx) = cx.add_window_view(|_, cx| RssScreen::new(cx));
+        let (screen, ref mut vcx) = cx.add_window_view(|_, cx| RssScreen::new(cx));
         screen.update(vcx, |screen, cx| screen.load(cx));
         for _ in 0..500 {
             vcx.run_until_parked();
@@ -1867,7 +1867,7 @@ mod tests {
         ]"#,
         );
         cx.update(fluent_core::Theme::init);
-        let (screen, vcx) = cx.add_window_view(|_, cx| RssScreen::new(cx));
+        let (screen, ref mut vcx) = cx.add_window_view(|_, cx| RssScreen::new(cx));
         screen.update(vcx, |screen, cx| screen.load(cx));
         for _ in 0..500 {
             vcx.run_until_parked();
