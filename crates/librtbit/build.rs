@@ -69,14 +69,44 @@ fn main() {
         let webui_src_dir = webui_dir.join("src");
 
         println!("cargo:rerun-if-changed={}", webui_src_dir.to_str().unwrap());
+        println!(
+            "cargo:rerun-if-changed={}",
+            webui_dir.join("package.json").to_str().unwrap()
+        );
+        println!(
+            "cargo:rerun-if-changed={}",
+            webui_dir.join("package-lock.json").to_str().unwrap()
+        );
 
-        // Registry connections can reset during slow cross-architecture
-        // container builds. Retry only the network-dependent install step;
-        // keep the deterministic build command fail-fast.
-        run_cmd_with_retry(webui_dir, "npm ci --no-audit --no-fund", 3).unwrap();
+        // Skip `npm ci` when `node_modules` is already up to date with the
+        // lockfile and manifest (e.g. repeated local builds after editing `webui/src`).
+        if needs_npm_ci(webui_dir) {
+            // Registry connections can reset during slow cross-architecture
+            // container builds. Retry only the network-dependent install step;
+            // keep the deterministic build command fail-fast.
+            run_cmd_with_retry(webui_dir, "npm ci --no-audit --no-fund", 3).unwrap();
+        }
         run_cmd(webui_dir, "npm run build").unwrap();
         write_asset_manifest(&webui_dir.join("dist")).unwrap();
     }
+}
+
+#[cfg(feature = "webui")]
+fn needs_npm_ci(webui_dir: &Path) -> bool {
+    let installed_lock = webui_dir.join("node_modules").join(".package-lock.json");
+    let Ok(installed_time) = std::fs::metadata(installed_lock).and_then(|m| m.modified()) else {
+        return true;
+    };
+    for name in ["package.json", "package-lock.json"] {
+        let Ok(input_time) = std::fs::metadata(webui_dir.join(name)).and_then(|m| m.modified())
+        else {
+            return true;
+        };
+        if installed_time < input_time {
+            return true;
+        }
+    }
+    false
 }
 
 /// Emit `$OUT_DIR/webui_assets.rs`: every file under `dist/` (entry files,

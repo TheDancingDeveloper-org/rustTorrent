@@ -125,6 +125,7 @@ jobs:
       # yeslogic-fontconfig-sys, xcb, xkbcommon, Vulkan, Wayland) are not on
       # the runner image; without them its build.rs panics on fontconfig.pc.
       - name: Install gpui system libraries
+        if: needs.changes.outputs.rust_full == 'true' || needs.changes.outputs.rust_fluent == 'true'
         shell: bash
         run: |
           apt_ok=false
@@ -169,12 +170,6 @@ jobs:
         with:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo fmt --all -- --check
-      - name: Check
-        env:
-          SCOPE_ARGS: ${{ steps.scope.outputs.args }}
-        run: |
-          read -r -a args <<<"$SCOPE_ARGS"
-          cargo check "${args[@]}" --no-default-features --features default-tls
       - name: Clippy
         env:
           SCOPE_ARGS: ${{ steps.scope.outputs.args }}

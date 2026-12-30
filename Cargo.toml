@@ -39,6 +39,7 @@ rust-version = "1.101.0"
 
 [profile.dev]
 panic = "abort"
+debug = "line-tables-only"
 
 # MSE/PE crypto: a debug-built 768-bit DH modpow and RC4 are slow enough to
 # skew timing-sensitive tests (WI-5291). Optimise just these crates in dev and

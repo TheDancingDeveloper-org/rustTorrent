@@ -5,21 +5,24 @@ FROM rust:1.101.0-alpine AS builder
 
 RUN apk update && apk add clang lld npm pkgconf musl-dev openssl-dev openssl-libs-static curl git
 
-COPY . /src/
-WORKDIR /src/
-
-ENV OPENSSL_STATIC=1
-
 # cargo-auditable embeds the dependency tree in the binary (.dep-v0 section) so
 # Trivy and secscan can report Rust crate CVEs for /bin/rtbit (WI-5589).
+# Install before COPY . /src/ so source edits don't invalidate this layer.
 ARG CARGO_AUDITABLE_VERSION=0.7.8
 RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
     --mount=type=cache,target=/usr/local/cargo/registry/index \
     cargo install cargo-auditable --version "${CARGO_AUDITABLE_VERSION}" --locked
 
+COPY . /src/
+WORKDIR /src/
+
+ENV OPENSSL_STATIC=1
+
+ARG TARGETARCH
 RUN --mount=type=cache,target=/usr/local/cargo/git/db \
     --mount=type=cache,target=/usr/local/cargo/registry/cache \
     --mount=type=cache,target=/usr/local/cargo/registry/index \
+    --mount=type=cache,id=rtbit-target-${TARGETARCH},target=/src/target,sharing=locked \
     cargo auditable build --profile release-github && \
     cp target/release-github/rtbit /bin/rtbit
 
