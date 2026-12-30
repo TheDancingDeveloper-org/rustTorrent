@@ -3,11 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="rustTorrent — a modern, self-hostable BitTorrent client written in Rust. Web UI, HTTP API, qBittorrent-compatible endpoints, streaming, and Docker support.">
-    <meta name="keywords" content="rusttorrent, bittorrent, torrent client, rust, webui, docker, http api, self-hosted">
-    <title>rustTorrent — A Modern BitTorrent Client in Rust</title>
+    <meta name="description" content="Download rustTorrent for Windows or Linux. Add magnets, choose files and manage local or remote torrents from a native desktop app, or self-host the web UI.">
+    <title>rustTorrent — BitTorrent for Windows and Linux</title>
     <link rel="icon" href="img/logo.png" type="image/png">
-    <link rel="stylesheet" href="css/style.css?v=3">
+    <link rel="stylesheet" href="css/style.css?v=4">
 </head>
 <body>
 
@@ -23,8 +22,8 @@
             </button>
             <nav class="nav-links" id="navLinks">
                 <a href="#features">Features</a>
-                <a href="#start">Get started</a>
-                <a href="demo/">Demo</a>
+                <a href="#server">Self-host</a>
+                <a href="demo/">Web demo</a>
                 <a href="https://github.com/TheDancingDeveloper-org/rustTorrent" target="_blank" rel="noopener">GitHub</a>
                 <a href="https://discord.gg/NhxA5YFWEt" target="_blank" rel="noopener">Discord</a>
                 <a href="#start" class="nav-cta">Download</a>
@@ -36,58 +35,47 @@
 
         <!-- Hero -->
         <section class="hero">
-            <div class="wrap">
-                <p class="hero-status"><span class="dot"></span> Beta &mdash; under active development</p>
-                <h1>A BitTorrent client,<br>rebuilt in Rust.</h1>
-                <p class="hero-lede">
-                    rustTorrent is a self-hostable torrent client with a clean web UI,
-                    a full HTTP API, and qBittorrent-compatible endpoints for your
-                    existing tools. One small binary. Runs anywhere Docker does.
-                </p>
-                <div class="hero-actions">
-                    <a class="btn btn-solid" href="#start">Get started</a>
-                    <a class="btn btn-ghost" href="demo/">Try the live demo</a>
+            <div class="wrap hero-grid">
+                <div>
+                    <p class="hero-status"><span class="dot"></span>Desktop beta · Windows &amp; Linux</p>
+                    <h1>BitTorrent for your desktop.</h1>
+                    <p class="hero-lede">Paste a magnet link, pick your files and start downloading. With rustTorrent you can also manage a home server from the same native app.</p>
+                    <div class="hero-actions">
+                        <a class="btn btn-solid" href="#start">Download desktop</a>
+                        <a class="btn btn-ghost" href="demo/">Try the web UI</a>
+                    </div>
                 </div>
-                <p class="hero-meta">
-                    <code>docker run ghcr.io/thedancingdeveloper-org/rusttorrent:beta</code>
-                    <button class="copy" data-copy="docker run -d --name rusttorrent -p 3030:3030 -p 4240:4240 -v ~/downloads:/downloads ghcr.io/thedancingdeveloper-org/rusttorrent:beta" aria-label="Copy Docker command">copy</button>
-                </p>
+                <a href="img/desktop.png" aria-label="View full-size desktop screenshot">
+                    <img class="preview" src="img/desktop.png" width="1280" height="800" alt="Native rustTorrent queue and transfer details in dark mode">
+                </a>
             </div>
+        </section>
 
-            <!-- Stylised UI vignette -->
+        <!-- Get started -->
+        <section class="section section-alt" id="start">
             <div class="wrap">
-                <div class="vignette" aria-hidden="true">
-                    <div class="vig-bar">
-                        <span class="vig-dot"></span><span class="vig-dot"></span><span class="vig-dot"></span>
-                        <span class="vig-url">localhost:3030</span>
-                    </div>
-                    <div class="vig-rows">
-                        <div class="vig-row">
-                            <span class="vig-name">ubuntu-24.04-desktop-amd64.iso</span>
-                            <span class="vig-track"><span style="width:76%"></span></span>
-                            <span class="vig-val">76%</span>
-                            <span class="vig-state is-down">downloading</span>
-                        </div>
-                        <div class="vig-row">
-                            <span class="vig-name">open-dataset-2026-q2.tar.zst</span>
-                            <span class="vig-track"><span style="width:31%"></span></span>
-                            <span class="vig-val">31%</span>
-                            <span class="vig-state is-down">downloading</span>
-                        </div>
-                        <div class="vig-row">
-                            <span class="vig-name">cc-music-collection</span>
-                            <span class="vig-track"><span class="done" style="width:100%"></span></span>
-                            <span class="vig-val">100%</span>
-                            <span class="vig-state is-seed">seeding</span>
-                        </div>
-                        <div class="vig-row">
-                            <span class="vig-name">firmware-archive-v8</span>
-                            <span class="vig-track"><span style="width:56%"></span></span>
-                            <span class="vig-val">56%</span>
-                            <span class="vig-state is-paused">paused</span>
-                        </div>
-                    </div>
+                <p class="eyebrow">Desktop downloads · v0.2.0-beta.11</p>
+                <h2>Install rustTorrent</h2>
+                <p class="pane-note">The Windows and Debian installers include the local engine. Install the package, launch rustTorrent and select Add or Magnet to start.</p>
+                <div class="dl-row">
+                    <a class="dl" href="https://github.com/TheDancingDeveloper-org/rustTorrent/releases/download/v0.2.0-beta.11/rtbit-desktop-v0.2.0-beta.11-windows-x86_64.msi">
+                        <span class="dl-os">Download for Windows ↓</span>
+                        <span class="dl-v">x64 · MSI installer</span>
+                    </a>
+                    <a class="dl" href="https://github.com/TheDancingDeveloper-org/rustTorrent/releases/download/v0.2.0-beta.11/rtbit-fluent-v0.2.0-beta.11-amd64.deb">
+                        <span class="dl-os">Download for Linux ↓</span>
+                        <span class="dl-v">Debian / Ubuntu · amd64 DEB</span>
+                    </a>
+                    <a class="dl" href="https://github.com/TheDancingDeveloper-org/rustTorrent/releases">
+                        <span class="dl-os">All releases ↗</span>
+                        <span class="dl-v">Other builds and checksums</span>
+                    </a>
                 </div>
+                <p class="alpha-note">
+                    <strong>Beta software.</strong> Expect bugs, breaking changes, and incomplete
+                    features &mdash; not recommended for anything you can&rsquo;t afford to re-download.
+                    <a href="https://github.com/TheDancingDeveloper-org/rustTorrent/issues" target="_blank" rel="noopener">Report issues on GitHub</a>.
+                </p>
             </div>
         </section>
 
@@ -95,12 +83,12 @@
         <section class="section" id="features">
             <div class="wrap">
                 <p class="eyebrow">Features</p>
-                <h2>Everything a modern client needs.<br>Nothing it doesn&rsquo;t.</h2>
+                <h2>From magnet link to seeding</h2>
                 <div class="feat-grid">
                     <div class="feat">
                         <span class="feat-n">01</span>
-                        <h3>Web UI</h3>
-                        <p>A responsive React interface with a compact table view, detail panes, and dark mode. Manage torrents from any browser, desktop or mobile.</p>
+                        <h3>Choose what to download</h3>
+                        <p>Open a torrent file or paste a magnet link. Pick the files you want, choose a folder and set limits for that transfer.</p>
                     </div>
                     <div class="feat">
                         <span class="feat-n">02</span>
@@ -129,84 +117,43 @@
                     </div>
                     <div class="feat">
                         <span class="feat-n">07</span>
-                        <h3>Small and self-contained</h3>
-                        <p>A single static binary built on Tokio async I/O. The Docker image is a scratch container with just the binary inside.</p>
+                        <h3>Keep your queue organised</h3>
+                        <p>Group downloads by category, tag them across projects or filter by tracker. Select a transfer to inspect peers and pieces.</p>
                     </div>
                     <div class="feat">
                         <span class="feat-n">08</span>
-                        <h3>Desktop app</h3>
-                        <p>A native Tauri app for Windows, macOS, and Linux with system-tray integration, for people who prefer a window to a browser tab.</p>
+                        <h3>Control a remote server</h3>
+                        <p>Keep seeding when your laptop sleeps. In the desktop app, open Settings → Advanced → Connect to a remote daemon and sign in.</p>
                     </div>
                     <div class="feat">
                         <span class="feat-n">09</span>
-                        <h3>Memory safe by construction</h3>
-                        <p>Written entirely in Rust: no buffer overflows, no data races, no use-after-free. The protocol parsers are additionally fuzz-tested.</p>
+                        <h3>Check in from your phone</h3>
+                        <p>Use the built-in web UI to check progress, pause transfers and manage files from a browser on your network.</p>
                     </div>
                 </div>
             </div>
         </section>
 
-        <!-- Get started -->
-        <section class="section section-alt" id="start">
-            <div class="wrap">
-                <p class="eyebrow">Get started</p>
-                <h2>Running in under a minute.</h2>
-
-                <div class="tabs" role="tablist">
-                    <button class="tab active" data-pane="docker" role="tab">Docker</button>
-                    <button class="tab" data-pane="linux" role="tab">Linux</button>
-                    <button class="tab" data-pane="windows" role="tab">Windows</button>
+        <section class="section" id="server">
+            <div class="wrap demo-cta">
+                <div>
+                    <p class="eyebrow">Self-hosting</p>
+                    <h2>Run rustTorrent on your server</h2>
+                    <p>Use Docker or the standalone server to run the Rust engine, web UI and HTTP API together. Complete account setup before opening access to your network.</p>
                 </div>
-
-                <div class="pane active" id="pane-docker">
-                    <div class="code">
-                        <button class="copy" data-copy="docker run -d --name rusttorrent -p 3030:3030 -p 4240:4240 -v ~/downloads:/downloads ghcr.io/thedancingdeveloper-org/rusttorrent:beta" aria-label="Copy">copy</button>
-<pre>docker run -d --name rusttorrent \
-  -p 3030:3030 -p 4240:4240 \
-  -v ~/downloads:/downloads \
-  ghcr.io/thedancingdeveloper-org/rusttorrent:beta</pre>
-                    </div>
-                    <p class="pane-note">Port <code>3030</code> serves the web UI and API; <code>4240</code> handles BitTorrent TCP and uTP. Mount your download directory at <code>/downloads</code>.</p>
-                </div>
-
-                <div class="pane" id="pane-linux">
-                    <div class="code">
-                        <button class="copy" data-copy="https://github.com/TheDancingDeveloper-org/rustTorrent/releases" aria-label="Copy">copy</button>
-<pre>Open the newest GitHub release and download:
-rtbit-&lt;version&gt;-linux-x86_64</pre>
-                    </div>
-                    <p class="pane-note">A single static binary &mdash; no runtime dependencies. The web UI comes up at <code>localhost:3030</code>.</p>
-                </div>
-
-                <div class="pane" id="pane-windows">
-                    <div class="code">
-                        <button class="copy" data-copy="https://github.com/TheDancingDeveloper-org/rustTorrent/releases" aria-label="Copy">copy</button>
-<pre>rtbit-&lt;version&gt;-windows-x86_64.exe server start %USERPROFILE%\Downloads</pre>
-                    </div>
-                    <p class="pane-note">Download the Windows binary from the <a href="https://github.com/TheDancingDeveloper-org/rustTorrent/releases" target="_blank" rel="noopener">newest GitHub release</a>, then run it from a terminal. The web UI comes up at <code>localhost:3030</code>.</p>
-                </div>
-
-                <div class="dl-row">
-                    <a class="dl" id="dl-linux" href="https://github.com/TheDancingDeveloper-org/rustTorrent/releases" target="_blank" rel="noopener">
-                        <span class="dl-os">Linux x86_64</span>
-                        <span class="dl-v dl-version">static binary</span>
-                    </a>
-                    <a class="dl" id="dl-windows" href="https://github.com/TheDancingDeveloper-org/rustTorrent/releases" target="_blank" rel="noopener">
-                        <span class="dl-os">Windows x86_64</span>
-                        <span class="dl-v dl-version">.exe binary</span>
-                    </a>
-                    <a class="dl" href="https://github.com/TheDancingDeveloper-org/rustTorrent/releases" target="_blank" rel="noopener">
-                        <span class="dl-os">All builds</span>
-                        <span class="dl-v">+ SHA256 checksums</span>
-                    </a>
-                </div>
-
-                <p class="alpha-note">
-                    <strong>Beta software.</strong> Expect bugs, breaking changes, and incomplete
-                    features &mdash; not recommended for anything you can&rsquo;t afford to re-download.
-                    <a href="https://github.com/TheDancingDeveloper-org/rustTorrent/issues" target="_blank" rel="noopener">Report issues on GitHub</a>.
-                </p>
+                <a class="btn btn-ghost" href="https://github.com/TheDancingDeveloper-org/rustTorrent#docker">Server setup guide</a>
             </div>
+            <details class="wrap docker">
+                <summary>Docker quick start</summary>
+                <pre>docker run -d --name rusttorrent \
+  -p 127.0.0.1:3030:3030 -p 4240:4240 \
+  -v rtbit-db:/home/rtbit/db \
+  -v rtbit-cache:/home/rtbit/cache \
+  -v ~/downloads:/home/rtbit/downloads \
+  -v ~/completed:/home/rtbit/completed \
+  ghcr.io/thedancingdeveloper-org/rusttorrent:beta</pre>
+                <p>Open <code>http://localhost:3030</code> on the Docker host to set up your account.</p>
+            </details>
         </section>
 
         <!-- Demo CTA -->
@@ -214,7 +161,7 @@ rtbit-&lt;version&gt;-linux-x86_64</pre>
             <div class="wrap demo-cta">
                 <div>
                     <p class="eyebrow">Demo</p>
-                    <h2>See the UI before you install anything.</h2>
+                    <h2>Explore the web UI</h2>
                     <p>The live demo runs the real web interface against simulated torrent data, right in your browser.</p>
                 </div>
                 <a class="btn btn-solid" href="demo/">Open the demo</a>
@@ -237,7 +184,7 @@ rtbit-&lt;version&gt;-linux-x86_64</pre>
                 <a href="https://github.com/TheDancingDeveloper-org/rustTorrent" target="_blank" rel="noopener">GitHub</a>
                 <a href="https://discord.gg/NhxA5YFWEt" target="_blank" rel="noopener">Discord</a>
                 <a href="https://github.com/TheDancingDeveloper-org/rustTorrent/releases" target="_blank" rel="noopener">Releases</a>
-                <a href="demo/">Demo</a>
+                <a href="demo/">Web demo</a>
             </nav>
             <div class="footer-related">
                 <span>Also by AusAgentSmith</span>
@@ -246,6 +193,6 @@ rtbit-&lt;version&gt;-linux-x86_64</pre>
         </div>
     </footer>
 
-    <script src="js/main.js?v=3"></script>
+    <script src="js/main.js?v=4"></script>
 </body>
 </html>
