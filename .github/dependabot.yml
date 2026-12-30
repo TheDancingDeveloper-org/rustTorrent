@@ -13,7 +13,7 @@ updates:
       cargo:
         patterns: ["*"]
   - package-ecosystem: npm
-    directory: "/"
+    directory: "/crates/librtbit/webui"
     schedule:
       interval: monthly
     groups:
