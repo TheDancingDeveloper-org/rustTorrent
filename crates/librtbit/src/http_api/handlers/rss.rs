@@ -243,12 +243,39 @@ fn spawn_add(
     tokio::spawn(async move {
         let _claim = claim;
         let url = item.url.as_deref().map(str::trim).unwrap_or_default();
+        let fallback_magnet = crate::rss::monitor::fallback_magnet_url(url, &item.id);
         let category = opts.category.clone();
-        let response = state
+        let fallback_opts = fallback_magnet.as_ref().map(|_| AddTorrentOptions {
+            overwrite: opts.overwrite,
+            category: opts.category.clone(),
+            output_folder_root: opts.output_folder_root.clone(),
+            magnet_resolution_timeout_secs: opts.magnet_resolution_timeout_secs,
+            ..Default::default()
+        });
+        let response = match state
             .api
             .session()
             .add_torrent(AddTorrent::Url(Cow::Owned(url.to_owned())), Some(opts))
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            Err(primary_err) => {
+                let (Some(magnet), Some(fb_opts)) = (fallback_magnet, fallback_opts) else {
+                    return Err(primary_err);
+                };
+                tracing::warn!(
+                    item = %item.id,
+                    url = %url,
+                    error = %primary_err,
+                    "Failed to add RSS torrent URL; falling back to magnet link"
+                );
+                state
+                    .api
+                    .session()
+                    .add_torrent(AddTorrent::Url(Cow::Owned(magnet)), Some(fb_opts))
+                    .await?
+            }
+        };
         let (torrent_id, newly_added) = match response {
             AddTorrentResponse::Added(id, _) => (Some(id), true),
             AddTorrentResponse::AlreadyManaged(id, _) => (Some(id), false),
