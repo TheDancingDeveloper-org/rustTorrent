@@ -62,7 +62,9 @@ debug = false
 # `--profile release-debug`.
 [profile.release-github]
 inherits = "release"
-lto = "thin"
+# Keep lto = "off" for faster builds in Docker/CI/local;
+# release.yml overrides to lto = "fat" and codegen-units = 1 for official releases.
+lto = "off"
 codegen-units = 1
 strip = "symbols"
 
