@@ -1,6 +1,6 @@
 # Testing
 
-rustTorrent uses three complementary test layers.
+The checks below cover the engine, daemon API, browser UI and native desktop client.
 
 ## Rust unit and integration tests
 
@@ -24,6 +24,33 @@ in-process server to check how the router applies them: the pre-setup lock,
 read-only API keys and Basic users refused on writes, and unknown bearer
 tokens refused. qBittorrent compatibility tests cover its special
 category filter values in addition to numeric boundary behavior.
+
+## Native desktop client
+
+Run the toolkit-independent state tests, HTTP client tests and gpui tests together.
+The Linux supervisor integration tests build and launch the real daemon, which
+also requires Node.js 24 and npm for its embedded UI.
+
+```sh
+cargo nextest run --locked -p rtbit-client -p rtbit-ui-core -p rtbit-fluent --all-targets
+```
+
+The main-screen tests use a gpui test window and a loopback HTTP server.
+They check keyboard navigation, confirmation and cancellation, the IDs sent
+for a filtered selection, and the selection and error after a refusal.
+
+For rendered windows on Linux, install the packages listed in
+[the screenshot workflow](../.github/workflows/fluent-screenshots.yml) and run
+the fixture under Xvfb with software Vulkan.
+
+```sh
+cargo build --locked -p rtbit-fluent --example visual_fixture
+bash scripts/screenshots-xvfb.sh --theme all
+```
+
+Use `--only remove-dialog` to capture just the bulk removal confirmation.
+The script checks state and frame geometry in each theme. The queue runs
+the dark theme by default.
 
 ## Web UI unit and build checks
 
@@ -64,6 +91,11 @@ virtualization of 1,000 torrents, searching and status filters, selection and
 pause actions, configuration, and the responsive mobile card layout. Use
 `npm run test:e2e:headed` for an interactive browser.
 
+The move and removal specs load the real application with Playwright routing
+daemon requests to a local fixture. Run `npm run test:e2e -- remove-torrent`
+to check cancellation, file deletion, partial failure and card-view removal.
+The fixture records requests without touching any downloads.
+
 `e2e/audit-regressions.spec.ts` keeps the 2026-10-17 UI audit findings closed:
 accessible names, landmarks and headings, sort and resize semantics, menu
 placement, dialog names, touch targets and page overflow. Each test names the
@@ -79,24 +111,25 @@ AUDIT_CAPTURE_DIR=$PWD/../../../design/audits/$(date +%F) \
   npx playwright test audit-capture
 ```
 
-GitHub Actions runs all three layers on pull requests and in the merge queue.
-The `gui-e2e` job starts a headless Chromium under Xvfb; failed runs upload
+GitHub Actions scopes PR checks by path and runs the full suite in the merge queue.
+The `gui-e2e` job starts headless Chromium. Failed runs upload
 the Playwright trace and a screenshot as job artifacts for diagnosis.
 
 ## API end-to-end tests
 
 `crates/rtbit/tests/api_e2e/` boots real `rtbit` server processes driven
-entirely via the HTTP API. Each test uses an in-process stub HTTP tracker to
-connect a seeder and a downloader on `127.0.0.1`.
+entirely via the HTTP API. Offline transfer tests use an in-process stub HTTP tracker
+to connect a seeder and a downloader on `127.0.0.1`.
 
 | Test | What it covers |
 |---|---|
-| `download_extract_forget_delete` | Multi-file download, completed-folder move, auto-extract, category CRUD, forget (files kept) and delete (files removed) |
+| `download_extract_forget_delete` | Multi-file download, completed-folder move, auto-extract, category creation and torrent removal from the list |
+| `removal_only_deletes_requested_files` | Re-add a local multi-file torrent without a peer, check file hashes after forget and verify deletion preserves an unrelated sibling |
 | `sigkill_mid_download_resumes` | Throttled download, `SIGKILL`, restart with `--fastresume`, resume to 100%, SHA256 verification |
 | `rss_feed_rule_auto_download` | Local RSS feed server, add feed + filter rule via API, automatic download on rule match, episode history |
 
-The tests are `#[ignore]` so they are skipped on PR pushes and run only in
-the merge queue (`cargo nextest run --run-ignored only`). Run them locally:
+The tests are `#[ignore]`. The full Rust job (including the merge queue)
+runs them separately. Run them locally with the same flags:
 
 ```sh
 cargo nextest run -p rtbit --test api_e2e --run-ignored only --no-default-features --features default-tls
