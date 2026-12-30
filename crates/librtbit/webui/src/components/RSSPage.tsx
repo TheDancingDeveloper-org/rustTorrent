@@ -1020,16 +1020,24 @@ const ImportSeriesModal: React.FC<{
     setImporting(false);
   }, [isOpen]);
 
-  // Auto-select newly parsed shows that are not already tracked.
+  // A poll supplies a new series array every 30 seconds. Only a new
+  // document should select shows the user has already unchecked.
+  const previousEntries = useRef<typeof parsed.entries | null>(null);
   useEffect(() => {
-    if (!isOpen) return;
-    const next = new Set<string>();
-    for (const entry of parsed.entries) {
-      if (!existingNames.has(entry.name.toLowerCase())) {
-        next.add(entry.name.toLowerCase());
-      }
+    if (!isOpen) {
+      previousEntries.current = null;
+      return;
     }
-    setSelectedNames(next);
+    const reset = previousEntries.current !== parsed.entries;
+    previousEntries.current = parsed.entries;
+    setSelectedNames((current) => {
+      const next = new Set<string>();
+      for (const entry of parsed.entries) {
+        const key = entry.name.toLowerCase();
+        if (!existingNames.has(key) && (reset || current.has(key))) next.add(key);
+      }
+      return next;
+    });
   }, [isOpen, parsed.entries, existingNames]);
 
   if (!isOpen) return null;
@@ -1090,6 +1098,7 @@ const ImportSeriesModal: React.FC<{
     setError(null);
     const failures: string[] = [];
     let importedCount = 0;
+    const retry = new Set<string>();
 
     const fallbackQuality = defaultQuality.trim() || null;
     const fallbackGroup = defaultGroup.trim() || null;
@@ -1115,10 +1124,12 @@ const ImportSeriesModal: React.FC<{
             : typeof e === "object" && e !== null && "text" in e
               ? String((e as { text: unknown }).text)
               : "Failed to add series";
+        retry.add(entry.name.toLowerCase());
         failures.push(`${entry.name}: ${msg}`);
       }
     }
 
+    setSelectedNames(retry);
     setImporting(false);
     if (importedCount > 0) {
       onSaved();
@@ -1145,7 +1156,7 @@ const ImportSeriesModal: React.FC<{
             Import from FlexGet YAML
           </h2>
         </div>
-        <div className="px-4 py-3 space-y-3 overflow-y-auto flex-1">
+        <fieldset disabled={importing} className="min-w-0 px-4 py-3 space-y-3 overflow-y-auto flex-1">
           {error && (
             <div className={`${errorCls} whitespace-pre-wrap`} role="alert">
               {error}
@@ -1353,10 +1364,11 @@ const ImportSeriesModal: React.FC<{
               </div>
             )}
           </div>
-        </div>
+        </fieldset>
         <div className="flex justify-end gap-2 px-4 py-3 border-t border-divider">
           <button
             type="button"
+            disabled={importing}
             onClick={onClose}
             className="px-3 py-1.5 text-sm text-secondary hover:text-text rounded border border-divider cursor-pointer focus-ring"
           >
