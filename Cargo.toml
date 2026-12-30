@@ -63,7 +63,8 @@ debug = false
 [profile.release-github]
 inherits = "release"
 lto = "thin"
-codegen-units = 1
+# Keep default codegen-units (16) for parallel builds in Docker/CI/local;
+# release.yml overrides to lto = "fat" and codegen-units = 1 for official releases.
 strip = "symbols"
 
 [profile.release-debug]
