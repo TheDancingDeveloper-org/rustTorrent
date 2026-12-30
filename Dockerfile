@@ -28,7 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/git/db \
 
 # Alpine 3.24, pinned by multi-arch index digest (linuxserver build dc54c405-ls22,
 # 2026-12-13). 3.21 is end of life (WI-5589). Bump the tag and digest together.
-FROM lscr.io/linuxserver/baseimage-alpine:3.25@sha256:3f24289803ab07ed1a6326031e1580dd8ee3770b0f4731d3b75e3549805202fa
+FROM lscr.io/linuxserver/baseimage-alpine:3.25@sha256:183f330711b9265b94394562317df6b0cf33a676277fce85c5e1b4d7d2a7c4ab
 
 # Pick up security fixes published after the base image was built.
 RUN apk upgrade --no-cache
