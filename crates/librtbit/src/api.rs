@@ -668,8 +668,13 @@ impl Api {
             .add_torrent(add, opts)
             .await
             .context("error adding torrent")
-            .with_status(StatusCode::BAD_REQUEST)?
-        {
+            .map_err(|e| {
+                if e.is::<crate::error::SessionRestoring>() {
+                    ApiError::from(e)
+                } else {
+                    ApiError::from((StatusCode::BAD_REQUEST, e))
+                }
+            })? {
             AddTorrentResponse::AlreadyManaged(id, handle) => {
                 let details = make_torrent_details(
                     Some(id),
@@ -951,12 +956,20 @@ impl Api {
         self.session.categories().list()
     }
 
+    fn require_restored_session(&self) -> Result<()> {
+        if self.session.is_restoring() {
+            return Err(anyhow::Error::new(crate::error::SessionRestoring).into());
+        }
+        Ok(())
+    }
+
     pub async fn api_create_or_edit_category(
         &self,
         name: String,
         save_path: Option<PathBuf>,
         limits: crate::session::ShareLimits,
     ) -> Result<EmptyJsonResponse> {
+        self.require_restored_session()?;
         let mgr = self.session.categories();
         let old_save_path = mgr.get(&name).map(|c| c.save_path);
         let category = name.clone();
@@ -990,6 +1003,7 @@ impl Api {
         name: &str,
         path: Option<PathBuf>,
     ) -> Result<EmptyJsonResponse> {
+        self.require_restored_session()?;
         self.session
             .categories()
             .set_download_path(name, path)
@@ -1002,6 +1016,7 @@ impl Api {
     }
 
     pub async fn api_remove_category(&self, name: &str) -> Result<EmptyJsonResponse> {
+        self.require_restored_session()?;
         self.session
             .categories()
             .remove(name)
@@ -1074,6 +1089,7 @@ impl Api {
 
     /// Unregister tags and strip them from every torrent carrying them.
     pub async fn api_delete_tags(&self, tags: &[String]) -> Result<EmptyJsonResponse> {
+        self.require_restored_session()?;
         let tags = normalize_tags(tags);
         self.session.tags().delete(&tags);
         let affected: Vec<ManagedTorrentHandle> = self.session.with_torrents(|iter| {
@@ -1124,6 +1140,7 @@ impl Api {
 
     /// Rename a tag everywhere: the registry and every torrent that carries it.
     pub async fn api_rename_tag(&self, from: &str, to: &str) -> Result<EmptyJsonResponse> {
+        self.require_restored_session()?;
         let from = from.trim();
         let to = to.trim();
         if from.is_empty() || to.is_empty() {

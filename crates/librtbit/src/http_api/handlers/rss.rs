@@ -213,7 +213,7 @@ pub async fn h_rss_item_download(
     spawn_add(state.clone(), claim, item, opts, None)
         .await
         .map_err(|e| ApiError::from(anyhow::Error::from(e)))?
-        .map_err(|e| ApiError::from(anyhow::anyhow!("Failed to add torrent: {e:#}")))?;
+        .map_err(|e| ApiError::from(e.context("Failed to add torrent")))?;
 
     Ok(Json(serde_json::json!({"status": true})))
 }
@@ -1035,6 +1035,62 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn item_download_is_refused_with_503_while_restoring() {
+        let dir = tempfile::TempDir::with_prefix("rss_restoring").unwrap();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let session = Session::new_with_opts(
+            dir.path().to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_local_service_discovery: true,
+                defer_restore: true,
+                restore_gate: Some(gate),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let api = Api::new(
+            session.clone(),
+            None,
+            #[cfg(feature = "tracing-subscriber-utils")]
+            None,
+        );
+        let db = Arc::new(parking_lot::Mutex::new(
+            RssDatabase::open(&dir.path().join("rss.db")).unwrap(),
+        ));
+        db.lock()
+            .rss_item_upsert(&crate::rss::models::RssItem {
+                id: "item".into(),
+                feed_name: "feed".into(),
+                title: "Show S01E01".into(),
+                url: Some(format!("magnet:?xt=urn:btih:{}", "f".repeat(40))),
+                published_at: None,
+                first_seen_at: jiff::Timestamp::now(),
+                downloaded: false,
+                downloaded_at: None,
+                category: None,
+                size_bytes: 0,
+            })
+            .unwrap();
+        let state = Arc::new(HttpApi::new(
+            api,
+            Some(HttpApiOptions {
+                rss_db: Some(db.clone()),
+                ..Default::default()
+            }),
+        ));
+
+        let response = h_rss_item_download(State(state), Path("item".into()))
+            .await
+            .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(response.headers().contains_key(http::header::RETRY_AFTER));
+        assert!(!db.lock().rss_item_get("item").unwrap().unwrap().downloaded);
+        session.stop().await;
     }
 
     #[tokio::test]

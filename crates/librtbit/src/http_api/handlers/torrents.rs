@@ -355,6 +355,9 @@ async fn h_torrent_queue_move(
     idx: TorrentIdOrHash,
     mv: crate::session::QueueMove,
 ) -> Result<impl IntoResponse> {
+    if state.api.session().is_restoring() {
+        return Err(anyhow::Error::new(crate::error::SessionRestoring).into());
+    }
     let id = state.api.mgr_handle(idx)?.id();
     state.api.session().move_in_queue(&[id], mv).await;
     Ok(axum::Json(crate::api::EmptyJsonResponse {}))
@@ -1605,6 +1608,7 @@ mod tests {
         spawn_utils::BlockingSpawner,
         torrent_state::{ManagedTorrentHandle, TorrentStatsState},
     };
+    use axum::response::IntoResponse;
 
     #[test]
     fn seed_limits_body_roundtrips_and_normalizes_disabled_values() {
@@ -1883,6 +1887,51 @@ mod tests {
             .map_err(|error| anyhow::anyhow!("{error:?}"))?;
         handle.wait_until_initialized().await?;
         assert!(matches!(handle.stats().state, TorrentStatsState::Paused));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn queue_moves_are_refused_with_503_while_restoring() -> anyhow::Result<()> {
+        let output = TempDir::with_prefix("rtbit_http_restoring")?;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let session = Session::new_with_opts(
+            output.path().to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_local_service_discovery: true,
+                defer_restore: true,
+                restore_gate: Some(gate.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+        let api = Api::new(
+            session.clone(),
+            None,
+            #[cfg(feature = "tracing-subscriber-utils")]
+            None,
+        );
+        let state = Arc::new(HttpApi::new(api, Some(HttpApiOptions::default())));
+
+        let idx = || Path(0.into());
+        for response in [
+            h_torrent_queue_top(State(state.clone()), idx())
+                .await
+                .into_response(),
+            h_torrent_queue_up(State(state.clone()), idx())
+                .await
+                .into_response(),
+            h_torrent_queue_down(State(state.clone()), idx())
+                .await
+                .into_response(),
+            h_torrent_queue_bottom(State(state.clone()), idx())
+                .await
+                .into_response(),
+        ] {
+            assert_eq!(response.status(), http::StatusCode::SERVICE_UNAVAILABLE);
+            assert!(response.headers().contains_key(http::header::RETRY_AFTER));
+        }
+        session.stop().await;
         Ok(())
     }
 

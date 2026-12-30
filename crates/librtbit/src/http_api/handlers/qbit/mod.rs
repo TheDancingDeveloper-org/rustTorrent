@@ -191,6 +191,11 @@ fn importable_legacy_tags(tags: BTreeSet<String>) -> Vec<String> {
 /// in the session are dropped. A file that cannot be read or parsed is logged
 /// and left in place.
 async fn migrate_legacy_tag_store(api: &Api, path: &Path) {
+    // Tags of torrents not restored yet would look unknown and be dropped. If
+    // the session shuts down first, leave the file for the next start.
+    if !api.session().wait_restored().await || !api.session().restore_complete() {
+        return;
+    }
     let bytes = match tokio::fs::read(path).await {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
@@ -663,6 +668,68 @@ fn post_body_is_form(headers: &HeaderMap) -> bool {
     }
 }
 
+/// 503 for a call that has to wait until the saved torrents are back.
+fn restoring_response() -> Response {
+    let mut response = qbit_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        crate::error::SessionRestoring.to_string(),
+    );
+    response.headers_mut().insert(
+        http::header::RETRY_AFTER,
+        http::HeaderValue::from(crate::error::RESTORING_RETRY_AFTER_SECS),
+    );
+    response
+}
+
+/// Refuse a call while the saved torrents are restoring: it acts on the whole
+/// session (queue order, a tag or category wherever it is used).
+async fn refuse_while_restoring(
+    State(state): State<Arc<QbitState>>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if state.api_state.api.session().is_restoring() {
+        return restoring_response();
+    }
+    next.run(request).await
+}
+
+/// While restoring, refuse a change aimed at `all` torrents or at one that is
+/// not there (it may be a saved one still to come), rather than report success
+/// for something only partly done.
+async fn refuse_unrestored_targets(
+    State(state): State<Arc<QbitState>>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let api = &state.api_state.api;
+    if !api.session().is_restoring() {
+        return next.run(request).await;
+    }
+    let (parts, body) = request.into_parts();
+    // Same cap as axum's default for the handlers' own body extractor.
+    let Ok(body) = axum::body::to_bytes(body, 2 << 20).await else {
+        return qbit_error(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+    };
+    let unrestored = url::form_urlencoded::parse(&body)
+        .filter(|(key, _)| matches!(&**key, "hashes" | "hash" | "id"))
+        .any(|(_, value)| {
+            value
+                .split('|')
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .any(|h| {
+                    h == "all"
+                        || TorrentIdOrHash::parse(h).is_ok_and(|idx| api.mgr_handle(idx).is_err())
+                })
+        });
+    if unrestored {
+        return restoring_response();
+    }
+    next.run(Request::from_parts(parts, axum::body::Body::from(body)))
+        .await
+}
+
 /// Route a read endpoint on both GET and POST, as the upstream API does.
 fn read<H, T>(handler: H) -> axum::routing::MethodRouter<Arc<QbitState>>
 where
@@ -729,21 +796,9 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
         .route("/setPreferences", post(h_app_set_preferences))
         .route("/shutdown", post(h_app_shutdown));
 
-    // Torrent endpoints
-    let torrents_router = Router::new()
-        .route("/info", read(h_torrents_info))
-        .route("/count", read(h_torrents_count))
-        .route("/properties", read(h_torrents_properties))
-        .route("/files", read(h_torrents_files))
-        .route("/trackers", read(h_torrents_trackers))
-        .route("/webseeds", read(h_torrents_webseeds))
-        .route("/export", read(h_torrents_export))
-        .route("/fetchMetadata", post(h_torrents_fetch_metadata))
-        .route("/parseMetadata", post(h_torrents_parse_metadata))
-        .route("/pieceAvailability", read(h_torrents_piece_availability))
-        .route("/pieceStates", read(h_torrents_piece_states))
-        .route("/pieceHashes", read(h_torrents_piece_hashes))
-        .route("/add", post(h_torrents_add))
+    // Torrent endpoints. While the saved torrents are restoring, changes to
+    // the whole session or to torrents not back yet are refused.
+    let targeted_router = Router::new()
         .route("/pause", post(h_torrents_pause))
         .route("/resume", post(h_torrents_resume))
         .route("/stop", post(h_torrents_stop))
@@ -757,10 +812,6 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
             "/toggleFirstLastPiecePrio",
             post(h_torrents_toggle_first_last_piece_prio),
         )
-        .route("/topPrio", post(h_torrents_top_prio))
-        .route("/bottomPrio", post(h_torrents_bottom_prio))
-        .route("/increasePrio", post(h_torrents_increase_prio))
-        .route("/decreasePrio", post(h_torrents_decrease_prio))
         .route("/recheck", post(h_torrents_recheck))
         .route("/reannounce", post(h_torrents_reannounce))
         .route("/rename", post(h_torrents_rename))
@@ -775,8 +826,6 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
         .route("/editTracker", post(h_torrents_edit_tracker))
         .route("/addPeers", post(h_torrents_add_peers))
         .route("/filePrio", post(h_torrents_file_prio))
-        .route("/downloadLimit", read(h_torrents_download_limit))
-        .route("/uploadLimit", read(h_torrents_upload_limit))
         .route("/setDownloadLimit", post(h_torrents_set_download_limit))
         .route("/setUploadLimit", post(h_torrents_set_upload_limit))
         .route("/setShareLimits", post(h_torrents_set_share_limits))
@@ -787,17 +836,48 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
         .route("/setComment", post(h_torrents_set_comment))
         .route("/setAutoManagement", post(h_torrents_set_auto_management))
         .route("/setSuperSeeding", post(h_torrents_set_super_seeding))
-        .route("/tags", read(h_torrents_tags))
-        .route("/createTags", post(h_torrents_create_tags))
-        .route("/deleteTags", post(h_torrents_delete_tags))
         .route("/addTags", post(h_torrents_add_tags))
         .route("/removeTags", post(h_torrents_remove_tags))
         .route("/setTags", post(h_torrents_set_tags))
+        .route_layer(axum::middleware::from_fn_with_state(
+            qbit_state.clone(),
+            refuse_unrestored_targets,
+        ));
+    let session_wide_router = Router::new()
+        .route("/topPrio", post(h_torrents_top_prio))
+        .route("/bottomPrio", post(h_torrents_bottom_prio))
+        .route("/increasePrio", post(h_torrents_increase_prio))
+        .route("/decreasePrio", post(h_torrents_decrease_prio))
+        .route("/deleteTags", post(h_torrents_delete_tags))
         .route("/renameTag", post(h_torrents_rename_tag))
+        .route("/editCategory", post(h_edit_category))
+        .route("/removeCategories", post(h_remove_categories))
+        .route_layer(axum::middleware::from_fn_with_state(
+            qbit_state.clone(),
+            refuse_while_restoring,
+        ));
+    let torrents_router = Router::new()
+        .route("/info", read(h_torrents_info))
+        .route("/count", read(h_torrents_count))
+        .route("/properties", read(h_torrents_properties))
+        .route("/files", read(h_torrents_files))
+        .route("/trackers", read(h_torrents_trackers))
+        .route("/webseeds", read(h_torrents_webseeds))
+        .route("/export", read(h_torrents_export))
+        .route("/fetchMetadata", post(h_torrents_fetch_metadata))
+        .route("/parseMetadata", post(h_torrents_parse_metadata))
+        .route("/pieceAvailability", read(h_torrents_piece_availability))
+        .route("/pieceStates", read(h_torrents_piece_states))
+        .route("/pieceHashes", read(h_torrents_piece_hashes))
+        .route("/add", post(h_torrents_add))
+        .route("/downloadLimit", read(h_torrents_download_limit))
+        .route("/uploadLimit", read(h_torrents_upload_limit))
+        .route("/tags", read(h_torrents_tags))
+        .route("/createTags", post(h_torrents_create_tags))
         .route("/categories", read(h_categories))
         .route("/createCategory", post(h_create_category))
-        .route("/editCategory", post(h_edit_category))
-        .route("/removeCategories", post(h_remove_categories));
+        .merge(targeted_router)
+        .merge(session_wide_router);
 
     // Transfer info + session speed limits
     let transfer_router = Router::new()
@@ -817,8 +897,20 @@ pub(crate) fn make_qbit_router(api_state: ApiState) -> Router {
             "/setSpeedLimitsMode",
             post(h_transfer_set_speed_limits_mode),
         )
-        .route("/pauseSession", post(h_transfer_pause_session))
-        .route("/resumeSession", post(h_transfer_resume_session))
+        .route(
+            "/pauseSession",
+            post(h_transfer_pause_session).layer(axum::middleware::from_fn_with_state(
+                qbit_state.clone(),
+                refuse_while_restoring,
+            )),
+        )
+        .route(
+            "/resumeSession",
+            post(h_transfer_resume_session).layer(axum::middleware::from_fn_with_state(
+                qbit_state.clone(),
+                refuse_while_restoring,
+            )),
+        )
         .route("/banPeers", post(h_transfer_ban_peers));
 
     let log_router = Router::new()

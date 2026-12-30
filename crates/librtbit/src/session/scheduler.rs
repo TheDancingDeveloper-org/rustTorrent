@@ -468,6 +468,12 @@ impl Session {
     /// Move torrents within the queue. Positions are renumbered densely, and
     /// changed ones are saved. The next policy pass applies the new order.
     pub async fn move_in_queue(&self, ids: &[TorrentId], mv: QueueMove) {
+        // Renumbering a partial queue would clobber the saved positions of the
+        // torrents still to be restored.
+        if self.is_restoring() {
+            warn!("not moving torrents in the queue while the saved torrents are restoring");
+            return;
+        }
         let selected = ids.iter().copied().collect();
         let order = reorder_queue(&self.queue_order(), &selected, mv);
         for (position, id) in order.into_iter().enumerate() {
