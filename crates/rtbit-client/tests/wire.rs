@@ -160,7 +160,7 @@ async fn start_pause_and_delete_post_the_native_routes() {
         "/torrents/7/start",
         "/torrents/7/pause",
         "/torrents/7/forget",
-        "/torrents/7/delete",
+        "/torrents/8/delete",
     ] {
         Mock::given(method("POST"))
             .and(path(route))
@@ -176,7 +176,8 @@ async fn start_pause_and_delete_post_the_native_routes() {
     client.start_torrent(7).await.unwrap();
     client.pause_torrent(7).await.unwrap();
     client.forget_torrent(7).await.unwrap();
-    client.delete_torrent(7).await.unwrap();
+    // Distinct IDs ensure swapping the two endpoints cannot pass this test.
+    client.delete_torrent(8).await.unwrap();
 }
 
 #[tokio::test]

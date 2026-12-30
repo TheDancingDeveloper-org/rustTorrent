@@ -165,4 +165,33 @@ mod tests {
         assert_eq!(movies.len(), 1);
         assert!(cache.filtered(StatusFilter::All, ANY, "other").is_empty());
     }
+
+    #[test]
+    fn combined_filters_keep_daemon_order_and_skip_incomplete_rows() {
+        let mut first = row("z", Some(TorrentState::Paused), Some("music"));
+        first.trackers = Some(vec![
+            "udp://other.example:80".into(),
+            "https://tracker.example/announce".into(),
+        ]);
+        let mut trackerless = row("no tracker", Some(TorrentState::Paused), Some("music"));
+        trackerless.trackers = None;
+        let cache = ListCache {
+            torrents: vec![
+                first,
+                trackerless,
+                row("no stats", None, Some("music")),
+                row("no category", Some(TorrentState::Paused), None),
+                row("live", Some(TorrentState::Live), Some("music")),
+                row("a", Some(TorrentState::Paused), Some("music")),
+            ],
+            ..ListCache::default()
+        };
+
+        assert_eq!(cache.categories(), [ANY, "music"]);
+        assert_eq!(cache.trackers(), [ANY, "other.example", "tracker.example"]);
+        assert_eq!(cache.filtered(StatusFilter::All, ANY, ANY).len(), 6);
+        let filtered = cache.filtered(StatusFilter::Paused, "music", "tracker.example");
+        let names: Vec<_> = filtered.iter().map(|t| t.name.as_deref()).collect();
+        assert_eq!(names, [Some("z"), Some("a")]);
+    }
 }

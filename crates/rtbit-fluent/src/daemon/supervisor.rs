@@ -1331,7 +1331,10 @@ mod tests {
         while Instant::now() < deadline {
             let file = File::open(dir.path().join(LOCK_FILE)).unwrap();
             match file.try_lock() {
-                Ok(()) => drop(file),
+                // Parallel tests can spawn processes that briefly inherit the
+                // descriptor before exec. Release our lock explicitly so the
+                // next attempt only detects contention from another opener.
+                Ok(()) => file.unlock().unwrap(),
                 Err(TryLockError::WouldBlock) => blocked += 1,
                 Err(TryLockError::Error(err)) => panic!("{err}"),
             }

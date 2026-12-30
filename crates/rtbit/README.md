@@ -75,8 +75,8 @@ cargo build --release
 ./target/release/rtbit server start ~/Downloads
 ```
 
-Requires a recent stable Rust (CI builds with 1.100) and Node.js/npm for the bundled web
-UI. See [docs/TESTING.md](docs/TESTING.md) for running the test suites.
+Building from source requires Rust 1.101.0 or newer and Node.js with npm for
+the bundled web UI. See [docs/TESTING.md](docs/TESTING.md) for running the test suites.
 
 ## Configuration
 
