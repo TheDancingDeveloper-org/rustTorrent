@@ -9,4 +9,13 @@
 .github
 .gitea
 benchv2/
+changes/
+ci/
+design/
+docs/
+fuzz/
+packaging/
+scripts/
 systemd/
+tests/
+website/
