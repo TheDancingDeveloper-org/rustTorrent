@@ -11,11 +11,11 @@ and run it all again.
 |---|---|---|
 | `pull_request` | only the areas the diff touches (below) | full |
 | `merge_group` (the queue) | **everything** | full |
-| `push` to `main` | everything | full |
+| `push` to `main` | not run; the queue already tested that tree | full |
 
-Only `pull_request` narrows. A `merge_group` entry, a push and a manual run all
-take the full workspace (`rust_full=true`), and the five required contexts are
-the same on every event.
+Only `pull_request` narrows. A `merge_group` entry and a manual run take the
+full workspace (`rust_full=true`), and the five required contexts are the same
+on both `pull_request` and `merge_group`.
 
 Container-backed compat checks (the real-qBittorrent differential harness and
 the Sonarr end-to-end smoke) run on demand in `compat-nightly.yml`, not per PR.
@@ -23,33 +23,60 @@ See [TESTING.md](TESTING.md#webui-api-v2-compatibility-client-replay-and-differe
 
 ### Path scoping on a pull request
 
-`ci.yml`'s `classify changes` job diffs the PR against its merge base:
+`ci.yml`'s `classify changes` job diffs the PR against its merge base and maps
+the paths with `ci/classify-changes.sh`. `scripts/test-ci-classify.sh` tests
+that mapping; add a case there when you change a rule.
 
 | Changed paths | Runs |
 |---|---|
 | `.github/`, `ci/`, `.cargo/`, `Dockerfile*`, `.dockerignore`, `rust-toolchain.toml` | everything, as in the queue |
 | `crates/librtbit/` (outside the web UI) | `rust`, scoped to `swarmforge` |
+| `crates/librtbit/src/http_api_types.rs` | `rust`, scoped to `swarmforge` and `rtbit-fluent` (API type consumer) |
+| `crates/librtbit/build.rs` | `rust`, scoped to `swarmforge`, plus the embedded web UI build check |
 | `crates/rtbit/` | `rust`, scoped to `rtbit` |
-| `crates/rtbit-client/`, `crates/rtbit-ui-core/` | `rust`, plus `rtbit-fluent` nextest (reverse dependencies) |
-| `crates/librtbit/src/http_api_types.rs` | `rust`, plus `rtbit-fluent` nextest (API type consumer) |
+| `crates/rtbit-client/` | `rust`, scoped to `rtbit-client` and `rtbit-fluent` (reverse dependency) |
+| `crates/rtbit-ui-core/` | `rust`, scoped to `rtbit-ui-core` and `rtbit-fluent` (reverse dependency) |
 | `crates/librtbit/webui/` | `webui`, `gui-e2e` |
 | `Cargo.toml`, `Cargo.lock`, `fuzz/`, `tests/`, `benchv2/`, any other `crates/*` path | `rust`, full workspace |
 | `website/` | `website` |
 | anything else (docs, design) | nothing; the skipped jobs report success |
 
-The scope is deliberately conservative. `cargo` resolves `--features` against
-the packages it selects, and `default-tls` exists only on `swarmforge`
-(`crates/librtbit`) and `rtbit`. So only those two crates can be named in a
-narrowed run; any other crate, a new member, a root-level file or a change
-that alters how the workspace resolves (the lockfile, the root manifest, the
-toolchain, cargo config, workflows and task scripts) takes the full workspace.
-The scope is also widened when the classifier sees a Rust change it cannot
-attribute to a package, so it never silently runs nothing.
+A PR that matches several rows runs all of them, with each package selected
+once.
 
-`rtbit-fluent` is a reverse dependency of `rtbit-client` and `rtbit-ui-core`,
-and consumes `librtbit` API types from `http_api_types.rs`. Those paths set a
-separate fluent flag so the `rust` job runs `cargo nextest -p rtbit-fluent`
-without applying the daemon-only `default-tls` feature.
+The scope is deliberately conservative. Any crate not in the table, a new
+member, a root-level file or a change that alters how the workspace resolves
+(the lockfile, the root manifest, the toolchain, cargo config, workflows and
+task scripts) takes the full workspace. The scope is also widened when the
+classifier sees a Rust change it cannot attribute to a package, so it never
+silently runs nothing.
+
+A narrowed `rust` job runs clippy and nextest once for each of two package
+lists, and skips a list that is empty:
+
+- **Daemon packages** (`rust_packages`: `swarmforge`, `rtbit`) take
+  `--no-default-features --features default-tls`. Only these two crates have
+  `default-tls`. When `swarmforge` is selected, `swarmforge/http-api` and
+  `swarmforge/http-api-client` are added: without them the crate compiles
+  without `http_api_types.rs`, the HTTP API and RSS, and their tests are
+  silently missing. `rtbit` always enables both, so the full workspace run
+  needs no extra features.
+- **Client packages** (`rust_client_packages`: `rtbit-client`, `rtbit-ui-core`,
+  `rtbit-fluent`) run without the daemon feature flags.
+
+The gpui system libraries are installed only when `rtbit-fluent` is in scope
+or the run is full.
+
+### Embedded web UI build check
+
+`crates/librtbit/build.rs` builds the web UI when the `webui` feature is on. It
+skips `npm ci` when the stamp in `node_modules` matches the host triple, the
+Node and npm versions, and the contents of `package.json` and
+`package-lock.json`. If either version cannot be read, it always installs.
+
+Full runs and PRs that touch `build.rs` run `cargo check -p swarmforge` with
+the `webui` feature twice in the `rust` job. The check fails if the second pass
+does not rebuild the UI, or if it runs `npm ci` again.
 
 ### Cache and test runner
 
@@ -65,9 +92,11 @@ skip today; if a doctest gains assertions, add a `cargo test --doc` step rather
 than assume nextest covered it.
 
 The `scripts` job is not path-scoped: it runs `scripts/check-repo-hygiene.sh`,
-`scripts/test-publish.sh`, `scripts/test-runner-policy.sh`,
-`packaging/scripts/test-render.sh` and `scripts/test_import_qbit.py` on every run,
-because they take seconds and guard files outside every scoped path.
+`scripts/test-ci-classify.sh`, `scripts/test-publish.sh`,
+`scripts/test-runner-policy.sh`, `packaging/scripts/test-render.sh`,
+`packaging/scripts/tests/verify-release-guard.sh` and
+`scripts/test_import_qbit.py` on every run, because they take seconds and guard
+files outside every scoped path.
 
 `ci.yml` no longer uses `paths-ignore`. A required check that never starts
 leaves a PR or queue entry waiting forever; a skipped job reports success.
