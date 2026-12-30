@@ -34,9 +34,16 @@ reject() {
   grep -qF -- "$2" <<<"$out" || fail "runs-on:$1 did not report '$2': $out"
 }
 
-unhosted="runner selection is not explicitly self-hosted"
+unhosted="runner selection is not allowed"
 dynamic="dynamic runner selection requires explicit review"
 
+accept ' ubuntu-24.04'
+mv "$work/.github/workflows/ci.yml" "$work/.github/workflows/release.yml"
+if (cd "$work" && python3 "$check" >/dev/null 2>&1); then
+  fail "accepted hosted release job"
+fi
+mv "$work/.github/workflows/release.yml" "$work/.github/workflows/ci.yml"
+reject ' [ubuntu-24.04, linux]' "$unhosted"
 accept ' ci-small'
 accept ' [ci-small]'
 accept $'\n      - ci-small'

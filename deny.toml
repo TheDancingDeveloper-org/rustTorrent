@@ -19,9 +19,6 @@ ignore = [
     # pulled in only by console-subscriber, behind the optional tokio-console
     # feature (librtbit/rtbit).
     { id = "RUSTSEC-2026-0542", reason = "Accepted 2026-12-08, narrowed 2026-12-09 (WI-5293): humantime is still pulled in only by console-subscriber, behind the optional tokio-console feature (librtbit/rtbit). Drop this once console-subscriber moves off humantime or the feature is retired." },
-    # 2026-12-28: fixed in the locked zbus 5.19.1 and 6.9.0. The advisory lists
-    # only >=6.9.0 until rustsec/advisory-db#3841 merges; drop this then.
-    { id = "RUSTSEC-2026-0724", reason = "Fixed in the locked zbus 5.19.1 (backport) and 6.9.0; advisory metadata not yet updated (rustsec/advisory-db#3841). Never lock zbus below 5.19.1." },
 ]
 
 [licenses]

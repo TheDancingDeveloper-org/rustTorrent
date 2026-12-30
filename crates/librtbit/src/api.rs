@@ -225,6 +225,14 @@ impl From<Id20> for TorrentIdOrHash {
     }
 }
 
+impl FromStr for TorrentIdOrHash {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> anyhow::Result<Self> {
+        Self::parse(value)
+    }
+}
+
 impl<'a> TryFrom<&'a str> for TorrentIdOrHash {
     type Error = anyhow::Error;
 
@@ -241,6 +249,20 @@ impl TorrentIdOrHash {
         }
         let id: TorrentId = s.parse()?;
         Ok(id.into())
+    }
+}
+
+#[test]
+fn torrent_id_or_hash_string_conversions_agree() {
+    for input in ["42", "0123456789abcdef0123456789abcdef01234567"] {
+        let parsed = input.parse::<TorrentIdOrHash>().unwrap();
+        let converted = TorrentIdOrHash::try_from(input).unwrap();
+        assert_eq!(parsed.to_string(), input);
+        assert_eq!(converted.to_string(), input);
+    }
+    for input in ["", "not-an-id", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
+        assert!(input.parse::<TorrentIdOrHash>().is_err());
+        assert!(TorrentIdOrHash::try_from(input).is_err());
     }
 }
 
