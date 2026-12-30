@@ -83,3 +83,42 @@ test("settings search finds backup export and import actions", async ({
   await expect(results).toContainText("Export settings backup (JSON)");
   await expect(results).toContainText("Import settings backup (JSON)");
 });
+
+test("checkbox list limits backup export and import to selected sections", async ({
+  page,
+}) => {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("tab", { name: "Backup" }).click();
+
+  await expect(dialog.getByText("All included (none checked)")).toBeVisible();
+  const group = dialog.getByRole("group", { name: "Sections to include" });
+  await group.getByRole("checkbox", { name: "Folders" }).check();
+  await group.getByRole("checkbox", { name: "RSS feeds" }).check();
+  await expect(dialog.getByText("2 selected")).toBeVisible();
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    dialog.getByRole("button", { name: "Export JSON" }).click(),
+  ]);
+  const raw = await readFile((await download.path())!, "utf8");
+  const parsed = JSON.parse(raw);
+
+  expect(Object.keys(parsed.settings).sort()).toEqual(["folders", "rss_feeds"]);
+  await expect(dialog.getByRole("status")).toContainText("Exported 2 setting groups");
+
+  // Re-import with only Folders checked; RSS feeds should be skipped.
+  await group.getByRole("checkbox", { name: "RSS feeds" }).uncheck();
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "partial.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(parsed, null, 2)),
+  });
+  await expect(dialog.getByRole("status")).toContainText(
+    "Imported 1 setting groups: Folders.",
+  );
+
+  // Clear restores "all included".
+  await dialog.getByRole("button", { name: "Clear" }).click();
+  await expect(dialog.getByText("All included (none checked)")).toBeVisible();
+});

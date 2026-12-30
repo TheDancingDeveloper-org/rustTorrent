@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  BACKUP_SECTION_KEYS,
   SETTINGS_BACKUP_FORMAT,
   SETTINGS_BACKUP_VERSION,
   backupFileName,
@@ -10,7 +11,9 @@ import {
   extractRssRuleBackup,
   extractRssSeriesBackup,
   extractWritableNetworkSettings,
+  filterBackupSections,
   parseSettingsBackup,
+  resolveSelectedBackupSections,
   serializeSettingsBackup,
   summarizeBackupSections,
 } from "./settingsBackup.ts";
@@ -235,4 +238,26 @@ test("parseSettingsBackup rejects invalid section field types", () => {
     () => parseSettingsBackup(wrap({ ui: { speed_limit_unit: "gbps" } })),
     /speed_limit_unit/i,
   );
+});
+
+test("resolveSelectedBackupSections returns all sections when none are selected", () => {
+  assert.deepEqual(resolveSelectedBackupSections([]), BACKUP_SECTION_KEYS);
+  assert.deepEqual(resolveSelectedBackupSections(["ui", "folders", "ui"]), [
+    "folders",
+    "ui",
+  ]);
+});
+
+test("filterBackupSections includes all when selection is empty and only marked keys otherwise", () => {
+  const settings = {
+    folders: { download_folder: "/data", completed_folder: null },
+    rss_feeds: [],
+    ui: { start_paused: true },
+  };
+  assert.deepEqual(filterBackupSections(settings, []), settings);
+  assert.deepEqual(filterBackupSections(settings, ["folders", "rss_feeds"]), {
+    folders: settings.folders,
+    rss_feeds: settings.rss_feeds,
+  });
+  assert.deepEqual(filterBackupSections(settings, ["proxy"]), {});
 });

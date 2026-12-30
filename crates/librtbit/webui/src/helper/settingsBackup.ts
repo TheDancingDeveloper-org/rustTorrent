@@ -531,7 +531,9 @@ export function parseSettingsBackup(raw: string): SettingsBackupData {
   };
 }
 
-const SECTION_LABELS: Record<keyof SettingsBackupSections, string> = {
+export type BackupSectionKey = keyof SettingsBackupSections;
+
+export const BACKUP_SECTION_LABELS: Record<BackupSectionKey, string> = {
   limits: "Speed & queue limits",
   folders: "Folders",
   downloads: "Downloads",
@@ -549,10 +551,38 @@ const SECTION_LABELS: Record<keyof SettingsBackupSections, string> = {
   ui: "UI preferences",
 };
 
+export const BACKUP_SECTION_KEYS = Object.keys(
+  BACKUP_SECTION_LABELS,
+) as BackupSectionKey[];
+
+/** If no sections are selected, returns all sections. */
+export function resolveSelectedBackupSections(
+  selected: readonly BackupSectionKey[],
+): BackupSectionKey[] {
+  if (selected.length === 0) return [...BACKUP_SECTION_KEYS];
+  const wanted = new Set(selected);
+  return BACKUP_SECTION_KEYS.filter((key) => wanted.has(key));
+}
+
+/** Filters a backup settings object to the selected sections (or all if none selected). */
+export function filterBackupSections(
+  settings: SettingsBackupSections,
+  selected: readonly BackupSectionKey[],
+): SettingsBackupSections {
+  const allowed = resolveSelectedBackupSections(selected);
+  const filtered: SettingsBackupSections = {};
+  for (const key of allowed) {
+    if (settings[key] !== undefined) {
+      (filtered as Record<BackupSectionKey, unknown>)[key] = settings[key];
+    }
+  }
+  return filtered;
+}
+
 export function summarizeBackupSections(
   settings: SettingsBackupSections,
 ): string[] {
-  return (Object.keys(SECTION_LABELS) as (keyof SettingsBackupSections)[])
-    .filter((key) => settings[key] !== undefined)
-    .map((key) => SECTION_LABELS[key]);
+  return BACKUP_SECTION_KEYS.filter((key) => settings[key] !== undefined).map(
+    (key) => BACKUP_SECTION_LABELS[key],
+  );
 }

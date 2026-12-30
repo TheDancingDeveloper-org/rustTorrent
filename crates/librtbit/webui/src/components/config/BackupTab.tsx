@@ -13,14 +13,18 @@ import {
 } from "../../helper/speedLimitUnit";
 import { loadViewPref, oneOf, saveViewPref } from "../../helper/viewPrefs";
 import {
+  BACKUP_SECTION_KEYS,
+  BACKUP_SECTION_LABELS,
   backupFileName,
   extractRssNotificationBackup,
   extractRssRuleBackup,
   extractRssSeriesBackup,
   extractWritableNetworkSettings,
+  filterBackupSections,
   parseSettingsBackup,
   serializeSettingsBackup,
   summarizeBackupSections,
+  type BackupSectionKey,
   type SettingsBackupSections,
 } from "../../helper/settingsBackup";
 import { Fieldset } from "../forms/Fieldset";
@@ -49,10 +53,22 @@ const errorMessage = (err: unknown): string => {
 export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
   const API = useContext(APIContext);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [selectedSections, setSelectedSections] = useState<
+    Set<BackupSectionKey>
+  >(() => new Set());
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const toggleSection = (key: BackupSectionKey) => {
+    setSelectedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const handleExport = async () => {
     setExporting(true);
@@ -129,7 +145,9 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
         );
       }
 
-      const json = serializeSettingsBackup(settings);
+      const selected = [...selectedSections];
+      const filteredSettings = filterBackupSections(settings, selected);
+      const json = serializeSettingsBackup(filteredSettings);
       const filename = backupFileName();
       const blob = new Blob([json], { type: "application/json" });
       const blobUrl = URL.createObjectURL(blob);
@@ -139,7 +157,7 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
       a.click();
       URL.revokeObjectURL(blobUrl);
 
-      const count = summarizeBackupSections(settings).length;
+      const count = summarizeBackupSections(filteredSettings).length;
       setStatus(`Exported ${count} setting groups to ${filename}.`);
     } catch (err) {
       setError(`Could not export settings: ${errorMessage(err)}`);
@@ -161,10 +179,12 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
     try {
       const text = await file.text();
       const backup = parseSettingsBackup(text);
-      const { settings } = backup;
+      const settings = filterBackupSections(backup.settings, [
+        ...selectedSections,
+      ]);
       const sections = summarizeBackupSections(settings);
       if (sections.length === 0) {
-        setStatus("Backup file contains no settings to import.");
+        setStatus("No matching settings to import for the selected sections.");
         return;
       }
 
@@ -376,6 +396,50 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
           JSON file or restore them from a backup. Passwords, API keys, auth
           tokens, and notification secrets are never included.
         </p>
+
+        <div className="border-t border-divider pt-2 pb-3">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-sm font-medium text-text">
+              Sections to include
+            </span>
+            <div className="flex items-center gap-2 text-xs text-secondary">
+              <span>
+                {selectedSections.size === 0
+                  ? "All included (none checked)"
+                  : `${selectedSections.size} selected`}
+              </span>
+              {selectedSections.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedSections(new Set())}
+                  className="underline text-secondary hover:text-text cursor-pointer focus-ring rounded px-1"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+          <div
+            role="group"
+            aria-label="Sections to include"
+            className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5"
+          >
+            {BACKUP_SECTION_KEYS.map((key) => (
+              <label
+                key={key}
+                className="flex items-center gap-2 text-sm text-text cursor-pointer select-none"
+              >
+                <input
+                  type="checkbox"
+                  checked={selectedSections.has(key)}
+                  onChange={() => toggleSection(key)}
+                  className="h-4 w-4 rounded border-divider-strong bg-surface accent-primary focus-ring cursor-pointer"
+                />
+                <span>{BACKUP_SECTION_LABELS[key]}</span>
+              </label>
+            ))}
+          </div>
+        </div>
 
         <SettingRow
           setting="export-backup"
