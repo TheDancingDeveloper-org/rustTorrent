@@ -175,3 +175,49 @@ async fn download_extract_forget_delete() {
     let list = dl_client.torrents().await.unwrap();
     assert_eq!(list.total, 0, "torrent removed after delete");
 }
+
+/// Exercise both removal modes against known paths, without relying on a peer
+/// to re-download a file that should have survived a forget.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "e2e: boots a real daemon, runs in merge queue"]
+async fn removal_only_deletes_requested_files() {
+    let home = TempDir::new().unwrap();
+    provision_auth(home.path());
+    let daemon = Daemon::start(home.path(), &["--listen-ip", "127.0.0.1"], &[]);
+    let mut client = daemon.client().await;
+    let dir = &daemon.download_dir;
+    let digests = create_test_payload(dir, &[("one.bin", 16384), ("nested/two.bin", 8192)]);
+    let torrent = home.path().join("files.torrent");
+    create_torrent_file(dir, &torrent, 16384, None);
+    let bytes = std::fs::read(torrent).unwrap();
+
+    // This file shares a directory with a payload but is absent from the metadata.
+    let sibling = dir.join("nested/keep.txt");
+    std::fs::write(&sibling, b"unrelated").unwrap();
+    for delete_files in [false, true] {
+        client
+            .add_torrent_file(&bytes, Some(dir.to_str().unwrap()), None, false)
+            .await
+            .unwrap();
+        let list = client.torrents().await.unwrap();
+        assert_eq!(list.total, 1);
+        let id = list.torrents[0].id.unwrap();
+        wait_torrent_finished(&mut client, id, 30).await;
+
+        if delete_files {
+            client.delete_torrent(id).await.unwrap();
+        } else {
+            client.forget_torrent(id).await.unwrap();
+        }
+        assert_eq!(client.torrents().await.unwrap().total, 0);
+        assert_eq!(std::fs::read(&sibling).unwrap(), b"unrelated");
+        for (name, digest) in &digests {
+            let file = dir.join(name);
+            if delete_files {
+                assert!(!file.try_exists().unwrap(), "delete left {name} on disk");
+            } else {
+                assert_eq!(sha256_file(&file), *digest, "forget changed {name}");
+            }
+        }
+    }
+}
