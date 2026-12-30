@@ -415,24 +415,62 @@ impl RssDatabase {
         feed_name: Option<&str>,
         limit: usize,
     ) -> anyhow::Result<Vec<RssItem>> {
+        self.rss_items_list_filtered(feed_name, limit, false)
+    }
+
+    /// List RSS items from enabled feeds only, optionally filtered by feed name.
+    ///
+    /// Items belonging to feeds with `enabled = 0` are excluded in SQL before
+    /// `LIMIT` is applied so enabled feeds keep their full page quota.
+    pub fn rss_items_list_enabled(
+        &self,
+        feed_name: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<RssItem>> {
+        self.rss_items_list_filtered(feed_name, limit, true)
+    }
+
+    fn rss_items_list_filtered(
+        &self,
+        feed_name: Option<&str>,
+        limit: usize,
+        enabled_only: bool,
+    ) -> anyhow::Result<Vec<RssItem>> {
+        let enabled_clause = if enabled_only {
+            " AND COALESCE(f.enabled, 1) != 0"
+        } else {
+            ""
+        };
         if let Some(name) = feed_name {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, feed_name, title, url, published_at, first_seen_at,
-                 downloaded, downloaded_at, category, size_bytes
-                 FROM rss_items WHERE feed_name = ?1
-                 ORDER BY first_seen_at DESC LIMIT ?2",
-            )?;
+            let sql = format!(
+                "SELECT i.id, i.feed_name, i.title, i.url, i.published_at, i.first_seen_at,
+                 i.downloaded, i.downloaded_at, i.category, i.size_bytes
+                 FROM rss_items i
+                 LEFT JOIN rss_feeds f ON f.name = i.feed_name
+                 WHERE i.feed_name = ?1{enabled_clause}
+                 ORDER BY i.first_seen_at DESC LIMIT ?2"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
             let items = stmt
                 .query_map(params![name, limit as i64], |row| self.map_rss_item(row))?
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(items);
         }
 
-        let mut stmt = self.conn.prepare(
-            "SELECT id, feed_name, title, url, published_at, first_seen_at,
-             downloaded, downloaded_at, category, size_bytes
-             FROM rss_items ORDER BY first_seen_at DESC LIMIT ?1",
-        )?;
+        let where_clause = if enabled_only {
+            "WHERE COALESCE(f.enabled, 1) != 0"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT i.id, i.feed_name, i.title, i.url, i.published_at, i.first_seen_at,
+             i.downloaded, i.downloaded_at, i.category, i.size_bytes
+             FROM rss_items i
+             LEFT JOIN rss_feeds f ON f.name = i.feed_name
+             {where_clause}
+             ORDER BY i.first_seen_at DESC LIMIT ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let items = stmt
             .query_map(params![limit as i64], |row| self.map_rss_item(row))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -1263,6 +1301,67 @@ mod tests {
         assert!(rules.iter().all(|rule| rule.id != "rule-a"));
         let shared = rules.iter().find(|rule| rule.id == "rule-shared").unwrap();
         assert_eq!(shared.feed_names, vec!["feed-b".to_string()]);
+    }
+
+    #[test]
+    fn disabled_feed_items_are_excluded_from_enabled_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = RssDatabase::open(&dir.path().join("rss.db")).unwrap();
+
+        let make_feed = |name: &str, enabled: bool| super::super::config::RssFeedConfig {
+            name: name.into(),
+            url: format!("https://example.com/{name}.xml"),
+            poll_interval_secs: 900,
+            category: None,
+            filter_regex: None,
+            enabled,
+            auto_download: false,
+        };
+        let make_item = |id: &str, feed_name: &str, secs: i64| RssItem {
+            id: id.into(),
+            feed_name: feed_name.into(),
+            title: format!("Item {id}"),
+            url: None,
+            published_at: None,
+            first_seen_at: Timestamp::from_second(secs).unwrap(),
+            downloaded: false,
+            downloaded_at: None,
+            category: None,
+            size_bytes: 0,
+        };
+
+        db.feed_upsert(&make_feed("enabled-feed", true)).unwrap();
+        db.feed_upsert(&make_feed("disabled-feed", false)).unwrap();
+
+        // Disabled feed has the newest item; enabled feed has an older item.
+        db.rss_item_upsert(&make_item("old-enabled", "enabled-feed", 100))
+            .unwrap();
+        db.rss_item_upsert(&make_item("new-disabled", "disabled-feed", 200))
+            .unwrap();
+
+        // With limit = 1, the disabled item must be excluded *before* LIMIT.
+        let items = db.rss_items_list_enabled(None, 1).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, "old-enabled");
+
+        // Explicit filter on a disabled feed returns empty.
+        assert!(
+            db.rss_items_list_enabled(Some("disabled-feed"), 10)
+                .unwrap()
+                .is_empty()
+        );
+        // Persisted items remain in rss_items for deduplication / re-enable.
+        assert_eq!(db.rss_items_list(None, 10).unwrap().len(), 2);
+
+        // Re-enabling makes the item visible again.
+        db.feed_upsert(&make_feed("disabled-feed", true)).unwrap();
+        assert_eq!(db.rss_items_list_enabled(None, 10).unwrap().len(), 2);
+        assert_eq!(
+            db.rss_items_list_enabled(Some("disabled-feed"), 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

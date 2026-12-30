@@ -787,8 +787,16 @@ export const MockRssAPI = {
   deleteFeed: async (name: string) => {
     mockRssFeeds = mockRssFeeds.filter((feed) => feed.name !== name);
   },
-  getItems: async (feed?: string) =>
-    mockRssItems.filter((item) => !feed || item.feed_name === feed),
+  getItems: async (feed?: string) => {
+    const disabledFeeds = new Set(
+      mockRssFeeds.filter((f) => !f.enabled).map((f) => f.name),
+    );
+    return mockRssItems.filter(
+      (item) =>
+        !disabledFeeds.has(item.feed_name) &&
+        (!feed || item.feed_name === feed),
+    );
+  },
   downloadItem: async (id: string) => {
     mockRssItems = mockRssItems.map((item) =>
       item.id === id
