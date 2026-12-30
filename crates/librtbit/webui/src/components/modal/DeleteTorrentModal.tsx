@@ -47,7 +47,8 @@ export const DeleteTorrentModal: React.FC<{
         await deleteMethod(torrent.id);
       } catch (e) {
         const name = torrent.name || `id=${torrent.id}`;
-        errors.push(`${name}: ${e}`);
+        const reason = (e as { text?: unknown })?.text ?? e;
+        errors.push(`${name}: ${reason}`);
       }
     }
 
@@ -70,7 +71,7 @@ export const DeleteTorrentModal: React.FC<{
     : "Delete torrent";
 
   return (
-    <Modal isOpen={show} onClose={onHide} title={title}>
+    <Modal isOpen={show} onClose={close} title={title}>
       <ModalBody>
         <p className="text-text mb-3">
           {isBulk

@@ -1,20 +1,40 @@
 # rustTorrent
 
-A modern, self-hostable BitTorrent client written in Rust — a single small binary with a
-clean web UI, a full HTTP API, and qBittorrent-compatible endpoints for the tools you
-already run.
+rustTorrent is a native BitTorrent app for **Windows and Linux**, written in Rust.
+Download on your computer, or use the same desktop app to manage a server that
+keeps seeding while your laptop is off.
 
-> **Beta software.** rustTorrent is under active development. Expect bugs, breaking
-> changes, and incomplete features. [Report issues](https://github.com/TheDancingDeveloper-org/rustTorrent/issues).
+[Download the desktop beta](https://github.com/TheDancingDeveloper-org/rustTorrent/releases) ·
+[Self-host with Docker](#docker) · [Try the web UI](https://rusttorrent.dev/demo/) ·
+[Website](https://rusttorrent.dev/) · [Discord](https://discord.gg/NhxA5YFWEt)
 
-**Website:** [rusttorrent.dev](https://rusttorrent.dev/) ·
-**Live demo:** [rusttorrent.dev/demo](https://rusttorrent.dev/demo/) ·
-**Discord:** [discord.gg/NhxA5YFWEt](https://discord.gg/NhxA5YFWEt)
+![Native desktop in dark mode showing transfer speeds, tracker filters and details for a Debian download](website/img/desktop.png)
 
-![The rustTorrent web UI from the live demo: the torrent list with progress, state and ratio, and status, category and tracker filters in the sidebar](docs/images/web-ui.png)
+> **Beta software.** Expect bugs, breaking changes and incomplete features.
+> [Report issues](https://github.com/TheDancingDeveloper-org/rustTorrent/issues).
+
+## Install the desktop app
+
+Open **Assets** on the [newest beta release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases).
+Both packages below include the local download engine. You can start without Docker or a separate server.
+
+| Platform | Choose this file | Install |
+| --- | --- | --- |
+| Windows x64 | `rtbit-desktop-…-windows-x86_64.msi` | Run the installer and launch rustTorrent. |
+| Debian or Ubuntu x64 | `rtbit-fluent-…-amd64.deb` | Open the package in your software installer. |
+
+Select **Magnet** to paste a link or **Add** to open a torrent file. Choose a save
+folder, select files and set speed limits before starting the download.
+
+![Desktop add dialog in light mode with a magnet link field, folder picker, file selection and per-torrent limits](design/audits/2026-12-17-fluent/add-dialog-default-light.png)
+
+Already running rustTorrent elsewhere? Open **Settings → Advanced → Connect to a remote daemon**
+and sign in to your server. Files stay on the machine running the engine.
 
 ## Features
 
+- **Native desktop** — organise transfers with categories and tags, filter by tracker,
+  and inspect files, peers and individual pieces. The GPU-rendered client uses GPUI.
 - **Web UI** — responsive React + TypeScript interface with a compact table view, detail
   panes, and dark mode. Works from any browser, desktop or mobile.
 - **HTTP API** — everything the UI does is an API call: add torrents, query state, select
@@ -28,13 +48,15 @@ already run.
 - **RSS automation** — subscribe to feeds with filter rules and download new releases
   automatically.
 - **Docker ready** — multi-stage build producing a minimal scratch-based image.
-- **Native desktop client** — `rtbit-fluent`, a GPU-rendered client built on gpui with
-  the Fluent design system, for managing a local or remote daemon. Linux `.deb`, `.rpm`
-  and binary, plus a signed Windows `.exe` and `.msi`, ship with each release.
 - **Memory safe** — written entirely in Rust; the bencode, DHT, and peer-protocol parsers
   are additionally fuzz-tested.
 
 ## Quick start
+
+For the [desktop app](#install-the-desktop-app), use the installers above.
+The options below run the server with its built-in browser interface.
+
+![Web UI showing the torrent list and sidebar filters](docs/images/web-ui.png)
 
 ### Docker
 
@@ -81,7 +103,7 @@ need reproducible deployments. Other tags are used for development:
 Container images are published for `linux/amd64` and `linux/arm64` for release
 tags only; `main` builds are `linux/amd64`.
 
-### Prebuilt binaries
+### Prebuilt server binaries
 
 Static binaries for Linux and Windows, with SHA256 checksums, are attached to
 each [GitHub release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases):
@@ -104,8 +126,8 @@ cargo build --release
 ./target/release/rtbit server start ~/Downloads
 ```
 
-Requires a recent stable Rust (CI builds with 1.100) and Node.js/npm for the bundled web
-UI.
+Building from source requires Rust 1.101.0 or newer and Node.js with npm for
+the bundled web UI.
 
 **Development shortcuts:**
 
@@ -145,6 +167,7 @@ The project has several names, and they refer to different things:
 
 - **rustTorrent** is the project, the repository and the container image
   (`rusttorrent`).
+- **`rtbit-fluent`** is the native desktop app.
 - **`rtbit`** is the command-line program (`rtbit server start …`) and the
   `crates/rtbit` package.
 - **`librtbit`** is the core engine library, in `crates/librtbit`. It is published

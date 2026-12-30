@@ -23,14 +23,14 @@ concurrency:
 jobs:
   changes:
     name: classify changes
-    # Fork pull requests reach self-hosted runners only on the event where a
+    # Fork pull requests run CI only on the event where a
     # maintainer adds `safe-to-test`. Every other job needs this one, so
     # skipping it here skips the whole fork run.
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
       (github.event.action == 'labeled' && github.event.label.name == 'safe-to-test')
-    runs-on: [ci-small]
+    runs-on: ubuntu-24.04
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
       rust_full: ${{ steps.classify.outputs.rust_full }}
@@ -102,7 +102,7 @@ jobs:
   # seconds and touch no network, so they run on every event.
   scripts:
     needs: changes
-    runs-on: [ci-small]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: bash scripts/check-repo-hygiene.sh
@@ -115,7 +115,10 @@ jobs:
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: [self-hosted, linux, rust-heavy]
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # rtbit-fluent builds gpui, whose Linux dependencies (fontconfig via
@@ -127,7 +130,7 @@ jobs:
         run: |
           apt_ok=false
           for attempt in 1 2 3 4 5; do
-            if apt-get update -qq -o Acquire::Retries=5 && apt-get install -y -o Acquire::Retries=5 libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libwayland-dev; then
+            if sudo apt-get update -qq -o Acquire::Retries=5 && sudo apt-get install -y -o Acquire::Retries=5 libfontconfig1-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libwayland-dev; then
               apt_ok=true
               break
             fi
@@ -156,17 +159,16 @@ jobs:
             args+=(-p "$pkg")
           done
           printf 'full=false\nargs=%s\n' "${args[*]}" >>"$GITHUB_OUTPUT"
-      # Rust compilation caching is handled by kache (RUSTC_WRAPPER=kache) on the
-      # self-hosted runners via in-cluster Garage S3; Swatinem/rust-cache is
-      # omitted because transferring the ~3.3 GB target/ tarball over WAN took
-      # ~20 min per job and timed out on Azure SAS expiry.
       - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: cargo-nextest
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          toolchain: "1.100"
+          toolchain: "1.101.0"
           components: rustfmt,clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo fmt --all -- --check
       - name: Clippy
         env:
@@ -210,7 +212,7 @@ jobs:
   webui:
     needs: changes
     if: needs.changes.outputs.webui == 'true'
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -228,7 +230,7 @@ jobs:
         run: npm run build
 
   gui-e2e:
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-24.04
     needs: [changes, webui]
     if: needs.changes.outputs.webui == 'true'
     steps:
@@ -265,7 +267,7 @@ jobs:
   website:
     needs: changes
     if: needs.changes.outputs.website == 'true'
-    runs-on: [ci-small]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: ci/tasks/website-check

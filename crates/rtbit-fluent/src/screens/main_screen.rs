@@ -3159,7 +3159,11 @@ fn eta_seconds(torrent: &Torrent) -> Option<f64> {
     let stats = torrent.stats.as_ref()?;
     let remaining = stats.total_bytes.saturating_sub(stats.progress_bytes) as f64;
     let rate = download_bytes_per_sec(torrent);
-    (remaining > 0.0 && rate > 0.0).then(|| remaining / rate)
+    if remaining > 0.0 && rate > 0.0 {
+        Some(remaining / rate)
+    } else {
+        None
+    }
 }
 
 fn eta_text(torrent: &Torrent) -> String {
@@ -3297,7 +3301,10 @@ fn plain_text(column: &str, torrent: &Torrent) -> String {
 /// Uploaded over downloaded bytes, or `None` before anything has arrived.
 fn ratio(torrent: &Torrent) -> Option<f64> {
     let stats = torrent.stats.as_ref()?;
-    (stats.progress_bytes > 0).then(|| stats.uploaded_bytes as f64 / stats.progress_bytes as f64)
+    if stats.progress_bytes == 0 {
+        return None;
+    }
+    Some(stats.uploaded_bytes as f64 / stats.progress_bytes as f64)
 }
 
 fn live_snapshot(torrent: &Torrent) -> Option<&rtbit_client::LiveSnapshot> {
@@ -3983,29 +3990,81 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cancelled_delete_sends_nothing(cx: &mut TestAppContext) {
-        let (runtime, server) = daemon(cx);
-        let status = cx.new(|_| StatusBar::new());
-        let screen = cx.new(|cx| MainScreen::new(status.clone(), cx));
-        screen.update(cx, |screen, cx| {
-            screen._load = Some(Bridge::load(screen, cx, snapshot_of, fetch_snapshot));
-        });
-        drive(cx, |cx| screen.read_with(cx, |s, _| s.torrent_count() > 0));
-        screen.update(cx, |screen, cx| screen.select_row("3", cx));
-        // Opening the confirm modal needs a window, which this test context lacks, so the
-        // test checks the guarantee directly: a delete only goes out from confirm_delete,
-        // and a cancelled modal never calls it. No request has been made yet.
-        std::thread::sleep(Duration::from_millis(50));
-        let hits = runtime
-            .block_on(server.received_requests())
-            .unwrap()
-            .iter()
-            .filter(|req| req.method.as_str() == "POST" && req.url.path() == "/torrents/3/delete")
-            .count();
-        assert_eq!(
-            hits, 0,
-            "a delete that is not confirmed must not reach the daemon"
+    fn cancelled_delete_resets_file_choice_for_filtered_selection(cx: &mut TestAppContext) {
+        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        cx_install_focus_keys(vcx);
+        mount_posts(
+            &runtime,
+            &server,
+            &["/torrents/4/forget", "/torrents/5/forget"],
         );
+        screen.update(vcx, |s, cx| {
+            let mut snapshot = s.snapshot.ready_value().unwrap().clone();
+            for id in [4, 5] {
+                let mut torrent = snapshot.torrents.torrents[0].clone();
+                torrent.id = Some(id);
+                torrent.name = Some(format!("linux-{id}"));
+                snapshot.torrents.torrents.push(torrent);
+            }
+            snapshot.torrents.total = 3;
+            s.snapshot = AsyncResource::ready(snapshot);
+            s.select_row("3", cx);
+        });
+
+        press_in_delete_prompt(&screen, vcx, true, 2, "enter");
+        screen.read_with(vcx, |s, _| {
+            assert!(!s.delete_pending());
+            assert!(s._action.is_none());
+        });
+        screen.update(vcx, |s, cx| s.set_query("Linux".to_owned(), cx));
+        vcx.simulate_keystrokes("ctrl-a");
+        vcx.simulate_keystrokes("delete");
+        vcx.run_until_parked();
+        screen.read_with(vcx, |s, _| {
+            assert_eq!(s.marked_count(), 2);
+            assert!(s.delete_pending());
+            assert!(!s.delete_with_files);
+        });
+        focus_and_press(vcx, 3, "enter");
+        drive_window(vcx, |cx| screen.read_with(cx, |s, _| !s.has_selection()));
+        screen.read_with(vcx, |s, _| {
+            assert!(!s.delete_pending());
+            assert!(s.action_error.is_none());
+            assert_eq!(s.marked_count(), 0);
+            assert!(s.selected.is_none());
+        });
+        let requests = runtime.block_on(server.received_requests()).unwrap();
+        let mut removals: Vec<_> = requests
+            .iter()
+            .map(|req| req.url.path())
+            .filter(|path| path.ends_with("/delete") || path.ends_with("/forget"))
+            .collect();
+        removals.sort_unstable();
+        assert_eq!(removals, ["/torrents/4/forget", "/torrents/5/forget"]);
+    }
+
+    #[gpui::test]
+    fn refused_removal_preserves_selection_and_reports_daemon_reason(cx: &mut TestAppContext) {
+        let (screen, vcx, runtime, server) = shortcut_screen(cx);
+        cx_install_focus_keys(vcx);
+        runtime.block_on(
+            Mock::given(method("POST"))
+                .and(path("/torrents/3/forget"))
+                .respond_with(ResponseTemplate::new(409).set_body_string("move in progress"))
+                .mount(&server),
+        );
+        screen.update(vcx, |s, cx| s.select_row("3", cx));
+        press_in_delete_prompt(&screen, vcx, false, 3, "enter");
+        drive_window(vcx, |cx| {
+            screen.read_with(cx, |s, _| s.action_error.is_some())
+        });
+        screen.read_with(vcx, |s, _| {
+            assert_eq!(s.action_error.as_deref(), Some("move in progress"));
+            assert_eq!(s.selected.as_deref(), Some("3"));
+            assert!(!s.delete_pending());
+        });
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/forget"), 1);
+        assert_eq!(posts_to(&runtime, &server, "/torrents/3/delete"), 0);
     }
 
     #[gpui::test]
@@ -4353,6 +4412,10 @@ mod tests {
             s.delete_with_files = with_files;
             cx.notify();
         });
+        focus_and_press(vcx, tabs, key);
+    }
+
+    fn focus_and_press(vcx: &mut gpui::VisualTestContext, tabs: usize, key: &'static str) {
         for _ in 0..tabs {
             vcx.simulate_keystrokes("tab");
             vcx.run_until_parked();
@@ -4394,7 +4457,7 @@ mod tests {
         cx_install_focus_keys(vcx);
         screen.update(vcx, |s, cx| s.select_row("3", cx));
         press_in_delete_prompt(&screen, vcx, with_files, 3, "enter");
-        drive_window(vcx, |cx| screen.read_with(cx, |s, _| s._action.is_some()));
+        drive_window(vcx, |cx| screen.read_with(cx, |s, _| !s.has_selection()));
         assert_eq!(posts_to(&runtime, &server, route), 1, "{route}");
     }
 
