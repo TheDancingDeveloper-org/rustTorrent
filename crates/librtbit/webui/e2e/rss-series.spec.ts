@@ -233,6 +233,74 @@ test("filters RSS items with -exclude and /regex/ queries", async ({ page }) => 
   await expect(rows).toHaveCount(10);
 });
 
+test("treats quoted RSS filter text literally and slashes in a class as regex", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openRss(page, /^Items/);
+  const rows = page.locator("tbody tr");
+  const search = page.getByRole("textbox", { name: "Filter RSS" });
+  await expect(rows).toHaveCount(10);
+
+  // As an exclusion this would leave nine rows.
+  await search.fill('"-dataset"');
+  await expect(rows.filter({ hasText: "Glass River" })).toHaveCount(0);
+  await expect(rows.filter({ hasText: "Atlas public dataset" })).toHaveCount(0);
+
+  await search.fill("/am[/b]er/");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("Amber Terminal");
+  await expect(page.getByRole("status").filter({ hasText: "/" })).toHaveCount(0);
+});
+
+for (const size of SIZES) {
+  test(`explains rejected RSS filter regexes at ${size.name}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: size.width, height: size.height });
+    await openRss(page, /^Items/);
+    const search = page.getByRole("textbox", { name: "Filter RSS" });
+    const warning = page
+      .getByRole("status")
+      .filter({ hasText: "literal text" });
+    await expect(page.getByText("-exclude /regex/")).toBeVisible();
+    await expect(warning).toHaveCount(0);
+    const searchBox = await search.boundingBox();
+
+    for (const [query, reason] of [
+      ["/(unclosed/", "/(unclosed/ is not a valid regex"],
+      ["-/(unclosed/", "-/(unclosed/ is not a valid regex"],
+      ["/(a+)+/", "/(a+)+/ could be too slow"],
+      ["-/(a+)+/", "-/(a+)+/ could be too slow"],
+      [`-/${"a".repeat(129)}/`, "is longer than 128 characters"],
+    ]) {
+      await search.fill(query);
+      await expect(warning).toContainText(reason);
+      await expect(warning).toContainText(
+        query.startsWith("-")
+          ? "Only items containing that literal text are excluded."
+          : "Searching for it as literal text instead.",
+      );
+      // The input must not jump sideways while the user is typing.
+      expect((await search.boundingBox())!.x).toBe(searchBox!.x);
+      const box = await warning.boundingBox();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(size.width);
+      expect(
+        await warning.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(0);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+      ).toBeLessThanOrEqual(0);
+    }
+
+    await search.fill("/amber/");
+    await expect(warning).toHaveCount(0);
+  });
+}
+
 test("suggests and saves a templated series destination path", async ({
   page,
 }) => {

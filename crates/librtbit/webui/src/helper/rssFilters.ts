@@ -12,6 +12,13 @@ export function normalizeRssSearchQuery(query: string): string {
 
 const MAX_REGEX_LENGTH = 128;
 const MAX_CACHED_QUERIES = 50;
+const MAX_WARNING_TERM_LENGTH = 40;
+
+// Limits for isUnsafeRegexPattern.
+const HIGH_REPEAT = 20;
+const MAX_HIGH_REPEATS = 5;
+const MAX_WILDCARD_REPEATS = 3;
+const MAX_OPTIONAL_PARTS = 10;
 
 interface FilterTerm {
   exclude: boolean;
@@ -19,160 +26,279 @@ interface FilterTerm {
   text: string;
 }
 
-const parsedQueryCache = new Map<string, FilterTerm[]>();
+interface ParsedQuery {
+  terms: FilterTerm[];
+  warnings: string[];
+}
 
-function hasNestedQuantifier(pattern: string): boolean {
-  // Reject groups that contain a quantifier (+, *, {) or alternation (|) and are
-  // themselves repeated by a quantifier (+, *, {), preventing catastrophic
-  // backtracking from patterns like /(a+)+/, /(.*)+/, or /(a|a)+$/.
-  const stack: boolean[] = [];
-  let inCharClass = false;
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === "\\") {
+interface QueryToken {
+  exclude: boolean;
+  /** The text to search for, without quotes, escapes or the exclusion hyphen. */
+  text: string;
+  /** Set only for an unquoted, unescaped /pattern/flags token. */
+  regex: { pattern: string; flags: string } | null;
+}
+
+const parsedQueryCache = new Map<string, ParsedQuery>();
+
+const GROUP_OPEN = /^\((?:\?(?:[:=!]|<[=!]|<[^>]*>|[a-z-]*:))?/;
+const REGEX_ATOM = /^(?:\\[pP]\{[^}]*\}|\\.|\[(?:\\.|[^\]\\])*\]|.)/s;
+const QUANTIFIER = /^(?:([+*?])|\{(\d+)(,(\d*))?\})\??/;
+const WILDCARD_ATOMS = new Set([
+  ".",
+  "[^]",
+  "[\\s\\S]",
+  "[\\S\\s]",
+  "[\\d\\D]",
+  "[\\D\\d]",
+  "[\\w\\W]",
+  "[\\W\\w]",
+]);
+
+function quantifierRange(match: RegExpExecArray): [number, number] {
+  const [, symbol, min, comma, max] = match;
+  if (symbol === "?") return [0, 1];
+  if (symbol) return [symbol === "+" ? 1 : 0, Infinity];
+  if (!comma) return [Number(min), Number(min)];
+  return [Number(min), max ? Number(max) : Infinity];
+}
+
+/**
+ * Best-effort static check for patterns that could backtrack long enough to
+ * freeze the tab. Expects a pattern that already compiles. It rejects:
+ * - a repeated group containing a quantifier or alternation: (a?)+, (a|a)*
+ * - neighbouring repeats of the same atom or of wildcards: .*.*, \w+\w+
+ * - too many high repeats, wildcard repeats or optional parts overall
+ *
+ * It only guards the user's own browser. It can't prove a pattern is fast, and
+ * it rejects some harmless ones.
+ */
+function isUnsafeRegexPattern(pattern: string): boolean {
+  const groups: {
+    start: number;
+    unsafe: boolean;
+    previousRepeat: string | null;
+  }[] = [];
+  // The atom repeated immediately before the current position, if any.
+  let previousRepeat: string | null = null;
+  let highRepeats = 0;
+  let wildcardRepeats = 0;
+  let optionalParts = 0;
+  const markEnclosingGroup = () => {
+    if (groups.length > 0) groups[groups.length - 1].unsafe = true;
+  };
+
+  let i = 0;
+  while (i < pattern.length) {
+    const open = GROUP_OPEN.exec(pattern.slice(i));
+    if (open) {
+      groups.push({ start: i, unsafe: false, previousRepeat });
+      i += open[0].length;
+      continue;
+    }
+    if (pattern[i] === "|") {
+      markEnclosingGroup();
+      previousRepeat = null;
       i++;
       continue;
     }
-    if (inCharClass) {
-      if (ch === "]") inCharClass = false;
+
+    const group = pattern[i] === ")" ? groups.pop() : undefined;
+    const atom = group
+      ? pattern.slice(group.start, i + 1)
+      : (REGEX_ATOM.exec(pattern.slice(i))?.[0] ?? pattern[i]);
+    i = group ? i + 1 : i + atom.length;
+
+    const quantifier = QUANTIFIER.exec(pattern.slice(i));
+    if (group?.unsafe) markEnclosingGroup();
+    if (!quantifier) {
+      // A group boundary doesn't separate repeats: (.*)(.*) acts like .*.*
+      if (!group) previousRepeat = null;
       continue;
     }
-    if (ch === "[") {
-      inCharClass = true;
+    i += quantifier[0].length;
+    markEnclosingGroup();
+
+    const [min, max] = quantifierRange(quantifier);
+    if (group?.unsafe && max > 1) return true;
+    if (min === max) {
+      previousRepeat = null;
       continue;
     }
-    if (ch === "(") {
-      stack.push(false);
-      continue;
-    }
-    if (ch === ")") {
-      const hadUnsafeContent = stack.pop() ?? false;
-      const next = pattern[i + 1];
-      const isRepeated = next === "+" || next === "*" || next === "{";
-      if (hadUnsafeContent && isRepeated) {
+
+    const isWildcard = WILDCARD_ATOMS.has(atom);
+    if (max > 1) {
+      const before: string | null = group ? group.previousRepeat : previousRepeat;
+      if (
+        before !== null &&
+        (before === atom || (isWildcard && WILDCARD_ATOMS.has(before)))
+      ) {
         return true;
       }
-      if ((hadUnsafeContent || isRepeated) && stack.length > 0) {
-        stack[stack.length - 1] = true;
-      }
-      continue;
+      previousRepeat = atom;
+    } else if (!group) {
+      previousRepeat = null;
+    }
+
+    if (max > HIGH_REPEAT) {
+      highRepeats++;
+      if (isWildcard) wildcardRepeats++;
+    } else {
+      optionalParts++;
     }
     if (
-      (ch === "+" || ch === "*" || ch === "{" || ch === "|") &&
-      stack.length > 0
+      highRepeats > MAX_HIGH_REPEATS ||
+      wildcardRepeats > MAX_WILDCARD_REPEATS ||
+      optionalParts > MAX_OPTIONAL_PARTS
     ) {
-      stack[stack.length - 1] = true;
+      return true;
     }
   }
   return false;
 }
 
-function tokenizeQuery(raw: string): string[] {
-  const tokens: string[] = [];
-  let i = 0;
-  const trimmed = raw.trim();
-  while (i < trimmed.length) {
-    while (i < trimmed.length && /\s/.test(trimmed[i])) i++;
-    if (i >= trimmed.length) break;
+/** Index of the `/` that ends a regex whose body begins at `start`, or -1. */
+function findRegexEnd(
+  query: string,
+  start: number,
+  allowSlashInClass: boolean,
+): number {
+  let inCharClass = false;
+  for (let i = start; i < query.length; i++) {
+    const ch = query[i];
+    if (ch === "\\") i++;
+    else if (allowSlashInClass && ch === "[") inCharClass = true;
+    else if (ch === "]") inCharClass = false;
+    else if (ch === "/" && !inCharClass) return i;
+  }
+  return -1;
+}
 
-    let token = "";
-    let inRegex = false;
-    let inQuote: string | null = null;
-    while (i < trimmed.length) {
-      const ch = trimmed[i];
-      if (!inQuote && !inRegex && /\s/.test(ch)) break;
-      if (!inQuote && ch === "/" && (token === "" || token === "-")) {
-        inRegex = true;
-        token += ch;
-        i++;
-        continue;
+/** Index of the quote that closes the one at `start`, or -1 if it is literal. */
+function findClosingQuote(query: string, start: number): number {
+  const quote = query[start];
+  let end = query.indexOf(quote, start + 1);
+  if (quote === "'") {
+    // An apostrophe inside a word ("don't") doesn't close a phrase.
+    while (end !== -1 && end + 1 < query.length && !/\s/.test(query[end + 1])) {
+      end = query.indexOf(quote, end + 1);
+    }
+  }
+  return end;
+}
+
+function tokenizeQuery(raw: string): QueryToken[] {
+  const tokens: QueryToken[] = [];
+  const query = raw.trim();
+  const isTokenEnd = (index: number) =>
+    index >= query.length || /\s/.test(query[index]);
+  let i = 0;
+  while (i < query.length) {
+    if (isTokenEnd(i)) {
+      i++;
+      continue;
+    }
+
+    let exclude = false;
+    if (query[i] === "-") {
+      i++;
+      if (isTokenEnd(i)) continue; // A lone hyphen is ignored.
+      exclude = true;
+    }
+
+    if (query[i] === "/") {
+      const start = i;
+      let end = findRegexEnd(query, start + 1, true);
+      // An unclosed "[" must not swallow the rest of the query.
+      if (end === -1) end = findRegexEnd(query, start + 1, false);
+      if (end === -1) {
+        // Still being typed: search for everything after the slash as is.
+        tokens.push({ exclude, text: query.slice(start), regex: null });
+        break;
       }
-      if (inRegex) {
-        token += ch;
-        if (ch === "\\" && i + 1 < trimmed.length) {
-          i++;
-          token += trimmed[i];
-        } else if (ch === "/") {
-          inRegex = false;
-          // Consume trailing regex flags (e.g. /batch/i).
-          while (i + 1 < trimmed.length && /[a-z]/i.test(trimmed[i + 1])) {
-            i++;
-            token += trimmed[i];
-          }
-        }
-        i++;
-        continue;
+      i = end + 1;
+      while (!isTokenEnd(i)) i++;
+      const text = query.slice(start, i);
+      // Greedy, so an unescaped slash in the pattern (/a/b/) is allowed too.
+      const match = /^\/(.+)\/([a-z]*)$/i.exec(text);
+      const regex = match ? { pattern: match[1], flags: match[2] } : null;
+      tokens.push({ exclude, text, regex });
+      continue;
+    }
+
+    let text = "";
+    if (query[i] === '"' || query[i] === "'") {
+      const end = findClosingQuote(query, i);
+      if (end !== -1) {
+        text = query.slice(i + 1, end);
+        i = end + 1;
       }
-      if (inQuote) {
-        if (ch === inQuote) {
-          inQuote = null;
-        } else {
-          token += ch;
-        }
-        i++;
-        continue;
-      }
-      // Only treat quotes as delimiters at the start of a token (or after leading '-')
-      // and only when a matching closing quote exists later in the query, so ordinary
-      // apostrophes like "JoJo's" or "don't" remain literal text.
-      if (
-        (ch === '"' || ch === "'") &&
-        (token === "" || token === "-") &&
-        trimmed.indexOf(ch, i + 1) !== -1
-      ) {
-        inQuote = ch;
-        i++;
-        continue;
-      }
-      token += ch;
+    }
+    while (!isTokenEnd(i)) {
+      // A backslash makes the next special character literal: \-foo, \/foo\/
+      if (query[i] === "\\" && /^[-/"'\\]$/.test(query[i + 1] ?? "")) i++;
+      text += query[i];
       i++;
     }
-    if (token) tokens.push(token);
+    if (text) tokens.push({ exclude, text, regex: null });
   }
   return tokens;
 }
 
-function parseFilterTerms(query: string): FilterTerm[] {
+function compileFilterRegex(
+  pattern: string,
+  rawFlags: string,
+): { regex: RegExp } | { rejected: string } {
+  if (pattern.length > MAX_REGEX_LENGTH) {
+    return { rejected: `is longer than ${MAX_REGEX_LENGTH} characters` };
+  }
+  // Default to case-insensitive and strip sticky/global flags so .test() is stateless.
+  const strippedFlags = rawFlags.replace(/[gy]/g, "");
+  const flags = strippedFlags.includes("i")
+    ? strippedFlags
+    : `${strippedFlags}i`;
+  let regex: RegExp;
+  try {
+    regex = new RegExp(pattern, flags);
+  } catch {
+    return { rejected: "is not a valid regex" };
+  }
+  if (isUnsafeRegexPattern(pattern)) {
+    return { rejected: "could be too slow to run" };
+  }
+  return { regex };
+}
+
+function fallbackWarning(token: QueryToken, reason: string): string {
+  const source = `${token.exclude ? "-" : ""}${token.text}`;
+  const shown =
+    source.length > MAX_WARNING_TERM_LENGTH
+      ? `${source.slice(0, MAX_WARNING_TERM_LENGTH)}…`
+      : source;
+  const effect = token.exclude
+    ? "Only items containing that literal text are excluded."
+    : "Searching for it as literal text instead.";
+  return `${shown} ${reason}. ${effect}`;
+}
+
+function parseQuery(query: string): ParsedQuery {
   const cached = parsedQueryCache.get(query);
   if (cached) return cached;
 
   const terms: FilterTerm[] = [];
-  for (const rawToken of tokenizeQuery(query)) {
-    let exclude = false;
-    let body = rawToken;
-    if (body.startsWith("-") && body.length > 1) {
-      exclude = true;
-      body = body.slice(1);
-    } else if (body === "-") {
-      continue;
+  const warnings = new Set<string>();
+  for (const token of tokenizeQuery(query)) {
+    let regex: RegExp | null = null;
+    if (token.regex) {
+      const result = compileFilterRegex(token.regex.pattern, token.regex.flags);
+      if ("regex" in result) regex = result.regex;
+      else warnings.add(fallbackWarning(token, result.rejected));
     }
-
-    const regexMatch = body.match(/^\/(.+)\/([dgimsuvy]*)$/);
-    if (regexMatch) {
-      const [, pattern, rawFlags] = regexMatch;
-      if (pattern.length <= MAX_REGEX_LENGTH && !hasNestedQuantifier(pattern)) {
-        // Default to case-insensitive and strip sticky/global flags so .test() is stateless.
-        const strippedFlags = rawFlags.replace(/[gy]/g, "");
-        const flags = strippedFlags.includes("i")
-          ? strippedFlags
-          : `${strippedFlags}i`;
-        try {
-          terms.push({
-            exclude,
-            regex: new RegExp(pattern, flags),
-            text: body.toLowerCase(),
-          });
-          continue;
-        } catch {
-          // Invalid regex falls back to literal substring matching.
-        }
-      }
-    }
-
-    const lower = body.toLowerCase();
-    if (lower) {
-      terms.push({ exclude, regex: null, text: lower });
-    }
+    terms.push({
+      exclude: token.exclude,
+      regex,
+      text: token.text.toLowerCase(),
+    });
   }
 
   if (parsedQueryCache.size >= MAX_CACHED_QUERIES) {
@@ -181,8 +307,14 @@ function parseFilterTerms(query: string): FilterTerm[] {
       parsedQueryCache.delete(oldestKey);
     }
   }
-  parsedQueryCache.set(query, terms);
-  return terms;
+  const parsed = { terms, warnings: [...warnings] };
+  parsedQueryCache.set(query, parsed);
+  return parsed;
+}
+
+/** Explains each /regex/ in the query that is searched as literal text instead. */
+export function getRssItemSearchWarnings(query: string): string[] {
+  return parseQuery(query).warnings;
 }
 
 function termMatchesAnyField(
@@ -211,7 +343,7 @@ export function matchesRssItemSearch(
   item: Pick<RssItem, "title" | "feed_name">,
   query: string,
 ): boolean {
-  const terms = parseFilterTerms(query);
+  const { terms } = parseQuery(query);
   if (terms.length === 0) return true;
   const rawFields = [item.title ?? "", item.feed_name ?? ""];
   const lowerFields = rawFields.map((field) => field.toLowerCase());

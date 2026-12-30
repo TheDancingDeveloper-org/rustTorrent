@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  getRssItemSearchWarnings,
   matchesRssFeedSearch,
   matchesRssItemSearch,
   matchesRssNotificationSearch,
@@ -190,4 +191,148 @@ test("non-item RSS filters keep plain substring matching", () => {
   assert.equal(matchesRssFeedSearch(feed, "/shows/"), false);
   assert.equal(matchesRssRuleSearch(rule, "1080p.*hevc"), true);
   assert.equal(matchesRssRuleSearch(rule, "-anime"), false);
+});
+
+const itemTitled = (title) => ({ title, feed_name: "Feed" });
+const matchesTitle = (title, query) =>
+  matchesRssItemSearch(itemTitled(title), query);
+
+test("regex guard rejects patterns that can backtrack badly", () => {
+  const unsafe = [
+    "(a?)+",
+    "(a?)*",
+    "(a?){40}",
+    "(?:a?){2,40}",
+    "((a+)?)+",
+    "(a+?)+",
+    "(a*)+",
+    "(a{2})+",
+    "(a|a)+$",
+    "(?<x>a+)+",
+    ".*.*",
+    ".+.+",
+    ".*.+",
+    ".+.*",
+    ".*?.*",
+    "(.*)(.*)",
+    "[\\s\\S]*.*",
+    "\\w+\\w+",
+    "(ab)+(ab)+",
+    ".*.*.*.*.*x",
+    ".*a.*b.*c.*d",
+    "a+b+c+d+e+f+",
+    "a{1,21}b{1,21}c{1,}d+e+f+",
+    `${"a?".repeat(30)}${"a".repeat(30)}`,
+  ];
+  for (const pattern of unsafe) {
+    const query = `/${pattern}/`;
+    const warnings = getRssItemSearchWarnings(query);
+    assert.equal(warnings.length, 1, pattern);
+    assert.match(warnings[0], /too slow/, pattern);
+    // The text itself is still searchable.
+    assert.equal(matchesTitle(`has ${query} inside`, query), true, pattern);
+    assert.equal(matchesTitle("aaaaaaaaaaaax", query), false, pattern);
+  }
+});
+
+test("regex guard allows realistic patterns", () => {
+  const cases = [
+    ["\\b(ep)?\\d+\\b", "Show ep12"],
+    ["^\\[Group\\].*S\\d+E\\d+.*1080p", "[Group] Show S01E02 (1080p)"],
+    ["amber.*\\d+\\.\\d+", "Amber Terminal 2.4"],
+    ["(foo|bar)?baz", "barbaz"],
+    ["(?:720|1080)p", "Show 1080p"],
+    ["S\\d{1,2}E\\d{1,3}", "Show S01E02"],
+    ["(ab)+c", "ababc"],
+    ["[(+*]+x", "(+x"],
+    ["\\(a\\+\\)+", "(a+)"],
+  ];
+  for (const [pattern, title] of cases) {
+    const query = `/${pattern}/`;
+    assert.deepEqual(getRssItemSearchWarnings(query), [], pattern);
+    assert.equal(matchesTitle(title, query), true, pattern);
+    assert.equal(matchesTitle("nothing", query), false, pattern);
+  }
+});
+
+test("a slash inside a character class does not end the regex", () => {
+  assert.equal(matchesTitle("xbx", "/[a/b]/"), true);
+  assert.equal(matchesTitle("x/x", "/[a/b]/"), true);
+  assert.equal(matchesTitle("xyz", "/[a/b]/"), false);
+  assert.equal(matchesTitle("1 a/b 2", "/1 [a/b]+ 2/ -other"), true);
+  assert.equal(matchesTitle("1 a/b 2 other", "/1 [a/b]+ 2/ -other"), false);
+  assert.equal(matchesTitle("x]y", "/x[\\]/]y/"), true);
+  assert.equal(matchesTitle("a[b", "/a\\[b/i -c"), true);
+  // So does a bare slash outside one.
+  assert.equal(matchesTitle("a1/b", "/a\\d/b/"), true);
+  // An unclosed class still ends at the slash, so later terms keep working.
+  assert.equal(matchesTitle("/[open/ 1080p", "1080p /[open/ -720p"), true);
+  assert.equal(matchesTitle("/[open/ 720p", "/[open/ -720p"), false);
+});
+
+test("quotes and backslashes make - and / literal", () => {
+  for (const query of ['"-foo"', "'-foo'", "\\-foo"]) {
+    assert.equal(matchesTitle("a -FOO b", query), true, query);
+    assert.equal(matchesTitle("a foo b", query), false, query);
+    assert.equal(matchesTitle("other", query), false, query);
+  }
+  for (const query of ['"/foo/"', "\\/foo\\/"]) {
+    assert.equal(matchesTitle("a /foo/ b", query), true, query);
+    assert.equal(matchesTitle("a foo b", query), false, query);
+    assert.deepEqual(getRssItemSearchWarnings(query), [], query);
+  }
+  assert.equal(matchesTitle("a -foo b", '-"-foo"'), false);
+  assert.equal(matchesTitle("a foo b", "-\\-foo"), true);
+  assert.equal(matchesTitle("a /foo/ b", "-\\/foo\\/"), false);
+  assert.equal(matchesTitle("a foo b", "-\\/foo\\/"), true);
+  // Other backslashes are ordinary text.
+  assert.equal(matchesTitle("dir\\name", "dir\\name"), true);
+});
+
+test("quoted phrases can be required or excluded", () => {
+  assert.equal(matchesTitle("Show [Batch]", '-"[Batch]"'), false);
+  assert.equal(matchesTitle("Show", '-"[Batch]"'), true);
+  for (const quoted of ["'quoted phrase'", '"quoted phrase"']) {
+    assert.equal(matchesTitle("a quoted phrase", quoted), true);
+    assert.equal(matchesTitle("phrase quoted", quoted), false);
+    assert.equal(matchesTitle("a quoted phrase", `-${quoted}`), false);
+    assert.equal(matchesTitle("phrase quoted", `-${quoted}`), true);
+  }
+});
+
+test("apostrophes in words do not open or close a phrase", () => {
+  const query = "'90s kids don't";
+  assert.equal(matchesTitle("Kids of the '90s don't care", query), true);
+  assert.equal(matchesTitle("Kids of the 90s don't care", query), false);
+  assert.equal(matchesTitle("Kids of the '90s do", query), false);
+  assert.equal(matchesTitle("Now it's fine", "'it's fine'"), true);
+  assert.equal(matchesTitle("fine, it's", "'it's fine'"), false);
+});
+
+test("getRssItemSearchWarnings explains every regex fallback", () => {
+  for (const query of ["", "foo -bar", "/foo/ -/bar/i", "/foo", '"/(/"', "/a/b.c"]) {
+    assert.deepEqual(getRssItemSearchWarnings(query), [], query);
+  }
+
+  const reasons = [
+    ["/(/", /not a valid regex/],
+    ["/foo/zz", /not a valid regex/],
+    [`/${"a".repeat(129)}/`, /longer than 128 characters/],
+    ["/(a+)+/", /too slow/],
+  ];
+  for (const [query, reason] of reasons) {
+    const [included, ...rest] = getRssItemSearchWarnings(query);
+    assert.deepEqual(rest, []);
+    assert.match(included, reason);
+    assert.match(included, /as literal text/);
+
+    const [excluded] = getRssItemSearchWarnings(`-${query}`);
+    assert.ok(excluded.startsWith("-/"));
+    assert.match(excluded, reason);
+    assert.match(excluded, /Only items containing that literal text are excluded/);
+    assert.ok(excluded.length < 160);
+  }
+
+  assert.equal(getRssItemSearchWarnings("/(/ -/(a+)+/").length, 2);
+  assert.equal(getRssItemSearchWarnings("/(/ /(/").length, 1);
 });
