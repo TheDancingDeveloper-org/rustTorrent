@@ -7,6 +7,19 @@ import pathlib
 import re
 import sys
 
+# The shared runner-policy workflow also checks individual job names.
+HOSTED_WORKFLOWS = {
+    'ci.yml',
+    'codeql.yml',
+    'compat-nightly.yml',
+    'fluent-screenshots.yml',
+    'live-iso-e2e.yml',
+    'mse-interop.yml',
+    'policy.yml',
+    'utp-interop.yml',
+    'website.yml',
+}
+
 failed = False
 for path in sorted(pathlib.Path('.github/workflows').glob('*.y*ml')):
     lines = path.read_text(encoding='utf-8').splitlines()
@@ -38,8 +51,9 @@ for path in sorted(pathlib.Path('.github/workflows').glob('*.y*ml')):
         selected = values(number)
         # ARC scale set selected by name alone; GitHub gives it no self-hosted label.
         arc = len(selected) == 1 and selected[0].lower() == 'ci-small'
-        if not arc and not any(value.lower() == 'self-hosted' for value in selected):
-            print(f'{path}:{number + 1}: runner selection is not explicitly self-hosted', file=sys.stderr)
+        hosted = path.name in HOSTED_WORKFLOWS and selected == ['ubuntu-24.04']
+        if not hosted and not arc and not any(value.lower() == 'self-hosted' for value in selected):
+            print(f'{path}:{number + 1}: runner selection is not allowed', file=sys.stderr)
             failed = True
         if any('${{' in value for value in selected):
             print(f'{path}:{number + 1}: dynamic runner selection requires explicit review', file=sys.stderr)
