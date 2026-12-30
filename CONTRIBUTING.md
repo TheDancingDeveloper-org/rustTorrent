@@ -15,8 +15,8 @@ that your contribution is licensed under the same terms.
 
 ## Building and testing
 
-Install a recent stable Rust toolchain (CI builds with 1.100) and Node.js 24 for
-the web UI.
+Use Rust 1.101.0 to match the pinned toolchain and minimum supported version.
+Install Node.js 24 with npm for the web UI.
 
 ```sh
 # Targeted Rust checks for the crates you touched (matches CI). CI runs the

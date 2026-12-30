@@ -3159,7 +3159,11 @@ fn eta_seconds(torrent: &Torrent) -> Option<f64> {
     let stats = torrent.stats.as_ref()?;
     let remaining = stats.total_bytes.saturating_sub(stats.progress_bytes) as f64;
     let rate = download_bytes_per_sec(torrent);
-    (remaining > 0.0 && rate > 0.0).then(|| remaining / rate)
+    if remaining > 0.0 && rate > 0.0 {
+        Some(remaining / rate)
+    } else {
+        None
+    }
 }
 
 fn eta_text(torrent: &Torrent) -> String {
@@ -3297,7 +3301,10 @@ fn plain_text(column: &str, torrent: &Torrent) -> String {
 /// Uploaded over downloaded bytes, or `None` before anything has arrived.
 fn ratio(torrent: &Torrent) -> Option<f64> {
     let stats = torrent.stats.as_ref()?;
-    (stats.progress_bytes > 0).then(|| stats.uploaded_bytes as f64 / stats.progress_bytes as f64)
+    if stats.progress_bytes == 0 {
+        return None;
+    }
+    Some(stats.uploaded_bytes as f64 / stats.progress_bytes as f64)
 }
 
 fn live_snapshot(torrent: &Torrent) -> Option<&rtbit_client::LiveSnapshot> {
