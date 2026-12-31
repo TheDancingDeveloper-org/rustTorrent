@@ -324,15 +324,6 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
               kind: target.kind,
               enabled: target.enabled,
               url: target.url ?? undefined,
-              include_show: target.include_show,
-              include_episode: target.include_episode,
-              include_quality: target.include_quality,
-              include_release_group: target.include_release_group,
-              include_title: target.include_title,
-              include_feed: target.include_feed,
-              title_template: target.title_template,
-              message_template: target.message_template,
-              webhook_body_template: target.webhook_body_template,
             };
             const existingId = existingByName.get(target.name);
             if (existingId) {

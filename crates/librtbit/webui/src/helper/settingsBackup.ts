@@ -64,15 +64,6 @@ export interface RssNotificationBackup {
   kind: RssNotificationKind;
   enabled: boolean;
   url: string | null;
-  include_show: boolean;
-  include_episode: boolean;
-  include_quality: boolean;
-  include_release_group: boolean;
-  include_title: boolean;
-  include_feed: boolean;
-  title_template: string | null;
-  message_template: string | null;
-  webhook_body_template: string | null;
 }
 
 export interface SettingsBackupSections {
@@ -167,15 +158,6 @@ export function extractRssNotificationBackup(
     kind: target.kind,
     enabled: target.enabled,
     url: target.url,
-    include_show: target.include_show,
-    include_episode: target.include_episode,
-    include_quality: target.include_quality,
-    include_release_group: target.include_release_group,
-    include_title: target.include_title,
-    include_feed: target.include_feed,
-    title_template: target.title_template,
-    message_template: target.message_template,
-    webhook_body_template: target.webhook_body_template,
   };
 }
 
@@ -450,16 +432,7 @@ export function parseSettingsBackup(raw: string): SettingsBackupData {
         typeof entry.kind !== "string" ||
         !(VALID_NOTIFICATION_KINDS as readonly string[]).includes(entry.kind) ||
         typeof entry.enabled !== "boolean" ||
-        !isOptionalStringOrNull(entry.url) ||
-        typeof entry.include_show !== "boolean" ||
-        typeof entry.include_episode !== "boolean" ||
-        typeof entry.include_quality !== "boolean" ||
-        typeof entry.include_release_group !== "boolean" ||
-        typeof entry.include_title !== "boolean" ||
-        typeof entry.include_feed !== "boolean" ||
-        !isOptionalStringOrNull(entry.title_template) ||
-        !isOptionalStringOrNull(entry.message_template) ||
-        !isOptionalStringOrNull(entry.webhook_body_template)
+        !isOptionalStringOrNull(entry.url)
       ) {
         throw new Error(`Invalid "rss_notifications[${i}]" entry.`);
       }
@@ -468,18 +441,6 @@ export function parseSettingsBackup(raw: string): SettingsBackupData {
         kind: entry.kind as RssNotificationKind,
         enabled: entry.enabled,
         url: (entry.url as string | null | undefined) ?? null,
-        include_show: entry.include_show,
-        include_episode: entry.include_episode,
-        include_quality: entry.include_quality,
-        include_release_group: entry.include_release_group,
-        include_title: entry.include_title,
-        include_feed: entry.include_feed,
-        title_template:
-          (entry.title_template as string | null | undefined) ?? null,
-        message_template:
-          (entry.message_template as string | null | undefined) ?? null,
-        webhook_body_template:
-          (entry.webhook_body_template as string | null | undefined) ?? null,
       };
     });
   }
