@@ -11,11 +11,19 @@ use crate::{merge_streams::merge_streams, storage::TorrentStorage, type_aliases:
 use super::types::ParsedTorrentFile;
 use super::types::torrent_from_bytes;
 
+/// Whether `url` starts with `scheme` (such as `magnet:` or `http://`).
+/// URL schemes are case-insensitive (RFC 3986, section 3.1), so
+/// `MAGNET:?xt=...` and `HTTPS://...` count too.
+pub(super) fn has_url_scheme(url: &str, scheme: &str) -> bool {
+    url.get(..scheme.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+}
+
 pub(super) async fn torrent_from_url(
     reqwest_client: &reqwest::Client,
     url: &str,
 ) -> anyhow::Result<ParsedTorrentFile> {
-    if url.starts_with("file://") {
+    if has_url_scheme(url, "file://") {
         let parsed =
             url::Url::parse(url).map_err(|e| anyhow::anyhow!("invalid file URL {url:?}: {e}"))?;
         let path = parsed.to_file_path().map_err(|_| {
@@ -176,6 +184,42 @@ mod tests {
         let parsed = super::torrent_from_url(&client, &url).await.unwrap();
 
         assert!(!parsed.torrent_bytes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn torrent_from_file_url_accepts_an_upper_case_scheme() {
+        let dir = tempfile::tempdir().unwrap();
+        let torrent_path = dir.path().join("ubuntu.torrent");
+        tokio::fs::copy(
+            "resources/ubuntu-21.04-desktop-amd64.iso.torrent",
+            &torrent_path,
+        )
+        .await
+        .unwrap();
+        let url = url::Url::from_file_path(&torrent_path).unwrap().to_string();
+        let url = format!("FILE{}", url.strip_prefix("file").unwrap());
+        let client = reqwest::Client::new();
+
+        let parsed = super::torrent_from_url(&client, &url).await.unwrap();
+
+        assert!(!parsed.torrent_bytes.is_empty());
+    }
+
+    #[test]
+    fn url_scheme_matches_in_any_case() {
+        assert!(has_url_scheme("magnet:?xt=urn:btih:00", "magnet:"));
+        assert!(has_url_scheme("MAGNET:?xt=urn:btih:00", "magnet:"));
+        assert!(has_url_scheme("Magnet:?xt=urn:btih:00", "magnet:"));
+        assert!(has_url_scheme("HTTPS://example.com/a.torrent", "https://"));
+        assert!(has_url_scheme("File:///tmp/a.torrent", "file://"));
+
+        assert!(!has_url_scheme("", "magnet:"));
+        assert!(!has_url_scheme("magnet", "magnet:"));
+        assert!(!has_url_scheme(" magnet:?xt=urn:btih:00", "magnet:"));
+        assert!(!has_url_scheme("http://example.com", "https://"));
+        // A multi-byte character across the prefix boundary is no match, not a panic.
+        assert!(!has_url_scheme("magnet\u{e9}?xt", "magnet:"));
+        assert!(!has_url_scheme("\u{e9}\u{e9}\u{e9}\u{e9}", "magnet:"));
     }
 
     #[tokio::test]

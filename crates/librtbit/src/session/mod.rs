@@ -1424,7 +1424,7 @@ impl Session {
             }
             let add_res = match add {
                 AddTorrent::Url(magnet)
-                    if magnet.starts_with("magnet:")
+                    if helpers::has_url_scheme(&magnet, "magnet:")
                         || (magnet.len() == 40
                             && magnet.bytes().all(|b| b.is_ascii_hexdigit())) =>
                 {
@@ -1456,9 +1456,9 @@ impl Session {
                 other => {
                     let torrent = match other {
                         AddTorrent::Url(url)
-                            if url.starts_with("http://")
-                                || url.starts_with("https://")
-                                || url.starts_with("file://") =>
+                            if helpers::has_url_scheme(&url, "http://")
+                                || helpers::has_url_scheme(&url, "https://")
+                                || helpers::has_url_scheme(&url, "file://") =>
                         {
                             helpers::torrent_from_url(&self.http_client(), &url).await?
                         }
@@ -3685,6 +3685,56 @@ mod tests {
         // The loopback fetch fails; what matters is that a fetch was attempted.
         let err = session
             .add_torrent(AddTorrent::from_url(url.as_str()), None)
+            .await
+            .err()
+            .expect("loopback fetch must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("error downloading torrent metadata"), "{msg}");
+    }
+
+    /// URL schemes are case-insensitive: `MAGNET:` and `HTTP://` take the same
+    /// path as `magnet:` and `http://` instead of being refused as unsupported.
+    #[tokio::test]
+    async fn url_schemes_are_matched_in_any_case() {
+        use crate::{AddTorrent, AddTorrentOptions, SessionOptions};
+
+        let tempdir = tempfile::TempDir::new().unwrap();
+        let session = super::Session::new_with_opts(
+            tempdir.path().to_owned(),
+            SessionOptions {
+                disable_dht: true,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // With no way to find peers both magnets fail; they must fail the same way.
+        let hash = "a621779b5e3d486e127c3efbca9b6f8d135f52e5";
+        let mut errors = Vec::new();
+        for scheme in ["magnet:", "MAGNET:"] {
+            let url = format!("{scheme}?xt=urn:btih:{hash}");
+            let err = session
+                .add_torrent(
+                    AddTorrent::from_url(url.as_str()),
+                    Some(AddTorrentOptions {
+                        magnet_resolution_timeout_secs: Some(1),
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .err()
+                .expect("magnet without peers must fail");
+            errors.push(format!("{err:#}"));
+        }
+        assert!(!errors[1].contains("unsupported URL"), "{}", errors[1]);
+        assert_eq!(errors[1], errors[0]);
+
+        // The loopback fetch fails; what matters is that a fetch was attempted.
+        let err = session
+            .add_torrent(AddTorrent::from_url("HTTP://127.0.0.1/a.torrent"), None)
             .await
             .err()
             .expect("loopback fetch must fail");
