@@ -1,0 +1,120 @@
+name: Nightly image
+
+# Publishes `:nightly` and `:nightly-YYYYMMDD-<sha>` from main, once a day, and
+# only when main differs from the commit the current `:nightly` was built from.
+# A failed night is therefore retried the next night. No git tag and no GitHub
+# release: `v*` tags remain the only releases.
+
+on:
+  schedule:
+    - cron: '17 16 * * *' # 16:17 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if main has not changed since the last nightly
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rusttorrent-nightly
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, docker, publish]
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REPOSITORY: thedancingdeveloper-org/rusttorrent
+      IMAGE: ghcr.io/thedancingdeveloper-org/rusttorrent
+    steps:
+      - name: Compare main with the published nightly
+        id: check
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          accept='Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json'
+          # Prints the revision label of :nightly, or nothing if there is none.
+          published() {
+            token=$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:$REPOSITORY:pull" | jq -r .token)
+            auth="Authorization: Bearer $token"
+            api="https://ghcr.io/v2/$REPOSITORY"
+            manifest=$(curl -fsS -H "$auth" -H "$accept" "$api/manifests/nightly" \
+              | jq -er '.manifests[] | select(.platform.architecture == "amd64") | .digest') || return 0
+            config=$(curl -fsS -H "$auth" -H "$accept" "$api/manifests/$manifest" | jq -er .config.digest) || return 0
+            curl -fsSL -H "$auth" "$api/blobs/$config" \
+              | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty'
+          }
+          last=$(published || true)
+          if [[ "$last" == "$GITHUB_SHA" && "$FORCE" != true ]]; then
+            echo "main is unchanged since the last nightly ($last): nothing to build" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "building $GITHUB_SHA (last nightly: ${last:-none})"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "tag=nightly-$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.check.outputs.build == 'true'
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+        if: steps.check.outputs.build == 'true'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        if: steps.check.outputs.build == 'true'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        if: steps.check.outputs.build == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish the multi-architecture image
+        if: steps.check.outputs.build == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.IMAGE }}:${{ steps.check.outputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.check.outputs.tag }}
+            org.opencontainers.image.created=${{ steps.check.outputs.created }}
+          # Read-only: the cache is written by the per-push :staging build.
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+      - name: Smoke-test the amd64 image
+        if: steps.check.outputs.build == 'true'
+        shell: bash
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          container="rusttorrent-nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm --force --volumes "$container" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name "$container" "$IMAGE:$TAG" >/dev/null
+          for _ in $(seq 60); do
+            if docker exec "$container" wget -q -O /dev/null http://127.0.0.1:3030/healthz 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "daemon not healthy after 60 s" >&2
+          docker logs "$container" >&2 || true
+          exit 1
+      - name: Move :nightly to the smoke-tested image
+        if: steps.check.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:nightly" "$IMAGE:$TAG"
+          echo "published $IMAGE:nightly and $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"

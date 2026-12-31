@@ -39,6 +39,12 @@ live under `crates/` and are built in place; no sibling checkouts are needed.
 `main` branch pushes publish the GHCR image as `staging` and add an immutable
 `sha-<commit>` tag.
 
+Once a day (16:17 UTC), if `main` has changed since the last nightly,
+`.github/workflows/nightly.yml` publishes a `linux/amd64` + `linux/arm64` image
+as `nightly` and `nightly-YYYYMMDD-<sha>`. Unlike `staging`, which is amd64 only
+and moves on every push, it moves at most once a day and only after a startup
+smoke test. It creates no git tag or GitHub release.
+
 Release tags build:
 
 - `rtbit-<tag>-linux-x86_64`
