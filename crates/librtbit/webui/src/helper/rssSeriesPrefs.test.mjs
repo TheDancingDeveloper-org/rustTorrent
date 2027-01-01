@@ -230,4 +230,33 @@ test("deriveSeriesPrefillFromItem extracts show name, quality, release group, fe
       category: "",
     },
   );
+
+  // Hyphenated numeric titles stay intact while spaced anime episode numbering is still stripped.
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "9-1-1.S01E02.1080p.WEB-DL-GRP",
+      feed_name: "TV Feed",
+    }),
+    {
+      name: "9-1-1",
+      quality: "1080p",
+      releaseGroup: "GRP",
+      feedNames: ["TV Feed"],
+      category: "",
+    },
+  );
+
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "Show - 10",
+      feed_name: "nyaa",
+    }),
+    {
+      name: "Show",
+      quality: "",
+      releaseGroup: "",
+      feedNames: ["nyaa"],
+      category: "",
+    },
+  );
 });
