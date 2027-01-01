@@ -4,7 +4,7 @@ rustTorrent is a native BitTorrent app for **Windows and Linux**, written in Rus
 Download on your computer, or use the same desktop app to manage a server that
 keeps seeding while your laptop is off.
 
-[Download the desktop app](https://github.com/TheDancingDeveloper-org/rustTorrent/releases) ·
+[Download the desktop app](https://github.com/TheDancingDeveloper-org/rustTorrent/releases/latest) ·
 [Self-host with Docker](#docker) · [Try the web UI](https://rusttorrent.dev/demo/) ·
 [Website](https://rusttorrent.dev/) · [Discord](https://discord.gg/NhxA5YFWEt)
 
@@ -12,7 +12,7 @@ keeps seeding while your laptop is off.
 
 ## Install the desktop app
 
-Open **Assets** on the [latest stable release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases).
+Open **Assets** on the [latest stable release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases/latest).
 Both packages below include the local download engine. You can start without Docker or a separate server.
 
 | Platform | Choose this file | Install |
@@ -94,7 +94,8 @@ across container upgrades and removal.
 **Image tags.** Use `latest` for the current stable release or pin an exact
 version such as `v0.2.0`. If you installed `beta`, update your image tag to
 `latest` or `v0.2.0`. The `nightly` image is built from `main` at most once a
-day. The `staging` tag tracks `main` and `sha-<commit>` pins a build.
+day and is less tested; see the
+[Nightly release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases/tag/nightly) for the current build. The `staging` tag tracks `main` and `sha-<commit>` pins a build.
 Stable releases and nightlies support `linux/amd64` and `linux/arm64`.
 
 ### Prebuilt server binaries
