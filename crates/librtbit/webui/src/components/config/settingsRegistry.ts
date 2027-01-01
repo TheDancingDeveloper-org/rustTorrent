@@ -215,7 +215,6 @@ export const SETTINGS: readonly SettingDefinition[] = [
     tab: "advanced",
     label: "Keep-alive interval (seconds)",
   },
-
   {
     id: "export-backup",
     tab: "backup",
@@ -225,6 +224,13 @@ export const SETTINGS: readonly SettingDefinition[] = [
     id: "import-backup",
     tab: "backup",
     label: "Import settings backup (JSON)",
+  },
+  {
+    id: "acme-ip-cert-enabled",
+    tab: "http-api",
+    label: "Enable Let's Encrypt IP address certificate (shortlived)",
+    description:
+      "Uses the ACME shortlived profile (~6-day lifetime) for a raw IPv4 or IPv6 address with http-01 or tls-alpn-01 validation.",
   },
 ];
 

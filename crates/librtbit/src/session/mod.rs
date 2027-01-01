@@ -259,6 +259,9 @@ pub struct Session {
     // Run once per torrent when it finishes downloading.
     on_complete: RwLock<OnCompleteHook>,
 
+    // Let's Encrypt short-lived IP address certificate settings.
+    acme_ip_cert: RwLock<crate::session_persistence::AcmeIpCertSettings>,
+
     // Queue limits and the low-disk guard, enforced by the policy pass. 0 = off.
     max_active_downloads: AtomicUsize,
     max_active_seeds: AtomicUsize,
@@ -568,6 +571,7 @@ impl Session {
             let mut saved_advanced = AdvancedSettings::default();
             let mut saved_bind: Option<crate::session_persistence::BindSettings> = None;
             let mut restored_on_complete = OnCompleteHook::default();
+            let mut restored_acme_ip_cert = crate::session_persistence::AcmeIpCertSettings::default();
             let mut incomplete_folder: Option<PathBuf> = None;
             let mut auto_tmm_default = false;
             let mut restored_bans: HashSet<IpAddr> = HashSet::new();
@@ -596,6 +600,9 @@ impl Session {
                         saved_bind = settings.bind;
                         if let Some(hook) = settings.on_complete {
                             restored_on_complete = hook;
+                        }
+                        if let Some(acme) = settings.acme_ip_cert {
+                            restored_acme_ip_cert = acme;
                         }
                         incomplete_folder = settings.incomplete_folder;
                         auto_tmm_default = settings.auto_tmm_default.unwrap_or(false);
@@ -1020,6 +1027,7 @@ impl Session {
                 incomplete_folder: RwLock::new(incomplete_folder),
                 auto_tmm_default: std::sync::atomic::AtomicBool::new(auto_tmm_default),
                 on_complete: RwLock::new(restored_on_complete),
+                acme_ip_cert: RwLock::new(restored_acme_ip_cert),
                 max_active_downloads: AtomicUsize::new(max_active_downloads),
                 max_active_seeds: AtomicUsize::new(max_active_seeds),
                 min_free_disk_space: std::sync::atomic::AtomicU64::new(min_free_disk_space),
@@ -2873,6 +2881,12 @@ impl Session {
         let advanced = Some(*self.saved_advanced.read()).filter(|a| !a.is_empty());
         let hook = self.on_complete_hook();
         let on_complete = if hook.is_enabled() { Some(hook) } else { None };
+        let acme = self.acme_ip_cert_settings();
+        let acme_ip_cert = if acme.enabled || acme.ip_address.is_some() || acme.email.is_some() {
+            Some(acme)
+        } else {
+            None
+        };
         let downloads = Some(self.downloads_settings()).filter(|d| !d.is_empty());
         persistence
             .store_session_settings(&SessionSettings {
@@ -2893,8 +2907,20 @@ impl Session {
                 banned_peers: self.banned_peers(),
                 downloads,
                 bind: self.saved_bind(),
+                acme_ip_cert,
             })
             .await
+    }
+
+    pub fn acme_ip_cert_settings(&self) -> crate::session_persistence::AcmeIpCertSettings {
+        self.acme_ip_cert.read().clone()
+    }
+
+    pub fn set_acme_ip_cert_settings(
+        &self,
+        settings: crate::session_persistence::AcmeIpCertSettings,
+    ) {
+        *self.acme_ip_cert.write() = settings;
     }
 
     /// The binding to save: only one set at runtime (or restored from a

@@ -626,6 +626,15 @@ export interface IpFilterConfig {
   filter: string;
 }
 
+export interface AcmeIpCertSettings {
+  enabled: boolean;
+  ip_address?: string | null;
+  email?: string | null;
+  directory_url?: string | null;
+  profile: string;
+  challenge_type: "http-01" | "tls-alpn-01";
+}
+
 export interface NetworkConfig {
   listen_ip: string | null;
   listen_port: number | null;
@@ -793,5 +802,7 @@ export interface RtbitAPI {
   setDownloadsConfig: (config: DownloadsConfig) => Promise<void>;
   getNetworkConfig: () => Promise<NetworkConfig>;
   setNetworkConfig: (settings: NetworkSettings) => Promise<void>;
+  getAcmeIpCert: () => Promise<AcmeIpCertSettings>;
+  setAcmeIpCert: (settings: AcmeIpCertSettings) => Promise<void>;
   browseDirectory: (path?: string) => Promise<BrowseResponse>;
 }

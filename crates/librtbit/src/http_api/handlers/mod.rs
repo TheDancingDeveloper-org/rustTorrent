@@ -224,6 +224,7 @@ pub fn make_api_router(state: ApiState) -> Router {
             get(configure::h_get_network_interfaces),
         )
         .route("/session/on_complete", get(configure::h_get_on_complete))
+        .route("/session/acme_ip_cert", get(configure::h_get_acme_ip_cert))
         .route("/fs/browse", get(configure::h_browse_directory));
 
     #[cfg(feature = "tracing-subscriber-utils")]
@@ -404,6 +405,7 @@ pub fn make_api_router(state: ApiState) -> Router {
             .route("/session/ip-filter", post(configure::h_set_ip_filter))
             .route("/session/network", post(configure::h_set_network))
             .route("/session/on_complete", post(configure::h_set_on_complete))
+            .route("/session/acme_ip_cert", post(configure::h_set_acme_ip_cert))
             .route("/speed/alt", post(speed::h_toggle_alt_speed))
             .route("/speed/alt/config", post(speed::h_set_alt_speed_config))
             .route("/speed/schedule", post(speed::h_set_speed_schedule))

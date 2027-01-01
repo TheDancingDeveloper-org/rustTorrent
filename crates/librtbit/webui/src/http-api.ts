@@ -599,6 +599,12 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
   setNetworkConfig: (settings: NetworkSettings): Promise<void> => {
     return makeRequest("POST", "/session/network", settings, true);
   },
+  getAcmeIpCert: () => {
+    return makeRequest("GET", "/session/acme_ip_cert");
+  },
+  setAcmeIpCert: (settings) => {
+    return makeRequest("POST", "/session/acme_ip_cert", settings, true);
+  },
   browseDirectory: (path?: string): Promise<BrowseResponse> => {
     const params = new URLSearchParams();
     if (path) params.set("path", path);

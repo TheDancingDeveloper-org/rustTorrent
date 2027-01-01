@@ -234,6 +234,14 @@ export const APIContext = createContext<RtbitAPI>({
   setNetworkConfig: function (_settings: NetworkSettings): Promise<void> {
     throw new Error("Function not implemented.");
   },
+  getAcmeIpCert: function (): Promise<import("./api-types").AcmeIpCertSettings> {
+    throw new Error("Function not implemented.");
+  },
+  setAcmeIpCert: function (
+    _settings: import("./api-types").AcmeIpCertSettings,
+  ): Promise<void> {
+    throw new Error("Function not implemented.");
+  },
   browseDirectory: function (_path?: string): Promise<BrowseResponse> {
     throw new Error("Function not implemented.");
   },
