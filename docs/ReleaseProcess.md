@@ -43,7 +43,8 @@ Once a day (16:17 UTC), if `main` has changed since the last nightly,
 `.github/workflows/nightly.yml` publishes a `linux/amd64` + `linux/arm64` image
 as `nightly` and `nightly-YYYYMMDD-<sha>`. Unlike `staging`, which is amd64 only
 and moves on every push, it moves at most once a day and only after a startup
-smoke test. It creates no git tag or GitHub release.
+smoke test. It keeps one rolling "Nightly" pre-release (tag `nightly`) up to
+date and creates no versioned release.
 
 Release tags build:
 
