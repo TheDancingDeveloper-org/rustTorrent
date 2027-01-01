@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
-test.beforeEach(async ({ page }) => {
-  await page.goto("/mock.html");
-});
+test.describe("mock UI", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.goto("/mock.html");
+  });
 
-test("exports and imports settings backup as JSON", async ({ page }) => {
+  test("exports and imports settings backup as JSON", async ({ page }) => {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await expect(dialog).toBeVisible();
@@ -121,4 +122,129 @@ test("checkbox list limits backup export and import to selected sections", async
   // Clear restores "all included".
   await dialog.getByRole("button", { name: "Clear" }).click();
   await expect(dialog.getByText("All included (none checked)")).toBeVisible();
+  });
+});
+
+test.describe("authenticated proxy round-trip (routed backend)", () => {
+  test.use({ baseURL: "http://127.0.0.1:3031" });
+
+  test("export copy warns about feed URLs and import skips masked proxy writes", async ({
+    page,
+  }) => {
+    const API = "http://127.0.0.1:3030";
+    const CORS = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "*, Authorization",
+      "Access-Control-Allow-Methods": "*",
+    };
+    const maskedProxy = "socks5://alice:***@127.0.0.1:9050";
+    const proxyWrites: unknown[] = [];
+
+    await page.addInitScript(() => {
+      localStorage.setItem("rtbit_access_token", "session-token");
+      localStorage.setItem("rtbit_refresh_token", "refresh-token");
+      localStorage.setItem(
+        "rtbit_token_expiry",
+        String(Date.now() + 3_600_000),
+      );
+    });
+
+    await page.route(`${API}/**`, async (route) => {
+      const request = route.request();
+      const method = request.method();
+      const path = new URL(request.url()).pathname;
+      const reply = (json: object, status = 200) =>
+        route.fulfill({ status, headers: CORS, json });
+
+      if (method === "OPTIONS") {
+        return route.fulfill({ status: 204, headers: CORS });
+      }
+      if (path === "/auth/status") {
+        return reply({ auth_enabled: true, setup_required: false });
+      }
+      if (path === "/torrents") return reply({ torrents: [], total: 0 });
+      if (path === "/torrents/limits") {
+        return reply({ upload_bps: null, download_bps: null, peer_limit: null });
+      }
+      if (path === "/session/proxy") {
+        if (method === "POST") {
+          proxyWrites.push(request.postDataJSON());
+          return route.fulfill({ status: 204, headers: CORS });
+        }
+        return reply({ proxy_url: maskedProxy });
+      }
+      if (path === "/session/folders") {
+        return reply({ download_folder: "/downloads", completed_folder: null });
+      }
+      if (path === "/session/downloads") {
+        return reply({ incomplete_file_suffix: false });
+      }
+      if (path === "/speed/alt") {
+        return reply({
+          enabled: false,
+          config: { upload_bps: null, download_bps: null },
+          schedule: null,
+        });
+      }
+      if (path === "/torrents/seed_limits") {
+        return reply({
+          max_ratio: null,
+          max_seeding_time_secs: null,
+          max_inactive_seeding_time_secs: null,
+        });
+      }
+      if (path === "/session/network") {
+        return reply({});
+      }
+      if (path === "/session/ip-filter") {
+        return reply({ filter: "" });
+      }
+      if (path === "/session/advanced") {
+        return reply({
+          connect_timeout_secs: null,
+          read_write_timeout_secs: null,
+          keep_alive_secs: null,
+        });
+      }
+      if (path === "/rss/settings") {
+        return reply({ rss_history_limit: 500 });
+      }
+      if (path === "/rss/feeds") return reply([]);
+      if (path === "/rss/rules") return reply([]);
+      if (path === "/rss/series") return reply([]);
+      if (path === "/rss/notifications") return reply([]);
+      return route.abort("connectionrefused");
+    });
+
+    await page.goto("/");
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    await dialog.getByRole("tab", { name: "Backup" }).click();
+
+    await expect(dialog).toContainText("private tracker passkeys");
+
+    const group = dialog.getByRole("group", { name: "Sections to include" });
+    await group.getByRole("checkbox", { name: "Proxy" }).check();
+    await group.getByRole("checkbox", { name: "UI preferences" }).check();
+
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      dialog.getByRole("button", { name: "Export JSON" }).click(),
+    ]);
+    const raw = await readFile((await download.path())!, "utf8");
+    const parsed = JSON.parse(raw);
+    expect(parsed.settings.proxy).toEqual({ proxy_url: maskedProxy });
+
+    await dialog.locator('input[type="file"]').setInputFiles({
+      name: "proxy-backup.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(raw),
+    });
+
+    const status = dialog.getByRole("status");
+    await expect(status).toContainText("Imported 1 setting groups: UI preferences.");
+    await expect(status).toContainText("Skipped proxy");
+    await expect(status).toContainText("Proxy & filters");
+    expect(proxyWrites).toEqual([]);
+  });
 });

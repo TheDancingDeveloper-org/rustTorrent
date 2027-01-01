@@ -238,7 +238,7 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
       if (settings.proxy) {
         if (isAuthenticatedProxyUrl(settings.proxy.proxy_url)) {
           warnings.push(
-            "Skipped proxy (authenticated proxy URL credentials are masked on export; re-enter them in Network settings).",
+            "Skipped proxy (authenticated proxy URL credentials are masked on export; re-enter them in Proxy & filters).",
           );
         } else {
           await applySection("Proxy", () => API.setProxy(settings.proxy!));
@@ -392,7 +392,10 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
         <p className="text-sm text-secondary mb-2">
           Export your settings, RSS feeds, rules, series, and notifications to a
           JSON file or restore them from a backup. Passwords, API keys, auth
-          tokens, and notification secrets are never included.
+          tokens, and notification secrets are not exported, and authenticated
+          proxy passwords are masked. Treat backup files as sensitive: RSS feed
+          URLs (which can contain private tracker passkeys) and notification
+          URLs are included verbatim when those sections are exported.
         </p>
 
         <div className="border-t border-divider pt-2 pb-3">
@@ -442,7 +445,7 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
         <SettingRow
           setting="export-backup"
           label={settingLabel("export-backup")}
-          description="Download current engine settings and browser UI preferences as a JSON file."
+          description="Download selected engine settings and browser UI preferences as a JSON file. RSS feed URLs may include passkeys."
         >
           <button
             type="button"
