@@ -19,10 +19,12 @@ import {
 } from "../helper/flexgetImport";
 import {
   collectSeriesSuggestions,
+  deriveSeriesPrefillFromItem,
   formatDirSuggestion,
   loadSeriesDefaults,
   parentDirForAutocomplete,
   parseSeriesNames,
+  RssSeriesPrefill,
   saveSeriesDefaults,
 } from "../helper/rssSeriesPrefs";
 import { useRssStore } from "../stores/rssStore";
@@ -579,10 +581,11 @@ const SeriesModal: React.FC<{
   isOpen: boolean;
   onClose: () => void;
   series?: RssSeries | null;
+  prefill?: RssSeriesPrefill | null;
   feedNames: string[];
   existingSeries: RssSeries[];
   onSaved: () => void;
-}> = ({ isOpen, onClose, series, feedNames, existingSeries, onSaved }) => {
+}> = ({ isOpen, onClose, series, prefill, feedNames, existingSeries, onSaved }) => {
   const API = useContext(APIContext);
   const [name, setName] = useState("");
   const [quality, setQuality] = useState("");
@@ -659,6 +662,15 @@ const SeriesModal: React.FC<{
       setCategory(series.category ?? "");
       setDestinationPath(series.destination_path ?? "");
       setEnabled(series.enabled);
+    } else if (prefill) {
+      const defaults = loadSeriesDefaults();
+      setName(prefill.name);
+      setQuality(prefill.quality || defaults.quality);
+      setReleaseGroup(prefill.releaseGroup || defaults.releaseGroup);
+      setSelectedFeeds(prefill.feedNames);
+      setCategory(prefill.category);
+      setDestinationPath(defaults.destinationPath);
+      setEnabled(true);
     } else {
       const defaults = loadSeriesDefaults();
       setName("");
@@ -704,7 +716,7 @@ const SeriesModal: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [API, series, isOpen]);
+  }, [API, series, prefill, isOpen]);
 
   const queryDir = parentDirForAutocomplete(destinationPath);
   useEffect(() => {
@@ -1988,6 +2000,9 @@ export const RSSPage: React.FC = () => {
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RssRule | null>(null);
   const [seriesModalOpen, setSeriesModalOpen] = useState(false);
+  const [seriesPrefill, setSeriesPrefill] = useState<RssSeriesPrefill | null>(
+    null,
+  );
   const [importSeriesModalOpen, setImportSeriesModalOpen] = useState(false);
   const [editingSeries, setEditingSeries] = useState<RssSeries | null>(null);
   const [viewingSeries, setViewingSeries] = useState<RssSeries | null>(null);
@@ -2260,23 +2275,38 @@ export const RSSPage: React.FC = () => {
       <span className="text-xs text-secondary">Pending</span>
     );
 
-  const itemActions = (item: RssItem) =>
-    !item.downloaded &&
-    item.url && (
+  const itemActions = (item: RssItem) => (
+    <div className="inline-flex items-center gap-1">
+      {!item.downloaded && item.url && (
+        <button
+          onClick={() => handleDownload(item)}
+          disabled={downloadingId === item.id}
+          className={btnSmCls}
+          title="Download"
+          aria-label={`Download ${item.title}`}
+        >
+          {downloadingId === item.id ? (
+            <Spinner />
+          ) : (
+            <BsDownload className="w-3.5 h-3.5" />
+          )}
+        </button>
+      )}
       <button
-        onClick={() => handleDownload(item)}
-        disabled={downloadingId === item.id}
+        type="button"
+        onClick={() => {
+          setEditingSeries(null);
+          setSeriesPrefill(deriveSeriesPrefillFromItem(item));
+          setSeriesModalOpen(true);
+        }}
         className={btnSmCls}
-        title="Download"
-        aria-label={`Download ${item.title}`}
+        title="Add to Series"
+        aria-label={`Add ${item.title} to Series`}
       >
-        {downloadingId === item.id ? (
-          <Spinner />
-        ) : (
-          <BsDownload className="w-3.5 h-3.5" />
-        )}
+        <BsPlus className="w-3.5 h-3.5" />
       </button>
-    );
+    </div>
+  );
 
   const enabledBadge = (enabled: boolean) => (
     <span className={enabledBadgeCls(enabled)}>
@@ -2954,8 +2984,12 @@ export const RSSPage: React.FC = () => {
       />
       <SeriesModal
         isOpen={seriesModalOpen}
-        onClose={() => setSeriesModalOpen(false)}
+        onClose={() => {
+          setSeriesModalOpen(false);
+          setSeriesPrefill(null);
+        }}
         series={editingSeries}
+        prefill={seriesPrefill}
         feedNames={feedNames}
         existingSeries={series}
         onSaved={loadAll}
