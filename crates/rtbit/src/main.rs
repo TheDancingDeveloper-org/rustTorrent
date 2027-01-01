@@ -1715,14 +1715,62 @@ fn banner_auth_user(
         .or_else(|| credential_store.and_then(|store| store.username()))
 }
 
+/// Return the URLs to display for the HTTP API / web UI.
+///
+/// When bound to an unspecified address (`0.0.0.0` or `[::]`), resolve the
+/// interface addresses reported by the kernel via `list_interfaces()`.
+/// Falls back to `http://{listen_addr}/` if no suitable addresses are found.
+fn web_ui_urls_for_listen_addr(
+    listen_addr: SocketAddr,
+    interfaces: &[librtbit::InterfaceInfo],
+) -> Vec<String> {
+    if !listen_addr.ip().is_unspecified() {
+        return vec![format!("http://{listen_addr}/")];
+    }
+
+    let port = listen_addr.port();
+    let is_v6_bind = listen_addr.is_ipv6();
+    let mut urls: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for iface in interfaces {
+        for &ip in &iface.addresses {
+            if ip.is_unspecified() || ip.is_multicast() {
+                continue;
+            }
+            // Skip IPv6 addresses when bound only to IPv4 (0.0.0.0).
+            if !is_v6_bind && ip.is_ipv6() {
+                continue;
+            }
+            if seen.insert(ip) {
+                urls.push(format!("http://{}/", SocketAddr::new(ip, port)));
+            }
+        }
+    }
+
+    if urls.is_empty() {
+        vec![format!("http://{listen_addr}/")]
+    } else {
+        urls
+    }
+}
+
 /// Log the startup banner: where the web UI is, whether auth is set up, and where state and
 /// downloads live. Each line is a separate info event so it greps cleanly.
 fn log_startup_banner(listen_addr: SocketAddr, basic_auth_user: Option<&str>, info: &StartupInfo) {
-    let web_ui_url = format!("http://{listen_addr}/");
+    let interfaces = if listen_addr.ip().is_unspecified() {
+        librtbit::list_interfaces()
+    } else {
+        Vec::new()
+    };
+    let web_ui_urls = web_ui_urls_for_listen_addr(listen_addr, &interfaces);
+    let first_url = &web_ui_urls[0];
     let downloads = info.download_folder.as_deref().unwrap_or("none");
+    for url in &web_ui_urls {
+        info!("{:>18}: {url}", "web UI and API");
+    }
     let lines = [
-        ("web UI and API", web_ui_url.clone()),
-        ("auth", describe_auth(basic_auth_user, &web_ui_url)),
+        ("auth", describe_auth(basic_auth_user, first_url)),
         ("state", info.state_location.clone()),
         ("downloads", downloads.to_owned()),
         ("bittorrent listen", info.bittorrent_listen.clone()),
@@ -2302,6 +2350,62 @@ mod tests {
     fn indexarr_url_without_enabled_is_ignored() {
         let opts = parse_server_opts(&["--indexarr-url", "http://indexarr:8080"]);
         assert_eq!(crate::indexarr_url_from_opts(&opts).unwrap(), None);
+    }
+
+    #[test]
+    fn web_ui_urls_expands_unspecified_listen_addr_from_interfaces() {
+        use librtbit::InterfaceInfo;
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+        let interfaces = vec![
+            InterfaceInfo {
+                name: "eth0".to_owned(),
+                addresses: vec![
+                    IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+                    IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1)),
+                ],
+            },
+            InterfaceInfo {
+                name: "lo".to_owned(),
+                addresses: vec![
+                    IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    IpAddr::V6(Ipv6Addr::LOCALHOST),
+                    IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                    // Duplicate should be ignored
+                    IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)),
+                ],
+            },
+        ];
+
+        let v6_any = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 3030);
+        assert_eq!(
+            crate::web_ui_urls_for_listen_addr(v6_any, &interfaces),
+            vec![
+                "http://192.168.1.10:3030/",
+                "http://[fe80::1]:3030/",
+                "http://127.0.0.1:3030/",
+                "http://[::1]:3030/",
+            ]
+        );
+
+        let v4_any = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 3030);
+        assert_eq!(
+            crate::web_ui_urls_for_listen_addr(v4_any, &interfaces),
+            vec!["http://192.168.1.10:3030/", "http://127.0.0.1:3030/"]
+        );
+
+        // Falls back to listen_addr when no interface addresses are present
+        assert_eq!(
+            crate::web_ui_urls_for_listen_addr(v6_any, &[]),
+            vec!["http://[::]:3030/"]
+        );
+
+        // Specific listen_addr is returned verbatim
+        let specific = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), 3030);
+        assert_eq!(
+            crate::web_ui_urls_for_listen_addr(specific, &interfaces),
+            vec!["http://10.0.0.5:3030/"]
+        );
     }
 
     #[test]
