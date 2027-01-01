@@ -814,3 +814,20 @@ export interface RtbitAPI {
   setAcmeIpCert: (settings: AcmeIpCertSettings) => Promise<void>;
   browseDirectory: (path?: string) => Promise<BrowseResponse>;
 }
+
+export interface AcmeCertStatus {
+  state: "disabled" | "pending" | "active" | "error";
+  ip_address?: string | null;
+  expires_at?: number | null;
+  last_error?: string | null;
+}
+
+export interface AcmeIpCertSettings {
+  enabled: boolean;
+  ip_address?: string | null;
+  email?: string | null;
+  directory_url?: string | null;
+  profile: string;
+  challenge_type: "http-01" | "tls-alpn-01";
+  status?: AcmeCertStatus | null;
+}

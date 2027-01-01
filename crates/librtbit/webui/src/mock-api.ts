@@ -1478,6 +1478,15 @@ export const MockAPI: RtbitAPI & { getVersion: () => Promise<string> } = {
   }),
   setAcmeIpCert: async () => {},
   setNetworkConfig: async () => {},
+  getAcmeIpCert: async () => ({
+    enabled: false,
+    ip_address: null,
+    email: null,
+    directory_url: null,
+    profile: "shortlived",
+    challenge_type: "http-01",
+  }),
+  setAcmeIpCert: async () => {},
   browseDirectory: async (path?: string) => {
     const current = path ?? "/";
     const base = current === "/" ? "" : current.replace(/\/+$/, "");

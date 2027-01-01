@@ -12,6 +12,7 @@ export type SettingsTabId =
   | "dht"
   | "security"
   | "http-api"
+  | "lets-encrypt"
   | "rss"
   | "advanced"
   | "connection"
@@ -227,7 +228,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
   },
   {
     id: "acme-ip-cert-enabled",
-    tab: "http-api",
+    tab: "lets-encrypt",
     label: "Enable Let's Encrypt IP address certificate (shortlived)",
     description:
       "Uses the ACME shortlived profile (~6-day lifetime) for a raw IPv4 or IPv6 address with http-01 or tls-alpn-01 validation.",

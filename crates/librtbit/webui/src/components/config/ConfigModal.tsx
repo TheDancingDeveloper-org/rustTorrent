@@ -5,6 +5,7 @@ import { GeneralTab } from "./GeneralTab";
 import { ConnectionTab } from "./ConnectionTab";
 import { DHTTab } from "./DHTTab";
 import { HttpApiTab } from "./HttpApiTab";
+import { LetsEncryptTab } from "./LetsEncryptTab";
 import { SecurityTab, type UncopiedKey } from "./SecurityTab";
 import { BehaviourTab } from "./BehaviourTab";
 import { RSSTab } from "./RSSTab";
@@ -231,6 +232,11 @@ export const ConfigModal: React.FC<ConfigModalProps> = ({
           id: "http-api",
           label: "HTTP API",
           content: <HttpApiTab />,
+        },
+        {
+          id: "lets-encrypt",
+          label: "Let's Encrypt",
+          content: <LetsEncryptTab />,
         },
         {
           id: "connection",
