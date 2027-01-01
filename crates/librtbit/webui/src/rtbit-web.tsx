@@ -25,6 +25,8 @@ import { FileSelectionModal } from "./components/modal/FileSelectionModal";
 import { MultiTorrentUploadModal } from "./components/modal/MultiTorrentUploadModal";
 import { useIsLargeScreen } from "./hooks/useIsLargeScreen";
 import { useListOnlyUpload } from "./hooks/useListOnlyUpload";
+import { useUpdateCheck } from "./hooks/useUpdateCheck";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { useIndexarrStore } from "./stores/indexarrStore";
 import { CurrentPage, useUIStore } from "./stores/uiStore";
 import { useToastStore } from "./stores/toastStore";
@@ -71,6 +73,11 @@ export const RtbitWebUI = (props: {
   menuButtons?: JSX.Element[];
 }) => {
   const [logsOpened, setLogsOpened] = useState<boolean>(false);
+  const {
+    update: availableUpdate,
+    dismissed: updateDismissed,
+    dismiss: dismissUpdate,
+  } = useUpdateCheck(props.version);
   const setOtherError = useErrorStore((state) => state.setOtherError);
   const pushToast = useToastStore((state) => state.pushToast);
 
@@ -353,6 +360,10 @@ export const RtbitWebUI = (props: {
           menuButtons={props.menuButtons}
         />
       </header>
+
+      {availableUpdate && !updateDismissed && (
+        <UpdateBanner update={availableUpdate} onDismiss={dismissUpdate} />
+      )}
 
       <div className="flex-1 min-h-0 flex flex-row">
         {/* Sidebar - only on large screens, only on torrents page */}
