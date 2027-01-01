@@ -1,0 +1,1 @@
+- **Security** Updated the Linux desktop D-Bus dependencies for RUSTSEC-2026-0751 and RUSTSEC-2026-0752.
