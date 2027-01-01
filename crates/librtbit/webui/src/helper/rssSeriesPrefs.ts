@@ -145,3 +145,68 @@ export function parseSeriesNames(input: string): string[] {
   return result;
 }
 
+export interface RssSeriesPrefill {
+  name: string;
+  quality: string;
+  releaseGroup: string;
+  feedNames: string[];
+  category: string;
+}
+
+const KNOWN_QUALITIES: Record<string, string> = {
+  "2160p": "2160p",
+  "1080p": "1080p",
+  "720p": "720p",
+  "480p": "480p",
+  "web-dl": "WEB-DL",
+  webrip: "WEBRip",
+  bluray: "BluRay",
+  hdtv: "HDTV",
+};
+
+const QUALITY_RE = /\b(2160p|1080p|720p|480p|web-dl|webrip|bluray|hdtv)\b/i;
+const EPISODE_RE = /(?:^|[\s._-])(?:s\d{1,2}e\d{1,3}|\d{1,2}x\d{1,3})(?:$|[\s._-])/i;
+const RELEASE_GROUP_RE = /-([A-Za-z0-9]+)(?:\.(?:mkv|mp4|avi|torrent))?$/;
+
+/**
+ * Derive Add Series modal field values from an RSS item's title and metadata.
+ */
+export function deriveSeriesPrefillFromItem(item: {
+  title: string;
+  feed_name?: string | null;
+  category?: string | null;
+}): RssSeriesPrefill {
+  const rawTitle = item.title.trim();
+
+  // Extract show name before episode marker (e.g. S01E02 or 1x02), or before quality token.
+  const epMatch = EPISODE_RE.exec(rawTitle);
+  let namePart = epMatch ? rawTitle.slice(0, epMatch.index) : rawTitle;
+  if (!epMatch) {
+    const qMatch = QUALITY_RE.exec(namePart);
+    if (qMatch && qMatch.index > 0) {
+      namePart = namePart.slice(0, qMatch.index);
+    }
+  }
+  const name = namePart
+    .replace(/[._]+/g, " ")
+    .replace(/[\s-]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const qualityMatch = QUALITY_RE.exec(rawTitle);
+  const quality = qualityMatch
+    ? (KNOWN_QUALITIES[qualityMatch[1].toLowerCase()] ?? qualityMatch[1])
+    : "";
+
+  const groupMatch = RELEASE_GROUP_RE.exec(rawTitle);
+  const releaseGroup = groupMatch ? groupMatch[1] : "";
+
+  return {
+    name,
+    quality,
+    releaseGroup,
+    feedNames: item.feed_name ? [item.feed_name] : [],
+    category: item.category ?? "",
+  };
+}
+

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   collectSeriesSuggestions,
+  deriveSeriesPrefillFromItem,
   formatDirSuggestion,
   loadSeriesDefaults,
   parentDirForAutocomplete,
@@ -111,5 +112,51 @@ test("parseSeriesNames splits on commas, trims, skips empties, and deduplicates 
   assert.deepEqual(
     parseSeriesNames(" Severance , Andor, severance , , Silo, "),
     ["Severance", "Andor", "Silo"],
+  );
+});
+
+test("deriveSeriesPrefillFromItem extracts show name, quality, release group, feed, and category", () => {
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "Severance.S02E03.1080p.WEB-DL.DDP5.1.H264-FLUX.mkv",
+      feed_name: "TV Feed",
+      category: "tv",
+    }),
+    {
+      name: "Severance",
+      quality: "1080p",
+      releaseGroup: "FLUX",
+      feedNames: ["TV Feed"],
+      category: "tv",
+    },
+  );
+
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "The_Last_of_Us_1x02_720p_HDTV-EZTV",
+      feed_name: "Shows",
+      category: null,
+    }),
+    {
+      name: "The Last of Us",
+      quality: "720p",
+      releaseGroup: "EZTV",
+      feedNames: ["Shows"],
+      category: "",
+    },
+  );
+
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "Andor.2025.WEB-DL",
+      feed_name: "",
+    }),
+    {
+      name: "Andor 2025",
+      quality: "WEB-DL",
+      releaseGroup: "",
+      feedNames: [],
+      category: "",
+    },
   );
 });
