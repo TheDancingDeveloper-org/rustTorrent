@@ -4,9 +4,6 @@ A modern, self-hostable BitTorrent client written in Rust — a single small bin
 clean web UI, a full HTTP API, and qBittorrent-compatible endpoints for the tools you
 already run.
 
-> **Beta software.** rustTorrent is under active development. Expect bugs, breaking
-> changes, and incomplete features. [Report issues](https://github.com/TheDancingDeveloper-org/rustTorrent/issues).
-
 **Website:** [rusttorrent.dev](https://rusttorrent.dev/) ·
 **Live demo:** [rusttorrent.dev/demo](https://rusttorrent.dev/demo/) ·
 **Discord:** [discord.gg/NhxA5YFWEt](https://discord.gg/NhxA5YFWEt)
@@ -39,7 +36,7 @@ already run.
 docker run -d --name rusttorrent \
   -p 3030:3030 -p 4240:4240 \
   -v ~/downloads:/downloads \
-  ghcr.io/thedancingdeveloper-org/rusttorrent:beta
+  ghcr.io/thedancingdeveloper-org/rusttorrent:latest
 ```
 
 Or build from the repository:
@@ -58,7 +55,7 @@ Static binaries for Linux and Windows, with SHA256 checksums, are attached to
 each [GitHub release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases):
 
 ```bash
-VERSION=v0.2.0-beta.11 # the newest version on the releases page
+VERSION=v0.2.0 # the newest version on the releases page
 curl -LO https://github.com/TheDancingDeveloper-org/rustTorrent/releases/download/$VERSION/rtbit-$VERSION-linux-x86_64
 chmod +x rtbit-$VERSION-linux-x86_64
 ./rtbit-$VERSION-linux-x86_64 server start ~/Downloads

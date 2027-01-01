@@ -4,18 +4,15 @@ rustTorrent is a native BitTorrent app for **Windows and Linux**, written in Rus
 Download on your computer, or use the same desktop app to manage a server that
 keeps seeding while your laptop is off.
 
-[Download the desktop beta](https://github.com/TheDancingDeveloper-org/rustTorrent/releases) ·
+[Download the desktop app](https://github.com/TheDancingDeveloper-org/rustTorrent/releases) ·
 [Self-host with Docker](#docker) · [Try the web UI](https://rusttorrent.dev/demo/) ·
 [Website](https://rusttorrent.dev/) · [Discord](https://discord.gg/NhxA5YFWEt)
 
 ![Native desktop in dark mode showing transfer speeds, tracker filters and details for a Debian download](website/img/desktop.png)
 
-> **Beta software.** Expect bugs, breaking changes and incomplete features.
-> [Report issues](https://github.com/TheDancingDeveloper-org/rustTorrent/issues).
-
 ## Install the desktop app
 
-Open **Assets** on the [newest beta release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases).
+Open **Assets** on the [latest stable release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases).
 Both packages below include the local download engine. You can start without Docker or a separate server.
 
 | Platform | Choose this file | Install |
@@ -67,7 +64,7 @@ docker run -d --name rusttorrent \
   -v rtbit-cache:/home/rtbit/cache \
   -v ~/downloads:/home/rtbit/downloads \
   -v ~/completed:/home/rtbit/completed \
-  ghcr.io/thedancingdeveloper-org/rusttorrent:beta
+  ghcr.io/thedancingdeveloper-org/rusttorrent:latest
 ```
 
 Or build from the repository:
@@ -94,14 +91,11 @@ across container upgrades and removal.
 | `/home/rtbit/downloads` | Default download folder for new torrents. |
 | `/home/rtbit/completed` | Folder for completed torrents, when a completed folder is configured. |
 
-**Image tags:** `beta` is the newest pre-release and `latest` is the newest
-stable release. There is no stable release of the current series yet, so use
-`beta`: `latest` is still `v0.1.0-rc.1`. `<tag>` (for example
-`v0.2.0-beta.11`) is that release. Pin an exact tag when you
-need reproducible deployments. Other tags are used for development:
-`staging` tracks `main` and `sha-<commit>` is an immutable build of one commit.
-Container images are published for `linux/amd64` and `linux/arm64` for release
-tags only; `main` builds are `linux/amd64`.
+**Image tags.** Use `latest` for the current stable release or pin an exact
+version such as `v0.2.0`. If you installed `beta`, update your image tag to
+`latest` or `v0.2.0`. The `nightly` image is built from `main` at most once a
+day. The `staging` tag tracks `main` and `sha-<commit>` pins a build.
+Stable releases and nightlies support `linux/amd64` and `linux/arm64`.
 
 ### Prebuilt server binaries
 
@@ -109,7 +103,7 @@ Static binaries for Linux and Windows, with SHA256 checksums, are attached to
 each [GitHub release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases):
 
 ```bash
-VERSION=v0.2.0-beta.11 # the newest version on the releases page
+VERSION=v0.2.0 # the newest version on the releases page
 curl -LO https://github.com/TheDancingDeveloper-org/rustTorrent/releases/download/$VERSION/rtbit-$VERSION-linux-x86_64
 chmod +x rtbit-$VERSION-linux-x86_64
 ./rtbit-$VERSION-linux-x86_64 server start ~/Downloads
