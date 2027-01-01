@@ -70,31 +70,37 @@ fn main() {
         let webui_dir = Path::new("webui");
         let webui_src_dir = webui_dir.join("src");
 
-        println!("cargo:rerun-if-changed={}", webui_src_dir.to_str().unwrap());
-        println!(
-            "cargo:rerun-if-changed={}",
-            webui_dir.join("package.json").to_str().unwrap()
-        );
-        println!(
-            "cargo:rerun-if-changed={}",
-            webui_dir.join("package-lock.json").to_str().unwrap()
-        );
+        println!("cargo:rerun-if-env-changed=RTBIT_SKIP_WEBUI_BUILD");
+        let skip_webui_build = std::env::var_os("RTBIT_SKIP_WEBUI_BUILD")
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
-        // Skip `npm ci` only when `node_modules` came from a successful `npm ci`
-        // with the same `package.json` and `package-lock.json` contents, host
-        // platform, Node and npm (never relying on file mtimes, which checkouts,
-        // tarballs, and cache restores can preserve or equalize).
-        let stamp_contents = npm_ci_stamp_contents(webui_dir);
-        if needs_npm_ci(webui_dir, stamp_contents.as_deref()) {
-            // Registry connections can reset during slow cross-architecture
-            // container builds. Retry only the network-dependent install step;
-            // keep the deterministic build command fail-fast.
-            run_cmd_with_retry(webui_dir, "npm ci --no-audit --no-fund", 3).unwrap();
-            if let Some(bytes) = stamp_contents {
-                std::fs::write(npm_ci_stamp_path(webui_dir), bytes).unwrap();
+        if !skip_webui_build {
+            println!("cargo:rerun-if-changed={}", webui_src_dir.to_str().unwrap());
+            println!(
+                "cargo:rerun-if-changed={}",
+                webui_dir.join("package.json").to_str().unwrap()
+            );
+            println!(
+                "cargo:rerun-if-changed={}",
+                webui_dir.join("package-lock.json").to_str().unwrap()
+            );
+
+            // Skip `npm ci` only when `node_modules` came from a successful `npm ci`
+            // with the same `package.json` and `package-lock.json` contents, host
+            // platform, Node and npm (never relying on file mtimes, which checkouts,
+            // tarballs, and cache restores can preserve or equalize).
+            let stamp_contents = npm_ci_stamp_contents(webui_dir);
+            if needs_npm_ci(webui_dir, stamp_contents.as_deref()) {
+                // Registry connections can reset during slow cross-architecture
+                // container builds. Retry only the network-dependent install step;
+                // keep the deterministic build command fail-fast.
+                run_cmd_with_retry(webui_dir, "npm ci --no-audit --no-fund", 3).unwrap();
+                if let Some(bytes) = stamp_contents {
+                    std::fs::write(npm_ci_stamp_path(webui_dir), bytes).unwrap();
+                }
             }
+            run_cmd(webui_dir, "npm run build").unwrap();
         }
-        run_cmd(webui_dir, "npm run build").unwrap();
         write_asset_manifest(&webui_dir.join("dist")).unwrap();
     }
 }
