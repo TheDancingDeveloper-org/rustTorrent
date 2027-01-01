@@ -164,9 +164,11 @@ const KNOWN_QUALITIES: Record<string, string> = {
   hdtv: "HDTV",
 };
 
-const QUALITY_RE = /\b(2160p|1080p|720p|480p|web-dl|webrip|bluray|hdtv)\b/i;
-const EPISODE_RE = /(?:^|[\s._-])(?:s\d{1,2}e\d{1,3}|\d{1,2}x\d{1,3})(?:$|[\s._-])/i;
-const RELEASE_GROUP_RE = /-([A-Za-z0-9]+)(?:\.(?:mkv|mp4|avi|torrent))?$/;
+const QUALITY_RE = /(?:^|[\s._\-([/])(2160p|1080p|720p|480p|web-dl|webrip|bluray|hdtv)(?:$|[\s._\-)\]/])/i;
+const LEADING_GROUP_RE = /^\[([^\]]+)\]\s*(?:-\s*)?/;
+const EPISODE_OR_SUFFIX_RE =
+  /(?:^|[\s._-])(?:s\d{1,2}e\d{1,3}(?:-e?\d{1,3})?|\d{1,2}x\d{1,3}|e\d{1,3}|s\d{1,2})(?:$|[\s._\-([/])|\s*-\s*\d{1,4}(?:$|[\s._\-([/])|\s*\(\d{1,3}-\d{1,3}\)|\s*\((?:19|20)\d{2}\)|\s*[[(]/i;
+const RELEASE_GROUP_RE = /-([A-Za-z0-9]+)$/;
 
 /**
  * Derive Add Series modal field values from an RSS item's title and metadata.
@@ -178,9 +180,17 @@ export function deriveSeriesPrefillFromItem(item: {
 }): RssSeriesPrefill {
   const rawTitle = item.title.trim();
 
-  // Extract show name before episode marker (e.g. S01E02 or 1x02), or before quality token.
-  const epMatch = EPISODE_RE.exec(rawTitle);
-  let namePart = epMatch ? rawTitle.slice(0, epMatch.index) : rawTitle;
+  // Extract leading fansub/release group like `[Kakumei Subs] `.
+  const leadingGroupMatch = LEADING_GROUP_RE.exec(rawTitle);
+  const titleWithoutLeadingGroup = leadingGroupMatch
+    ? rawTitle.slice(leadingGroupMatch[0].length)
+    : rawTitle;
+
+  // Strip episode markers, anime numbering, batch ranges, years, and bracketed/paren metadata.
+  const epMatch = EPISODE_OR_SUFFIX_RE.exec(titleWithoutLeadingGroup);
+  let namePart = epMatch
+    ? titleWithoutLeadingGroup.slice(0, epMatch.index)
+    : titleWithoutLeadingGroup;
   if (!epMatch) {
     const qMatch = QUALITY_RE.exec(namePart);
     if (qMatch && qMatch.index > 0) {
@@ -189,7 +199,7 @@ export function deriveSeriesPrefillFromItem(item: {
   }
   const name = namePart
     .replace(/[._]+/g, " ")
-    .replace(/[\s-]+$/g, "")
+    .replace(/[\s\-([{]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
 
@@ -198,8 +208,12 @@ export function deriveSeriesPrefillFromItem(item: {
     ? (KNOWN_QUALITIES[qualityMatch[1].toLowerCase()] ?? qualityMatch[1])
     : "";
 
-  const groupMatch = RELEASE_GROUP_RE.exec(rawTitle);
-  const releaseGroup = groupMatch ? groupMatch[1] : "";
+  const titleWithoutExt = rawTitle.replace(/\.(?:mkv|mp4|avi|torrent)$/i, "");
+  const trailingGroupMatch = !/web-dl$/i.test(titleWithoutExt)
+    ? RELEASE_GROUP_RE.exec(titleWithoutExt)
+    : null;
+  const releaseGroup =
+    leadingGroupMatch?.[1].trim() || (trailingGroupMatch ? trailingGroupMatch[1] : "");
 
   return {
     name,

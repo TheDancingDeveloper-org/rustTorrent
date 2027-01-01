@@ -159,4 +159,75 @@ test("deriveSeriesPrefillFromItem extracts show name, quality, release group, fe
       category: "",
     },
   );
+
+  // Fansub / anime formats with leading [Group], year, parens, brackets, and anime numbering.
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "[Kakumei Subs] Penguin Highway (2018) (BD 1080p HEVC Opus) [Dual Audio]",
+      feed_name: "nekobt",
+    }),
+    {
+      name: "Penguin Highway",
+      quality: "1080p",
+      releaseGroup: "Kakumei Subs",
+      feedNames: ["nekobt"],
+      category: "",
+    },
+  );
+
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "[SubsPlease] Ao Ashi S2 (01-12) (1080p) [Batch]",
+      feed_name: "nyaa",
+    }),
+    {
+      name: "Ao Ashi",
+      quality: "1080p",
+      releaseGroup: "SubsPlease",
+      feedNames: ["nyaa"],
+      category: "",
+    },
+  );
+
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "[Doomdos] - Da Zhuzai - S01E106 [1080p IQ WEB-DL] [The Great Ruler]",
+      feed_name: "nekobt",
+    }),
+    {
+      name: "Da Zhuzai",
+      quality: "1080p",
+      releaseGroup: "Doomdos",
+      feedNames: ["nekobt"],
+      category: "",
+    },
+  );
+
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "[BSA] Wazamonogatari Karen Ogre E02 [1080p][HEVC x265 10bit][Multi-Subs][weekly]",
+      feed_name: "nekobt",
+    }),
+    {
+      name: "Wazamonogatari Karen Ogre",
+      quality: "1080p",
+      releaseGroup: "BSA",
+      feedNames: ["nekobt"],
+      category: "",
+    },
+  );
+
+  assert.deepEqual(
+    deriveSeriesPrefillFromItem({
+      title: "[SubVision] World Is Dancing - 10 (WEB 1080p x264 8Bit AAC)",
+      feed_name: "nekobt",
+    }),
+    {
+      name: "World Is Dancing",
+      quality: "1080p",
+      releaseGroup: "SubVision",
+      feedNames: ["nekobt"],
+      category: "",
+    },
+  );
 });
