@@ -12,6 +12,7 @@ import {
   extractRssSeriesBackup,
   extractWritableNetworkSettings,
   filterBackupSections,
+  isAuthenticatedProxyUrl,
   parseSettingsBackup,
   resolveSelectedBackupSections,
   serializeSettingsBackup,
@@ -251,4 +252,21 @@ test("filterBackupSections includes all when selection is empty and only marked 
     rss_feeds: settings.rss_feeds,
   });
   assert.deepEqual(filterBackupSections(settings, ["proxy"]), {});
+});
+
+test("isAuthenticatedProxyUrl detects userinfo in proxy URLs", () => {
+  assert.equal(isAuthenticatedProxyUrl(null), false);
+  assert.equal(isAuthenticatedProxyUrl(undefined), false);
+  assert.equal(isAuthenticatedProxyUrl(""), false);
+  assert.equal(isAuthenticatedProxyUrl("socks5://127.0.0.1:9050"), false);
+  assert.equal(isAuthenticatedProxyUrl("http://proxy.example:8080"), false);
+  assert.equal(
+    isAuthenticatedProxyUrl("socks5://alice:***@127.0.0.1:9050"),
+    true,
+  );
+  assert.equal(
+    isAuthenticatedProxyUrl("http://alice:secret@proxy.example:8080"),
+    true,
+  );
+  assert.equal(isAuthenticatedProxyUrl("http://alice@proxy.example:8080"), true);
 });

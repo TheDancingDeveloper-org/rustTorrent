@@ -21,6 +21,7 @@ import {
   extractRssSeriesBackup,
   extractWritableNetworkSettings,
   filterBackupSections,
+  isAuthenticatedProxyUrl,
   parseSettingsBackup,
   serializeSettingsBackup,
   summarizeBackupSections,
@@ -235,7 +236,13 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
         );
       }
       if (settings.proxy) {
-        await applySection("Proxy", () => API.setProxy(settings.proxy!));
+        if (isAuthenticatedProxyUrl(settings.proxy.proxy_url)) {
+          warnings.push(
+            "Skipped proxy (authenticated proxy URL credentials are masked on export; re-enter them in Network settings).",
+          );
+        } else {
+          await applySection("Proxy", () => API.setProxy(settings.proxy!));
+        }
       }
       if (settings.ip_filter) {
         await applySection("IP filter", () =>

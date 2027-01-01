@@ -540,6 +540,26 @@ export function filterBackupSections(
   return filtered;
 }
 
+/**
+ * Returns true if a proxy URL contains userinfo (username and/or password),
+ * such as `socks5://user:***@host:1080` or `http://user@host:8080`.
+ * The backend masks proxy passwords on GET, so restoring these URLs would
+ * overwrite a working authenticated proxy with masked credentials.
+ */
+export function isAuthenticatedProxyUrl(
+  proxyUrl: string | null | undefined,
+): boolean {
+  if (!proxyUrl) return false;
+  try {
+    const parsed = new URL(proxyUrl);
+    return parsed.username !== "" || parsed.password !== "";
+  } catch {
+    const withoutScheme = proxyUrl.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "");
+    const authority = withoutScheme.split(/[/?#]/, 1)[0] ?? "";
+    return authority.includes("@");
+  }
+}
+
 export function summarizeBackupSections(
   settings: SettingsBackupSections,
 ): string[] {
