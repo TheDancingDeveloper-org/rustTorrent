@@ -26,9 +26,9 @@ you in the advisory if you wish.
 
 ## Supported versions
 
-Security fixes are made against the latest release candidate or release tag
-(currently `0.2.0-beta.11`) and the `main` branch. Earlier beta releases are not
-supported; upgrade to the latest tag to receive fixes.
+Security fixes target the latest stable release and the `main` branch.
+Upgrade to the [latest stable release](https://github.com/TheDancingDeveloper-org/rustTorrent/releases)
+to receive fixes.
 
 ## Deployment notes
 
