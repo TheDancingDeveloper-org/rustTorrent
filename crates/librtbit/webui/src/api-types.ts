@@ -626,6 +626,13 @@ export interface IpFilterConfig {
   filter: string;
 }
 
+export interface AcmeCertStatus {
+  state: "disabled" | "pending" | "active" | "error";
+  ip_address?: string | null;
+  expires_at?: number | null;
+  last_error?: string | null;
+}
+
 export interface AcmeIpCertSettings {
   enabled: boolean;
   ip_address?: string | null;
@@ -633,6 +640,7 @@ export interface AcmeIpCertSettings {
   directory_url?: string | null;
   profile: string;
   challenge_type: "http-01" | "tls-alpn-01";
+  status?: AcmeCertStatus | null;
 }
 
 export interface NetworkConfig {

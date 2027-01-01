@@ -1,6 +1,10 @@
 import React, { useContext, useEffect, useState } from "react";
 import { APIContext } from "../../context";
-import { AcmeIpCertSettings, NetworkConfig } from "../../api-types";
+import {
+  AcmeCertStatus,
+  AcmeIpCertSettings,
+  NetworkConfig,
+} from "../../api-types";
 import { RestartNotes } from "./SettingNotes";
 import { InfoRow } from "../forms/SettingRow";
 import {
@@ -10,37 +14,52 @@ import {
 } from "../forms/settingRowStyles";
 import { settingLabel } from "./settingsRegistry";
 
+function detectHostIp(): string {
+  const raw = window.location.hostname.replace(/^\[|\]$/g, "").trim();
+  // IPv6 contains ':' and IPv4 is four dotted octets.
+  if (raw.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(raw)) {
+    return raw;
+  }
+  return "";
+}
+
 export const HttpApiTab: React.FC = () => {
   const API = useContext(APIContext);
   const [network, setNetwork] = useState<NetworkConfig | null>(null);
   const [acme, setAcme] = useState<AcmeIpCertSettings>({
     enabled: false,
-    ip_address: "",
+    ip_address: detectHostIp(),
     email: "",
     directory_url: "",
     profile: "shortlived",
     challenge_type: "http-01",
   });
+  const [status, setStatus] = useState<AcmeCertStatus | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+
+  const loadAcme = () => {
+    API.getAcmeIpCert()
+      .then((cfg) => {
+        setAcme({
+          enabled: cfg.enabled,
+          ip_address: cfg.ip_address?.trim() || detectHostIp(),
+          email: cfg.email ?? "",
+          directory_url: cfg.directory_url ?? "",
+          profile: cfg.profile || "shortlived",
+          challenge_type: cfg.challenge_type || "http-01",
+        });
+        setStatus(cfg.status ?? null);
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
     API.getNetworkConfig()
       .then(setNetwork)
       .catch(() => setNetwork(null));
-    API.getAcmeIpCert()
-      .then((cfg) =>
-        setAcme({
-          enabled: cfg.enabled,
-          ip_address: cfg.ip_address ?? "",
-          email: cfg.email ?? "",
-          directory_url: cfg.directory_url ?? "",
-          profile: cfg.profile || "shortlived",
-          challenge_type: cfg.challenge_type || "http-01",
-        }),
-      )
-      .catch(() => {});
+    loadAcme();
   }, [API]);
 
   const handleSaveAcme = async () => {
@@ -57,6 +76,29 @@ export const HttpApiTab: React.FC = () => {
         challenge_type: acme.challenge_type,
       });
       setSaved(true);
+      if (acme.enabled) {
+        // Poll until the certificate is active, then switch to HTTPS.
+        for (let i = 0; i < 30; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const cfg = await API.getAcmeIpCert().catch(() => null);
+          if (!cfg?.status) continue;
+          setStatus(cfg.status);
+          if (cfg.status.state === "active") {
+            if (window.location.protocol === "http:") {
+              window.location.href = window.location.href.replace(
+                /^http:/,
+                "https:",
+              );
+            }
+            break;
+          }
+          if (cfg.status.state === "error") {
+            break;
+          }
+        }
+      } else {
+        setTimeout(loadAcme, 1000);
+      }
     } catch (e: unknown) {
       setError(
         e instanceof Error
@@ -98,6 +140,25 @@ export const HttpApiTab: React.FC = () => {
           />
           <span>{settingLabel("acme-ip-cert-enabled")}</span>
         </label>
+
+        {status && status.state !== "disabled" && (
+          <div className="mb-3 text-xs rounded border border-divider px-3 py-2">
+            <div>
+              Status: <span className="font-medium">{status.state}</span>
+              {status.expires_at ? (
+                <span className="text-secondary">
+                  {" "}
+                  (expires {new Date(status.expires_at * 1000).toLocaleString()})
+                </span>
+              ) : null}
+            </div>
+            {status.last_error && (
+              <div className="mt-1 text-red-500 break-words">
+                {status.last_error}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="grid gap-3 max-w-md">
           <div>
@@ -177,16 +238,14 @@ export const HttpApiTab: React.FC = () => {
             >
               {saving ? "Saving..." : "Save IP certificate settings"}
             </button>
-            {saved && (
-              <span className="text-xs text-emerald-500">Saved</span>
-            )}
+            {saved && <span className="text-xs text-emerald-500">Saved</span>}
             {error && <span className="text-xs text-red-500">{error}</span>}
           </div>
         </div>
         <div className="mt-2 text-secondary text-xs">
           Requests use the <code>shortlived</code> ACME profile (~6-day
-          lifetime). Only <code>http-01</code> and <code>tls-alpn-01</code>{" "}
-          challenges are permitted for IP identifiers.
+          lifetime) over HTTP/1.1. Only <code>http-01</code> and{" "}
+          <code>tls-alpn-01</code> challenges are permitted for IP identifiers.
         </div>
       </div>
     </div>

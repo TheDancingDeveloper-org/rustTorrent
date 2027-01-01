@@ -1252,7 +1252,23 @@ pub async fn h_set_on_complete(
 // --- Let's Encrypt short-lived IP address certificate ---
 
 pub async fn h_get_acme_ip_cert(State(state): State<ApiState>) -> Result<impl IntoResponse> {
-    Ok(Json(state.api.session().acme_ip_cert_settings()))
+    let settings = state.api.session().acme_ip_cert_settings();
+    #[cfg(feature = "default-tls")]
+    let status = state
+        .opts
+        .acme_manager
+        .as_ref()
+        .map(|m| m.status())
+        .unwrap_or_default();
+    let mut val = serde_json::to_value(settings).unwrap_or_else(|_| serde_json::json!({}));
+    #[cfg(feature = "default-tls")]
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "status".to_owned(),
+            serde_json::to_value(status).unwrap_or(serde_json::Value::Null),
+        );
+    }
+    Ok(Json(val))
 }
 
 pub async fn h_set_acme_ip_cert(
@@ -1267,6 +1283,10 @@ pub async fn h_set_acme_ip_cert(
     if let Err(err) = session.persist_session_settings().await {
         tracing::warn!("could not save acme_ip_cert settings: {err:#}");
         return ApiError::from(err).into_response();
+    }
+    #[cfg(feature = "default-tls")]
+    if let Some(mgr) = state.opts.acme_manager.as_ref() {
+        mgr.trigger();
     }
     Json(EmptyJsonResponse {}).into_response()
 }

@@ -1974,6 +1974,18 @@ async fn start_http_api(
 
     let listen_addr = listener.bind_addr();
     http_api_opts.web_ui_port = Some(listen_addr.port());
+    #[cfg(feature = "default-tls")]
+    {
+        let acme_mgr = librtbit::http_api::acme_ip_cert::AcmeManager::new(credentials_dir());
+        let acme_session = session.clone();
+        let acme_mgr_bg = acme_mgr.clone();
+        tokio::spawn(async move {
+            acme_mgr_bg
+                .run(move || acme_session.acme_ip_cert_settings())
+                .await;
+        });
+        http_api_opts.acme_manager = Some(acme_mgr);
+    }
     let basic_auth_user = banner_auth_user(
         http_api_opts.basic_auth.as_ref(),
         http_api_opts.credential_store.as_deref(),

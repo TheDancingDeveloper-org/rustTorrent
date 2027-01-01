@@ -4,6 +4,14 @@ import { useAuthStore } from "../../stores/authStore";
 // @ts-expect-error - SVG import handled by vite-plugin-svgr
 import Logo from "../../../assets/logo.svg?react";
 
+function detectHostIp(): string {
+  const raw = window.location.hostname.replace(/^\[|\]$/g, "").trim();
+  if (raw.includes(":") || /^\d{1,3}(\.\d{1,3}){3}$/.test(raw)) {
+    return raw;
+  }
+  return "";
+}
+
 export const SetupPage: React.FC = () => {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -14,13 +22,18 @@ export const SetupPage: React.FC = () => {
       (window as unknown as { __RTBIT_SETUP_TOKEN__?: string })
         .__RTBIT_SETUP_TOKEN__ ?? "",
   );
+  const [enableAcme, setEnableAcme] = useState(false);
+  const [acmeIp, setAcmeIp] = useState(() => detectHostIp());
+  const [acmeEmail, setAcmeEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const setTokens = useAuthStore((s) => s.setTokens);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setStatusMsg(null);
 
     if (password !== confirmPassword) {
       setError("Passwords do not match");
@@ -32,6 +45,11 @@ export const SetupPage: React.FC = () => {
       return;
     }
 
+    if (enableAcme && !acmeIp.trim()) {
+      setError("IP address is required to enable Let's Encrypt");
+      return;
+    }
+
     setLoading(true);
     try {
       const tokens: TokenResponse = await AuthAPI.setup(
@@ -39,11 +57,69 @@ export const SetupPage: React.FC = () => {
         password,
         setupToken.trim(),
       );
+
+      if (enableAcme) {
+        setStatusMsg("Requesting Let's Encrypt IP certificate...");
+        const resp = await fetch("/session/acme_ip_cert", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${tokens.access_token}`,
+          },
+          body: JSON.stringify({
+            enabled: true,
+            ip_address: acmeIp.trim(),
+            email: acmeEmail.trim() || null,
+            profile: "shortlived",
+            challenge_type: "http-01",
+          }),
+        });
+        if (!resp.ok) {
+          const text = await resp.text().catch(() => "");
+          setError(
+            text ||
+              "Account created, but failed to save Let's Encrypt settings",
+          );
+          setTokens(tokens.access_token, tokens.refresh_token, tokens.expires_in);
+          return;
+        }
+        // Poll until the certificate is active, then switch to HTTPS.
+        for (let i = 0; i < 30; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const statusResp = await fetch("/session/acme_ip_cert", {
+            headers: {
+              Authorization: `Bearer ${tokens.access_token}`,
+            },
+          }).catch(() => null);
+          if (!statusResp?.ok) continue;
+          const cfg = await statusResp.json().catch(() => null);
+          const state = cfg?.status?.state;
+          if (state === "active") {
+            if (window.location.protocol === "http:") {
+              window.location.href = window.location.href.replace(
+                /^http:/,
+                "https:",
+              );
+              return;
+            }
+            break;
+          }
+          if (state === "error") {
+            setError(
+              cfg?.status?.last_error ||
+                "Account created, but Let's Encrypt issuance failed",
+            );
+            setTokens(tokens.access_token, tokens.refresh_token, tokens.expires_in);
+            return;
+          }
+        }
+      }
       setTokens(tokens.access_token, tokens.refresh_token, tokens.expires_in);
     } catch (err: any) {
       setError(err.message || "Setup failed");
     } finally {
       setLoading(false);
+      setStatusMsg(null);
     }
   };
 
@@ -135,6 +211,55 @@ export const SetupPage: React.FC = () => {
             />
           </div>
 
+          <div className="border-t border-divider pt-3">
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enableAcme}
+                onChange={(e) => setEnableAcme(e.target.checked)}
+              />
+              <span>Enable Let&apos;s Encrypt HTTPS (IP certificate)</span>
+            </label>
+            {enableAcme && (
+              <div className="mt-3 space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-secondary mb-1">
+                    Public IP (IPv4 or IPv6)
+                  </label>
+                  <input
+                    type="text"
+                    value={acmeIp}
+                    onChange={(e) => setAcmeIp(e.target.value)}
+                    className={inputClass}
+                    placeholder="203.0.113.10"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-secondary mb-1">
+                    Contact email (optional)
+                  </label>
+                  <input
+                    type="email"
+                    value={acmeEmail}
+                    onChange={(e) => setAcmeEmail(e.target.value)}
+                    className={inputClass}
+                    placeholder="admin@example.com"
+                  />
+                </div>
+                <p className="text-tertiary text-xs">
+                  Uses the <code>shortlived</code> ACME profile over HTTP/1.1
+                  with <code>http-01</code> validation (requires port 80
+                  reachable). Automatically switches to HTTPS when ready.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {statusMsg && (
+            <div className="text-xs text-secondary text-center">{statusMsg}</div>
+          )}
+
           <button
             type="submit"
             disabled={
@@ -142,7 +267,7 @@ export const SetupPage: React.FC = () => {
             }
             className="w-full py-2 bg-primary-bg text-white rounded font-medium hover:bg-primary-bg-hover disabled:opacity-50 transition-colors cursor-pointer disabled:cursor-not-allowed focus-ring"
           >
-            {loading ? "Creating account..." : "Create Account"}
+            {loading ? statusMsg || "Creating account..." : "Create Account"}
           </button>
         </form>
       </div>
