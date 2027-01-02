@@ -15,6 +15,7 @@ pub mod associations;
 pub mod autostart;
 pub mod bridge;
 pub mod daemon;
+pub mod dpi;
 pub mod instance;
 pub mod lifecycle;
 pub mod local;
@@ -48,6 +49,9 @@ pub fn run() {
         println!("rtbit-fluent {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+
+    // Must run before any window is created so Per-Monitor V2 DPI scaling applies.
+    let _ = dpi::enable_per_monitor_v2();
 
     let minimized = std::env::args().any(|arg| arg == autostart::MINIMIZED_ARG);
     let cwd = std::env::current_dir().unwrap_or_default();
