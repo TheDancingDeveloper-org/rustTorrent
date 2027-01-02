@@ -12,9 +12,11 @@ export type SettingsTabId =
   | "dht"
   | "security"
   | "http-api"
+  | "lets-encrypt"
   | "rss"
   | "advanced"
-  | "connection";
+  | "connection"
+  | "backup";
 
 export interface SettingDefinition {
   id: string;
@@ -188,6 +190,11 @@ export const SETTINGS: readonly SettingDefinition[] = [
   },
 
   { id: "feed-history-limit", tab: "rss", label: "Feed History Limit" },
+  {
+    id: "combine-duplicate-items",
+    tab: "rss",
+    label: "Combine duplicate items across feeds",
+  },
 
   {
     id: "proxy-url",
@@ -208,6 +215,23 @@ export const SETTINGS: readonly SettingDefinition[] = [
     id: "keep-alive-interval",
     tab: "advanced",
     label: "Keep-alive interval (seconds)",
+  },
+  {
+    id: "export-backup",
+    tab: "backup",
+    label: "Export settings backup (JSON)",
+  },
+  {
+    id: "import-backup",
+    tab: "backup",
+    label: "Import settings backup (JSON)",
+  },
+  {
+    id: "acme-ip-cert-enabled",
+    tab: "lets-encrypt",
+    label: "Enable Let's Encrypt IP address certificate (shortlived)",
+    description:
+      "Uses the ACME shortlived profile (~6-day lifetime) for a raw IPv4 or IPv6 address with http-01 or tls-alpn-01 validation.",
   },
 ];
 

@@ -20,6 +20,8 @@ use crate::rss::db::RssDatabase;
 
 use crate::ApiError;
 
+#[cfg(feature = "default-tls")]
+pub mod acme_ip_cert;
 pub mod auth;
 #[cfg(test)]
 mod auth_middleware_tests;
@@ -122,6 +124,9 @@ pub struct HttpApiOptions {
     pub rss_history_limit: Option<usize>,
     /// Native autobrr service. None = autobrr disabled.
     pub autobrr: Option<Arc<crate::autobrr::service::AutobrrService>>,
+    /// Let's Encrypt short-lived IP address certificate manager.
+    #[cfg(feature = "default-tls")]
+    pub acme_manager: Option<Arc<acme_ip_cert::AcmeManager>>,
     pub shutdown_token: Option<tokio_util::sync::CancellationToken>,
 }
 
@@ -182,21 +187,25 @@ fn cors_allow_regex(rtbit: Option<String>, legacy: Option<String>) -> Option<reg
 /// sent, which the caller can only hold if it was issued to them, and it must work for a
 /// read-only caller (whose POSTs are otherwise refused) and after the access token has expired.
 fn is_public_auth_path(path: &str) -> bool {
-    matches!(
-        path,
-        "/auth/login"
-            | "/auth/refresh"
-            | "/auth/logout"
-            | "/auth/status"
-            | "/auth/setup"
-            | "/healthz"
-    )
+    path.starts_with("/.well-known/acme-challenge/")
+        || matches!(
+            path,
+            "/auth/login"
+                | "/auth/refresh"
+                | "/auth/logout"
+                | "/auth/status"
+                | "/auth/setup"
+                | "/healthz"
+        )
 }
 
 /// Paths reachable before any credentials exist: the setup status and setup endpoints,
 /// and the static web UI that hosts the setup page. Everything else waits for setup.
 fn is_pre_setup_path(path: &str) -> bool {
-    path == "/auth/status" || path == "/auth/setup" || is_web_ui_path(path)
+    path == "/auth/status"
+        || path == "/auth/setup"
+        || path.starts_with("/.well-known/acme-challenge/")
+        || is_web_ui_path(path)
 }
 
 /// Static web UI. Served without a session so the browser can load the sign-in page
@@ -446,7 +455,35 @@ impl HttpApi {
             main_router = main_router.nest("/upnp", upnp_router);
         }
 
-        let app = main_router
+        #[cfg(feature = "default-tls")]
+        let acme_mgr_for_route = state.opts.acme_manager.clone();
+        #[cfg(feature = "default-tls")]
+        if let Some(mgr) = acme_mgr_for_route {
+            main_router = main_router.route(
+                "/.well-known/acme-challenge/{token}",
+                axum::routing::get(
+                    move |axum::extract::Path(token): axum::extract::Path<String>| {
+                        let mgr = mgr.clone();
+                        async move {
+                            match mgr.challenge_response(&token) {
+                                Some(body) => (
+                                    StatusCode::OK,
+                                    [("content-type", "text/plain")],
+                                    body,
+                                )
+                                    .into_response(),
+                                None => StatusCode::NOT_FOUND.into_response(),
+                            }
+                        }
+                    },
+                ),
+            );
+        }
+
+        #[cfg(feature = "default-tls")]
+        let acme_identity = state.opts.acme_manager.as_ref().map(|m| m.identity_handle());
+
+        let router_with_layers = main_router
             .layer(axum::extract::DefaultBodyLimit::max(100 * 1024 * 1024)) // 100 MB max request body
             .layer(cors_layer)
             .layer(
@@ -478,15 +515,145 @@ impl HttpApi {
                             _ => default.on_failure(failure_class, latency, span),
                         }
                     }),
-            )
+            );
+
+        #[cfg(feature = "default-tls")]
+        let router_for_tls = if acme_identity.is_some() {
+            Some(router_with_layers.clone())
+        } else {
+            None
+        };
+
+        let app = router_with_layers
             .into_make_service_with_connect_info::<librqbit_dualstack_sockets::WrappedSocketAddr>();
 
         async move {
+            #[cfg(feature = "default-tls")]
+            if let (Some(identity_swap), Some(router)) = (acme_identity, router_for_tls) {
+                return serve_with_optional_tls(listener, router, identity_swap).await;
+            }
             axum::serve(listener, app)
                 .await
                 .context("error running HTTP API")
         }
         .boxed()
+    }
+}
+
+#[cfg(feature = "default-tls")]
+fn https_redirect_location(host: Option<&str>, uri: &http::Uri) -> Option<String> {
+    let host = host?.trim();
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '@' | '?' | '#'))
+    {
+        return None;
+    }
+    let path_and_query = uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .filter(|pq| pq.starts_with('/'))
+        .unwrap_or("/");
+    Some(format!("https://{host}{path_and_query}"))
+}
+
+#[cfg(feature = "default-tls")]
+async fn https_redirect_middleware(req: Request, next: Next) -> Response {
+    if req.uri().path().starts_with("/.well-known/acme-challenge/") {
+        return next.run(req).await;
+    }
+    let host = req
+        .headers()
+        .get(http::header::HOST)
+        .and_then(|v| v.to_str().ok());
+    match https_redirect_location(host, req.uri()) {
+        Some(location) => match http::HeaderValue::from_str(&location) {
+            Ok(header_value) => (
+                StatusCode::TEMPORARY_REDIRECT,
+                [(http::header::LOCATION, header_value)],
+            )
+                .into_response(),
+            Err(_) => StatusCode::BAD_REQUEST.into_response(),
+        },
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+#[cfg(feature = "default-tls")]
+async fn serve_with_optional_tls(
+    listener: TcpListener,
+    router: Router,
+    identity_swap: Arc<arc_swap::ArcSwap<Option<native_tls::Identity>>>,
+) -> anyhow::Result<()> {
+    use hyper_util::rt::{TokioExecutor, TokioIo};
+    use hyper_util::server::conn::auto::Builder;
+    use hyper_util::service::TowerToHyperService;
+
+    loop {
+        let Ok((stream, remote_addr)) = listener.accept().await else {
+            continue;
+        };
+        let identity_opt = identity_swap.load_full();
+        let router = router.clone();
+        tokio::spawn(async move {
+            let mut first = [0u8; 1];
+            let is_tls = stream.peek(&mut first).await.ok() == Some(1) && first[0] == 0x16;
+
+            if let Some(id) = identity_opt.as_ref().clone() {
+                if !is_tls {
+                    // HTTPS is enabled and active: redirect plain HTTP requests to HTTPS,
+                    // while keeping ACME HTTP-01 challenge responses reachable over HTTP.
+                    let redirect_router =
+                        router.layer(axum::middleware::from_fn(https_redirect_middleware));
+                    let redirect_svc = tower::ServiceBuilder::new()
+                        .map_request(move |mut req: http::Request<hyper::body::Incoming>| {
+                            req.extensions_mut().insert(ConnectInfo(
+                                librqbit_dualstack_sockets::WrappedSocketAddr(remote_addr),
+                            ));
+                            req
+                        })
+                        .service(redirect_router);
+                    let io = TokioIo::new(stream);
+                    let _ = Builder::new(TokioExecutor::new())
+                        .serve_connection(io, TowerToHyperService::new(redirect_svc))
+                        .await;
+                    return;
+                }
+                let Ok(acceptor) = native_tls::TlsAcceptor::new(id) else {
+                    return;
+                };
+                let acceptor = tokio_native_tls::TlsAcceptor::from(acceptor);
+                let Ok(tls_stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let svc = tower::ServiceBuilder::new()
+                    .map_request(move |mut req: http::Request<hyper::body::Incoming>| {
+                        req.extensions_mut().insert(ConnectInfo(
+                            librqbit_dualstack_sockets::WrappedSocketAddr(remote_addr),
+                        ));
+                        req
+                    })
+                    .service(router);
+                let io = TokioIo::new(tls_stream);
+                let _ = Builder::new(TokioExecutor::new())
+                    .serve_connection_with_upgrades(io, TowerToHyperService::new(svc))
+                    .await;
+            } else {
+                let svc = tower::ServiceBuilder::new()
+                    .map_request(move |mut req: http::Request<hyper::body::Incoming>| {
+                        req.extensions_mut().insert(ConnectInfo(
+                            librqbit_dualstack_sockets::WrappedSocketAddr(remote_addr),
+                        ));
+                        req
+                    })
+                    .service(router);
+                let io = TokioIo::new(stream);
+                let _ = Builder::new(TokioExecutor::new())
+                    .serve_connection_with_upgrades(io, TowerToHyperService::new(svc))
+                    .await;
+            }
+        });
     }
 }
 
@@ -599,5 +766,83 @@ mod tests {
         assert!(!is_pre_setup_path("/fs/browse"));
         assert!(!is_pre_setup_path("/auth/change_credentials"));
         assert!(!is_pre_setup_path("/webhooks/secret"));
+    }
+
+    #[cfg(feature = "default-tls")]
+    #[test]
+    fn https_redirect_location_builds_safe_urls() {
+        use super::https_redirect_location;
+
+        let uri: http::Uri = "/web/?foo=bar".parse().unwrap();
+        assert_eq!(
+            https_redirect_location(Some("203.0.113.10:3030"), &uri).as_deref(),
+            Some("https://203.0.113.10:3030/web/?foo=bar")
+        );
+        assert_eq!(
+            https_redirect_location(Some("[2001:db8::1]:3030"), &uri).as_deref(),
+            Some("https://[2001:db8::1]:3030/web/?foo=bar")
+        );
+        assert_eq!(
+            https_redirect_location(Some("example.com"), &"/".parse().unwrap()).as_deref(),
+            Some("https://example.com/")
+        );
+
+        for bad in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("evil.com/path"),
+            Some("user@evil.com"),
+            Some("host\r\ninjected"),
+            Some("host?query"),
+            Some("host#frag"),
+        ] {
+            assert_eq!(https_redirect_location(bad, &uri), None, "{bad:?}");
+        }
+    }
+
+    #[cfg(feature = "default-tls")]
+    #[tokio::test]
+    async fn https_redirect_middleware_redirects_but_allows_acme_challenge() {
+        use super::https_redirect_middleware;
+        use http::StatusCode;
+        use tower::ServiceExt;
+
+        let app = axum::Router::new()
+            .route("/web/", axum::routing::get(|| async { "ui" }))
+            .route(
+                "/.well-known/acme-challenge/{token}",
+                axum::routing::get(|| async { "challenge-token" }),
+            )
+            .layer(axum::middleware::from_fn(https_redirect_middleware));
+
+        let req = http::Request::builder()
+            .uri("/web/?tab=settings")
+            .header(http::header::HOST, "203.0.113.10:3030")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            resp.headers()
+                .get(http::header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://203.0.113.10:3030/web/?tab=settings")
+        );
+
+        let challenge_req = http::Request::builder()
+            .uri("/.well-known/acme-challenge/abc123")
+            .header(http::header::HOST, "203.0.113.10:3030")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let challenge_resp = app.clone().oneshot(challenge_req).await.unwrap();
+        assert_eq!(challenge_resp.status(), StatusCode::OK);
+
+        let missing_host = http::Request::builder()
+            .uri("/web/")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let missing_host_resp = app.oneshot(missing_host).await.unwrap();
+        assert_eq!(missing_host_resp.status(), StatusCode::BAD_REQUEST);
     }
 }

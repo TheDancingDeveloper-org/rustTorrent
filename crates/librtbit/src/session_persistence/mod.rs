@@ -85,6 +85,134 @@ pub struct SessionSettings {
     /// Absent means the startup flags apply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bind: Option<BindSettings>,
+    /// Let's Encrypt short-lived IP address certificate (ACME `shortlived`
+    /// profile) configuration. Absent means disabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acme_ip_cert: Option<AcmeIpCertSettings>,
+}
+
+/// Default Let's Encrypt ACME directory URL.
+pub const DEFAULT_ACME_DIRECTORY_URL: &str = "https://acme-v02.api.letsencrypt.org/directory";
+/// Required ACME profile for Let's Encrypt IP address certificates (~6 days / 160 hours).
+pub const ACME_SHORTLIVED_PROFILE: &str = "shortlived";
+/// Default ACME challenge type for IP address certificates.
+pub const DEFAULT_ACME_IP_CHALLENGE: &str = "http-01";
+
+fn default_acme_profile() -> String {
+    ACME_SHORTLIVED_PROFILE.to_owned()
+}
+
+fn default_acme_challenge() -> String {
+    DEFAULT_ACME_IP_CHALLENGE.to_owned()
+}
+
+/// Settings for Let's Encrypt IP address certificates using the `shortlived`
+/// ACME profile (https://letsencrypt.org/2025/07/01/issuing-our-first-ip-address-certificate).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct AcmeIpCertSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Public IPv4 or IPv6 address to include as the IP SAN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_address: Option<String>,
+    /// Optional ACME account contact email.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// ACME directory URL. Defaults to Let's Encrypt production when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_url: Option<String>,
+    /// ACME profile name (`draft-ietf-acme-profiles`). Must be `"shortlived"`
+    /// for Let's Encrypt IP address certificates.
+    #[serde(default = "default_acme_profile")]
+    pub profile: String,
+    /// Validation challenge type. Only `"http-01"` or `"tls-alpn-01"` are
+    /// allowed for IP identifiers (`dns-01` is not permitted).
+    #[serde(default = "default_acme_challenge")]
+    pub challenge_type: String,
+}
+
+impl Default for AcmeIpCertSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ip_address: None,
+            email: None,
+            directory_url: None,
+            profile: default_acme_profile(),
+            challenge_type: default_acme_challenge(),
+        }
+    }
+}
+
+impl AcmeIpCertSettings {
+    /// Validate the configuration against Let's Encrypt IP address certificate requirements.
+    pub fn validate(&self) -> Result<(), String> {
+        let challenge = self.challenge_type.trim();
+        if challenge != "http-01" && challenge != "tls-alpn-01" {
+            return Err(format!(
+                "challenge_type must be \"http-01\" or \"tls-alpn-01\" for IP address certificates (got \"{challenge}\")"
+            ));
+        }
+        let profile = self.profile.trim();
+        if profile != ACME_SHORTLIVED_PROFILE {
+            return Err(format!(
+                "profile must be \"{ACME_SHORTLIVED_PROFILE}\" for Let's Encrypt IP address certificates (got \"{profile}\")"
+            ));
+        }
+        if let Some(dir) = self.directory_url.as_deref() {
+            let dir = dir.trim();
+            if !dir.is_empty() && !dir.starts_with("https://") && !dir.starts_with("http://") {
+                return Err("directory_url must use https:// or http://".to_owned());
+            }
+        }
+        if self.enabled {
+            let ip = self
+                .ip_address
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "ip_address is required when enabled".to_owned())?;
+            ip.parse::<std::net::IpAddr>()
+                .map_err(|_| format!("invalid ip_address \"{ip}\": must be a valid IPv4 or IPv6 address"))?;
+        } else if let Some(ip) = self
+            .ip_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            ip.parse::<std::net::IpAddr>()
+                .map_err(|_| format!("invalid ip_address \"{ip}\": must be a valid IPv4 or IPv6 address"))?;
+        }
+        Ok(())
+    }
+
+    /// Build the RFC 8555 + `draft-ietf-acme-profiles` NewOrder JSON payload.
+    pub fn build_new_order_payload(&self) -> Result<serde_json::Value, String> {
+        self.validate()?;
+        let ip = self
+            .ip_address
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "ip_address is required to build an ACME order".to_owned())?;
+        let parsed: std::net::IpAddr = ip
+            .parse()
+            .map_err(|_| format!("invalid ip_address \"{ip}\""))?;
+        Ok(serde_json::json!({
+            "identifiers": [
+                {
+                    "type": "ip",
+                    "value": parsed.to_string(),
+                }
+            ],
+            "profile": self.profile.trim(),
+        }))
+    }
+
+    /// Build an HTTP/1.1-only client for Let's Encrypt ACME requests.
+    pub fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
+        reqwest::Client::builder().http1_only().build()
+    }
 }
 
 /// Runtime interface binding (WI-5566). Set from the native API, the compat

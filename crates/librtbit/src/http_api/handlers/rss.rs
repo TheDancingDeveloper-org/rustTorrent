@@ -167,10 +167,19 @@ pub async fn h_rss_items_list(
 ) -> Result<impl IntoResponse> {
     let db = rss_db(&state)?;
     let limit = q.limit.unwrap_or(500);
-    let items = db
-        .lock()
-        .rss_items_list_enabled(q.feed.as_deref(), limit)
-        .map_err(ApiError::from)?;
+    let (items, combine) = {
+        let db = db.lock();
+        let items = db
+            .rss_items_list_enabled(q.feed.as_deref(), limit)
+            .map_err(ApiError::from)?;
+        let combine = q.feed.is_none() && db.combine_duplicate_items().map_err(ApiError::from)?;
+        (items, combine)
+    };
+    let items = if combine {
+        crate::rss::models::combine_duplicate_items(items)
+    } else {
+        items
+    };
     Ok(Json(items))
 }
 
@@ -234,12 +243,39 @@ fn spawn_add(
     tokio::spawn(async move {
         let _claim = claim;
         let url = item.url.as_deref().map(str::trim).unwrap_or_default();
+        let fallback_magnet = crate::rss::monitor::fallback_magnet_url(url, &item.id);
         let category = opts.category.clone();
-        let response = state
+        let fallback_opts = fallback_magnet.as_ref().map(|_| AddTorrentOptions {
+            overwrite: opts.overwrite,
+            category: opts.category.clone(),
+            output_folder_root: opts.output_folder_root.clone(),
+            magnet_resolution_timeout_secs: opts.magnet_resolution_timeout_secs,
+            ..Default::default()
+        });
+        let response = match state
             .api
             .session()
             .add_torrent(AddTorrent::Url(Cow::Owned(url.to_owned())), Some(opts))
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            Err(primary_err) => {
+                let (Some(magnet), Some(fb_opts)) = (fallback_magnet, fallback_opts) else {
+                    return Err(primary_err);
+                };
+                tracing::warn!(
+                    item = %item.id,
+                    url = %url,
+                    error = %primary_err,
+                    "Failed to add RSS torrent URL; falling back to magnet link"
+                );
+                state
+                    .api
+                    .session()
+                    .add_torrent(AddTorrent::Url(Cow::Owned(magnet)), Some(fb_opts))
+                    .await?
+            }
+        };
         let (torrent_id, newly_added) = match response {
             AddTorrentResponse::Added(id, _) => (Some(id), true),
             AddTorrentResponse::AlreadyManaged(id, _) => (Some(id), false),
@@ -814,6 +850,15 @@ pub struct RssNotificationBody {
     pub pushover_user_key: Option<String>,
     pub pushover_api_token: Option<String>,
     pub pushbullet_token: Option<String>,
+    pub include_show: Option<bool>,
+    pub include_episode: Option<bool>,
+    pub include_quality: Option<bool>,
+    pub include_release_group: Option<bool>,
+    pub include_title: Option<bool>,
+    pub include_feed: Option<bool>,
+    pub title_template: Option<String>,
+    pub message_template: Option<String>,
+    pub webhook_body_template: Option<String>,
 }
 
 fn bad_request(err: anyhow::Error) -> ApiError {
@@ -851,6 +896,15 @@ pub async fn h_rss_notification_add(
         pushover_user_key: normalize_opt(body.pushover_user_key),
         pushover_api_token: normalize_opt(body.pushover_api_token),
         pushbullet_token: normalize_opt(body.pushbullet_token),
+        include_show: body.include_show.unwrap_or(true),
+        include_episode: body.include_episode.unwrap_or(true),
+        include_quality: body.include_quality.unwrap_or(true),
+        include_release_group: body.include_release_group.unwrap_or(true),
+        include_title: body.include_title.unwrap_or(true),
+        include_feed: body.include_feed.unwrap_or(true),
+        title_template: normalize_opt(body.title_template),
+        message_template: normalize_opt(body.message_template),
+        webhook_body_template: normalize_opt(body.webhook_body_template),
     };
     notify::validate_target(&target).map_err(bad_request)?;
     let db = rss_db(&state)?;
@@ -881,6 +935,17 @@ pub async fn h_rss_notification_update(
         pushover_user_key: normalize_opt(body.pushover_user_key).or(existing.pushover_user_key),
         pushover_api_token: normalize_opt(body.pushover_api_token).or(existing.pushover_api_token),
         pushbullet_token: normalize_opt(body.pushbullet_token).or(existing.pushbullet_token),
+        include_show: body.include_show.unwrap_or(existing.include_show),
+        include_episode: body.include_episode.unwrap_or(existing.include_episode),
+        include_quality: body.include_quality.unwrap_or(existing.include_quality),
+        include_release_group: body
+            .include_release_group
+            .unwrap_or(existing.include_release_group),
+        include_title: body.include_title.unwrap_or(existing.include_title),
+        include_feed: body.include_feed.unwrap_or(existing.include_feed),
+        title_template: normalize_opt(body.title_template),
+        message_template: normalize_opt(body.message_template),
+        webhook_body_template: normalize_opt(body.webhook_body_template),
     };
     notify::validate_target(&target).map_err(bad_request)?;
     db.notification_update(&target).map_err(ApiError::from)?;
@@ -930,22 +995,32 @@ pub async fn h_rss_notification_test(
 pub struct RssSettings {
     /// Feed items to keep; older ones are pruned after a poll.
     pub rss_history_limit: usize,
+    /// Combine RSS items from different feeds when their torrent or magnet hash matches.
+    #[serde(default)]
+    pub combine_duplicate_items: bool,
 }
 
 /// GET /rss/settings -- Get RSS settings.
 pub async fn h_rss_settings_get(State(state): State<ApiState>) -> Result<impl IntoResponse> {
-    let saved = match &state.opts.rss_db {
-        Some(db) => db.lock().history_limit().map_err(ApiError::from)?,
-        None => None,
+    let (saved_limit, combine_duplicate_items) = match &state.opts.rss_db {
+        Some(db) => {
+            let db = db.lock();
+            (
+                db.history_limit().map_err(ApiError::from)?,
+                db.combine_duplicate_items().map_err(ApiError::from)?,
+            )
+        }
+        None => (None, false),
     };
     Ok(Json(RssSettings {
-        rss_history_limit: saved
+        rss_history_limit: saved_limit
             .or(state.opts.rss_history_limit)
             .unwrap_or(HISTORY_LIMIT_DEFAULT),
+        combine_duplicate_items,
     }))
 }
 
-/// POST /rss/settings -- Save RSS settings. They apply from the next poll.
+/// POST /rss/settings -- Save RSS settings. History limit applies from the next poll.
 pub async fn h_rss_settings_set(
     State(state): State<ApiState>,
     Json(body): Json<RssSettings>,
@@ -959,10 +1034,12 @@ pub async fn h_rss_settings_set(
             ),
         )));
     }
-    rss_db(&state)?
-        .lock()
-        .set_history_limit(limit)
+    let db = rss_db(&state)?;
+    let db = db.lock();
+    db.set_history_limit(limit).map_err(ApiError::from)?;
+    db.set_combine_duplicate_items(body.combine_duplicate_items)
         .map_err(ApiError::from)?;
+    drop(db);
     Ok(Json(body))
 }
 

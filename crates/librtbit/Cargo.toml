@@ -17,7 +17,7 @@ name = "librtbit"
 default = ["default-tls", "http-api-client"]
 
 tokio-console = ["console-subscriber", "tokio/tracing"]
-http-api = ["axum", "dep:tower", "tower-http", "rss"]
+http-api = ["axum", "dep:tower", "tower-http", "rss", "dep:hyper", "dep:hyper-util"]
 http-api-client = []
 # RSS feed support. Pulls rusqlite (bundled SQLite) for the feed/rule store; gated
 # so consumers that link SQLite themselves (e.g. via sqlx) don't hit a duplicate
@@ -31,6 +31,7 @@ default-tls = [
     "reqwest/native-tls",
     "dep:native-tls",
     "dep:tokio-native-tls",
+    "dep:openssl",
     "sha1w/sha1-crypto-hash",
     "librtbit-core/sha1-crypto-hash",
     "librtbit-lsd/sha1-crypto-hash",
@@ -145,6 +146,9 @@ nix = { version = "0.32", features = ["uio", "fs", "socket"] }
 thiserror = "2"
 native-tls = { version = "0.2", optional = true }
 tokio-native-tls = { version = "0.3", optional = true }
+openssl = { workspace = true, optional = true }
+hyper = { version = "1", optional = true, features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1", optional = true, features = ["tokio", "service", "server", "server-auto"] }
 utoipa = { version = "6", optional = true }
 utoipa-axum = { version = "0.3", optional = true }
 utoipa-swagger-ui = { version = "10", features = ["axum"], optional = true }

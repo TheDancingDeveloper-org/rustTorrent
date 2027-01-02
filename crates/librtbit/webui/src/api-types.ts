@@ -555,6 +555,15 @@ export interface RssNotificationTarget {
   has_pushover_user_key: boolean;
   has_pushover_api_token: boolean;
   has_pushbullet_token: boolean;
+  include_show: boolean;
+  include_episode: boolean;
+  include_quality: boolean;
+  include_release_group: boolean;
+  include_title: boolean;
+  include_feed: boolean;
+  title_template: string | null;
+  message_template: string | null;
+  webhook_body_template: string | null;
 }
 
 export interface RssNotificationBody {
@@ -565,10 +574,21 @@ export interface RssNotificationBody {
   pushover_user_key?: string | null;
   pushover_api_token?: string | null;
   pushbullet_token?: string | null;
+  include_show: boolean;
+  include_episode: boolean;
+  include_quality: boolean;
+  include_release_group: boolean;
+  include_title: boolean;
+  include_feed: boolean;
+  title_template?: string | null;
+  message_template?: string | null;
+  webhook_body_template?: string | null;
 }
 
 export interface RssSettings {
   rss_history_limit: number;
+  /** Combine RSS items from different feeds when their torrent or magnet hash matches. */
+  combine_duplicate_items?: boolean;
 }
 
 // Folder configuration
@@ -604,6 +624,23 @@ export interface ProxyConfig {
 
 export interface IpFilterConfig {
   filter: string;
+}
+
+export interface AcmeCertStatus {
+  state: "disabled" | "pending" | "active" | "error";
+  ip_address?: string | null;
+  expires_at?: number | null;
+  last_error?: string | null;
+}
+
+export interface AcmeIpCertSettings {
+  enabled: boolean;
+  ip_address?: string | null;
+  email?: string | null;
+  directory_url?: string | null;
+  profile: string;
+  challenge_type: "http-01" | "tls-alpn-01";
+  status?: AcmeCertStatus | null;
 }
 
 export interface NetworkConfig {
@@ -773,5 +810,24 @@ export interface RtbitAPI {
   setDownloadsConfig: (config: DownloadsConfig) => Promise<void>;
   getNetworkConfig: () => Promise<NetworkConfig>;
   setNetworkConfig: (settings: NetworkSettings) => Promise<void>;
+  getAcmeIpCert: () => Promise<AcmeIpCertSettings>;
+  setAcmeIpCert: (settings: AcmeIpCertSettings) => Promise<void>;
   browseDirectory: (path?: string) => Promise<BrowseResponse>;
+}
+
+export interface AcmeCertStatus {
+  state: "disabled" | "pending" | "active" | "error";
+  ip_address?: string | null;
+  expires_at?: number | null;
+  last_error?: string | null;
+}
+
+export interface AcmeIpCertSettings {
+  enabled: boolean;
+  ip_address?: string | null;
+  email?: string | null;
+  directory_url?: string | null;
+  profile: string;
+  challenge_type: "http-01" | "tls-alpn-01";
+  status?: AcmeCertStatus | null;
 }

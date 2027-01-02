@@ -760,6 +760,11 @@ const mockRssSeriesMatches: Record<string, RssSeriesMatch[]> = {
 // Catch-up of this item always fails, so the demo and its tests show the error.
 const mockRssFailingItemId = "match-docs-1";
 
+let mockRssSettings = {
+  rss_history_limit: 500,
+  combine_duplicate_items: false,
+};
+
 let mockRssNotifications: RssNotificationTarget[] = [
   {
     id: "notif-1",
@@ -771,6 +776,15 @@ let mockRssNotifications: RssNotificationTarget[] = [
     has_pushover_user_key: false,
     has_pushover_api_token: false,
     has_pushbullet_token: false,
+    include_show: true,
+    include_episode: true,
+    include_quality: true,
+    include_release_group: true,
+    include_title: true,
+    include_feed: true,
+    title_template: null,
+    message_template: null,
+    webhook_body_template: null,
   },
 ];
 
@@ -911,6 +925,15 @@ export const MockRssAPI = {
         has_pushover_user_key: !!body.pushover_user_key,
         has_pushover_api_token: !!body.pushover_api_token,
         has_pushbullet_token: !!body.pushbullet_token,
+        include_show: body.include_show,
+        include_episode: body.include_episode,
+        include_quality: body.include_quality,
+        include_release_group: body.include_release_group,
+        include_title: body.include_title,
+        include_feed: body.include_feed,
+        title_template: body.title_template ?? null,
+        message_template: body.message_template ?? null,
+        webhook_body_template: body.webhook_body_template ?? null,
       },
     ];
   },
@@ -930,6 +953,15 @@ export const MockRssAPI = {
               !!body.pushover_api_token || entry.has_pushover_api_token,
             has_pushbullet_token:
               !!body.pushbullet_token || entry.has_pushbullet_token,
+            include_show: body.include_show,
+            include_episode: body.include_episode,
+            include_quality: body.include_quality,
+            include_release_group: body.include_release_group,
+            include_title: body.include_title,
+            include_feed: body.include_feed,
+            title_template: body.title_template ?? null,
+            message_template: body.message_template ?? null,
+            webhook_body_template: body.webhook_body_template ?? null,
           }
         : entry,
     );
@@ -940,7 +972,17 @@ export const MockRssAPI = {
     );
   },
   testNotification: async (_id: string) => {},
-  getSettings: async () => ({ rss_history_limit: 500 }),
+  getSettings: async () => ({ ...mockRssSettings }),
+  setSettings: async (settings: {
+    rss_history_limit: number;
+    combine_duplicate_items?: boolean;
+  }) => {
+    mockRssSettings = {
+      rss_history_limit: settings.rss_history_limit,
+      combine_duplicate_items: !!settings.combine_duplicate_items,
+    };
+    return { ...mockRssSettings };
+  },
 };
 
 // Mock API implementation
@@ -1426,7 +1468,25 @@ export const MockAPI: RtbitAPI & { getVersion: () => Promise<string> } = {
     pending_status: null,
     can_save: true,
   }),
+  getAcmeIpCert: async () => ({
+    enabled: false,
+    ip_address: null,
+    email: null,
+    directory_url: null,
+    profile: "shortlived",
+    challenge_type: "http-01",
+  }),
+  setAcmeIpCert: async () => {},
   setNetworkConfig: async () => {},
+  getAcmeIpCert: async () => ({
+    enabled: false,
+    ip_address: null,
+    email: null,
+    directory_url: null,
+    profile: "shortlived",
+    challenge_type: "http-01",
+  }),
+  setAcmeIpCert: async () => {},
   browseDirectory: async (path?: string) => {
     const current = path ?? "/";
     const base = current === "/" ? "" : current.replace(/\/+$/, "");

@@ -19,10 +19,12 @@ import {
 } from "../helper/flexgetImport";
 import {
   collectSeriesSuggestions,
+  deriveSeriesPrefillFromItem,
   formatDirSuggestion,
   loadSeriesDefaults,
   parentDirForAutocomplete,
   parseSeriesNames,
+  RssSeriesPrefill,
   saveSeriesDefaults,
 } from "../helper/rssSeriesPrefs";
 import { useRssStore } from "../stores/rssStore";
@@ -579,10 +581,11 @@ const SeriesModal: React.FC<{
   isOpen: boolean;
   onClose: () => void;
   series?: RssSeries | null;
+  prefill?: RssSeriesPrefill | null;
   feedNames: string[];
   existingSeries: RssSeries[];
   onSaved: () => void;
-}> = ({ isOpen, onClose, series, feedNames, existingSeries, onSaved }) => {
+}> = ({ isOpen, onClose, series, prefill, feedNames, existingSeries, onSaved }) => {
   const API = useContext(APIContext);
   const [name, setName] = useState("");
   const [quality, setQuality] = useState("");
@@ -659,6 +662,15 @@ const SeriesModal: React.FC<{
       setCategory(series.category ?? "");
       setDestinationPath(series.destination_path ?? "");
       setEnabled(series.enabled);
+    } else if (prefill) {
+      const defaults = loadSeriesDefaults();
+      setName(prefill.name);
+      setQuality(prefill.quality || defaults.quality);
+      setReleaseGroup(prefill.releaseGroup || defaults.releaseGroup);
+      setSelectedFeeds(prefill.feedNames);
+      setCategory(prefill.category);
+      setDestinationPath(defaults.destinationPath);
+      setEnabled(true);
     } else {
       const defaults = loadSeriesDefaults();
       setName("");
@@ -704,7 +716,7 @@ const SeriesModal: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [API, series, isOpen]);
+  }, [API, series, prefill, isOpen]);
 
   const queryDir = parentDirForAutocomplete(destinationPath);
   useEffect(() => {
@@ -1733,6 +1745,15 @@ const NotificationModal: React.FC<{
   const [pushoverUserKey, setPushoverUserKey] = useState("");
   const [pushoverApiToken, setPushoverApiToken] = useState("");
   const [pushbulletToken, setPushbulletToken] = useState("");
+  const [includeShow, setIncludeShow] = useState(true);
+  const [includeEpisode, setIncludeEpisode] = useState(true);
+  const [includeQuality, setIncludeQuality] = useState(true);
+  const [includeReleaseGroup, setIncludeReleaseGroup] = useState(true);
+  const [includeTitle, setIncludeTitle] = useState(true);
+  const [includeFeed, setIncludeFeed] = useState(true);
+  const [titleTemplate, setTitleTemplate] = useState("");
+  const [messageTemplate, setMessageTemplate] = useState("");
+  const [webhookBodyTemplate, setWebhookBodyTemplate] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -1745,6 +1766,15 @@ const NotificationModal: React.FC<{
       setPushoverUserKey("");
       setPushoverApiToken("");
       setPushbulletToken("");
+      setIncludeShow(target.include_show ?? true);
+      setIncludeEpisode(target.include_episode ?? true);
+      setIncludeQuality(target.include_quality ?? true);
+      setIncludeReleaseGroup(target.include_release_group ?? true);
+      setIncludeTitle(target.include_title ?? true);
+      setIncludeFeed(target.include_feed ?? true);
+      setTitleTemplate(target.title_template ?? "");
+      setMessageTemplate(target.message_template ?? "");
+      setWebhookBodyTemplate(target.webhook_body_template ?? "");
     } else {
       setName("");
       setKind("webhook");
@@ -1753,6 +1783,15 @@ const NotificationModal: React.FC<{
       setPushoverUserKey("");
       setPushoverApiToken("");
       setPushbulletToken("");
+      setIncludeShow(true);
+      setIncludeEpisode(true);
+      setIncludeQuality(true);
+      setIncludeReleaseGroup(true);
+      setIncludeTitle(true);
+      setIncludeFeed(true);
+      setTitleTemplate("");
+      setMessageTemplate("");
+      setWebhookBodyTemplate("");
     }
     setError(null);
   }, [target, isOpen]);
@@ -1764,9 +1803,19 @@ const NotificationModal: React.FC<{
       setError("Name is required");
       return;
     }
-    if (kind === "webhook" && !target?.has_url && !url.trim()) {
-      setError("Webhook URL is required");
-      return;
+    if (kind === "webhook") {
+      if (!target?.has_url && !url.trim()) {
+        setError("Webhook URL is required");
+        return;
+      }
+      if (webhookBodyTemplate.trim()) {
+        try {
+          JSON.parse(webhookBodyTemplate.trim());
+        } catch {
+          setError("Webhook JSON payload must be valid JSON");
+          return;
+        }
+      }
     }
     if (kind === "pushover") {
       if (!target?.has_pushover_user_key && !pushoverUserKey.trim()) {
@@ -1807,6 +1856,18 @@ const NotificationModal: React.FC<{
           kind === "pushbullet" && pushbulletToken.trim()
             ? pushbulletToken.trim()
             : null,
+        include_show: includeShow,
+        include_episode: includeEpisode,
+        include_quality: includeQuality,
+        include_release_group: includeReleaseGroup,
+        include_title: includeTitle,
+        include_feed: includeFeed,
+        title_template:
+          kind !== "webhook" ? titleTemplate.trim() || null : null,
+        message_template:
+          kind !== "webhook" ? messageTemplate.trim() || null : null,
+        webhook_body_template:
+          kind === "webhook" ? webhookBodyTemplate.trim() || null : null,
       };
       if (target) {
         await RssAPI.updateNotification(target.id, body);
@@ -1824,13 +1885,13 @@ const NotificationModal: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="bg-surface-raised rounded-lg shadow-xl w-full max-w-md mx-4">
+      <div className="bg-surface-raised rounded-lg shadow-xl w-full max-w-lg mx-4 flex flex-col max-h-[85vh]">
         <div className="px-4 py-3 border-b border-divider">
           <h2 className="text-base font-semibold">
             {target ? "Edit Notification" : "Add Notification"}
           </h2>
         </div>
-        <div className="px-4 py-3 space-y-3">
+        <div className="px-4 py-3 space-y-3 overflow-y-auto flex-1 min-h-0">
           {error && (
             <div className={errorCls} role="alert">
               {error}
@@ -1919,6 +1980,105 @@ const NotificationModal: React.FC<{
               />
             </div>
           )}
+          <div>
+            <label className={labelCls}>Include fields</label>
+            <div className="grid grid-cols-2 gap-1.5 text-sm">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={includeShow}
+                  onChange={(e) => setIncludeShow(e.target.checked)}
+                />
+                Show name
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={includeEpisode}
+                  onChange={(e) => setIncludeEpisode(e.target.checked)}
+                />
+                Episode (e.g. S01E02)
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={includeQuality}
+                  onChange={(e) => setIncludeQuality(e.target.checked)}
+                />
+                Quality
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={includeReleaseGroup}
+                  onChange={(e) => setIncludeReleaseGroup(e.target.checked)}
+                />
+                Release group
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={includeTitle}
+                  onChange={(e) => setIncludeTitle(e.target.checked)}
+                />
+                Title
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={includeFeed}
+                  onChange={(e) => setIncludeFeed(e.target.checked)}
+                />
+                Feed name
+              </label>
+            </div>
+          </div>
+          {kind === "webhook" ? (
+            <div>
+              <label className={labelCls}>
+                Custom Webhook JSON payload (optional)
+              </label>
+              <textarea
+                className={`${inputCls} font-mono text-xs h-28 resize-y`}
+                value={webhookBodyTemplate}
+                onChange={(e) => setWebhookBodyTemplate(e.target.value)}
+                placeholder='{"content": "{show} {episode} [{quality}, {group}] - {title}"}'
+              />
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className={labelCls}>
+                  Title template (optional)
+                </label>
+                <input
+                  className={inputCls}
+                  value={titleTemplate}
+                  onChange={(e) => setTitleTemplate(e.target.value)}
+                  placeholder="{show} {episode}"
+                />
+              </div>
+              <div>
+                <label className={labelCls}>
+                  Message template (optional)
+                </label>
+                <input
+                  className={inputCls}
+                  value={messageTemplate}
+                  onChange={(e) => setMessageTemplate(e.target.value)}
+                  placeholder="{title} [{quality}, {group}] (feed: {feed})"
+                />
+              </div>
+            </>
+          )}
+          <p className="text-xs text-tertiary">
+            Placeholders: <code>{"{show}"}</code>, <code>{"{episode}"}</code>,{" "}
+            <code>{"{season}"}</code>, <code>{"{episode_num}"}</code>,{" "}
+            <code>{"{quality}"}</code>, <code>{"{group}"}</code>,{" "}
+            <code>{"{title}"}</code>, <code>{"{feed}"}</code>,{" "}
+            <code>{"{category}"}</code>, <code>{"{event}"}</code>,{" "}
+            <code>{"{torrent_id}"}</code>
+          </p>
           <label className="flex items-center gap-1.5 text-sm">
             <input
               type="checkbox"
@@ -1927,10 +2087,6 @@ const NotificationModal: React.FC<{
             />
             Enabled
           </label>
-          <p className="text-xs text-tertiary">
-            Includes the show name, episode marker (e.g. S01E02), quality,
-            release group, title, and feed name.
-          </p>
         </div>
         <div className="flex justify-end gap-2 px-4 py-3 border-t border-divider">
           <button
@@ -1988,6 +2144,9 @@ export const RSSPage: React.FC = () => {
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RssRule | null>(null);
   const [seriesModalOpen, setSeriesModalOpen] = useState(false);
+  const [seriesPrefill, setSeriesPrefill] = useState<RssSeriesPrefill | null>(
+    null,
+  );
   const [importSeriesModalOpen, setImportSeriesModalOpen] = useState(false);
   const [editingSeries, setEditingSeries] = useState<RssSeries | null>(null);
   const [viewingSeries, setViewingSeries] = useState<RssSeries | null>(null);
@@ -2260,23 +2419,38 @@ export const RSSPage: React.FC = () => {
       <span className="text-xs text-secondary">Pending</span>
     );
 
-  const itemActions = (item: RssItem) =>
-    !item.downloaded &&
-    item.url && (
+  const itemActions = (item: RssItem) => (
+    <div className="inline-flex items-center gap-1">
+      {!item.downloaded && item.url && (
+        <button
+          onClick={() => handleDownload(item)}
+          disabled={downloadingId === item.id}
+          className={btnSmCls}
+          title="Download"
+          aria-label={`Download ${item.title}`}
+        >
+          {downloadingId === item.id ? (
+            <Spinner />
+          ) : (
+            <BsDownload className="w-3.5 h-3.5" />
+          )}
+        </button>
+      )}
       <button
-        onClick={() => handleDownload(item)}
-        disabled={downloadingId === item.id}
+        type="button"
+        onClick={() => {
+          setEditingSeries(null);
+          setSeriesPrefill(deriveSeriesPrefillFromItem(item));
+          setSeriesModalOpen(true);
+        }}
         className={btnSmCls}
-        title="Download"
-        aria-label={`Download ${item.title}`}
+        title="Add to Series"
+        aria-label={`Add ${item.title} to Series`}
       >
-        {downloadingId === item.id ? (
-          <Spinner />
-        ) : (
-          <BsDownload className="w-3.5 h-3.5" />
-        )}
+        <BsPlus className="w-3.5 h-3.5" />
       </button>
-    );
+    </div>
+  );
 
   const enabledBadge = (enabled: boolean) => (
     <span className={enabledBadgeCls(enabled)}>
@@ -2954,8 +3128,12 @@ export const RSSPage: React.FC = () => {
       />
       <SeriesModal
         isOpen={seriesModalOpen}
-        onClose={() => setSeriesModalOpen(false)}
+        onClose={() => {
+          setSeriesModalOpen(false);
+          setSeriesPrefill(null);
+        }}
         series={editingSeries}
+        prefill={seriesPrefill}
         feedNames={feedNames}
         existingSeries={series}
         onSaved={loadAll}

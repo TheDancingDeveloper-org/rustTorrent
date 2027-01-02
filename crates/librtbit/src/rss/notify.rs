@@ -58,6 +58,33 @@ pub struct NotificationTarget {
     /// Pushbullet access token.
     #[serde(default)]
     pub pushbullet_token: Option<String>,
+    /// Include show name in notifications.
+    #[serde(default = "default_true")]
+    pub include_show: bool,
+    /// Include episode marker (e.g. `S01E02`) / season & episode in notifications.
+    #[serde(default = "default_true")]
+    pub include_episode: bool,
+    /// Include quality (e.g. `1080p`) in notifications.
+    #[serde(default = "default_true")]
+    pub include_quality: bool,
+    /// Include release group in notifications.
+    #[serde(default = "default_true")]
+    pub include_release_group: bool,
+    /// Include raw release title in notifications.
+    #[serde(default = "default_true")]
+    pub include_title: bool,
+    /// Include feed name in notifications.
+    #[serde(default = "default_true")]
+    pub include_feed: bool,
+    /// Optional custom title template (e.g. `{show} {episode}`).
+    #[serde(default)]
+    pub title_template: Option<String>,
+    /// Optional custom message/body template (e.g. `{title} [{quality}, {group}]`).
+    #[serde(default)]
+    pub message_template: Option<String>,
+    /// Optional custom JSON body template for Webhook targets.
+    #[serde(default)]
+    pub webhook_body_template: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -77,6 +104,15 @@ pub struct NotificationTargetView {
     pub has_pushover_user_key: bool,
     pub has_pushover_api_token: bool,
     pub has_pushbullet_token: bool,
+    pub include_show: bool,
+    pub include_episode: bool,
+    pub include_quality: bool,
+    pub include_release_group: bool,
+    pub include_title: bool,
+    pub include_feed: bool,
+    pub title_template: Option<String>,
+    pub message_template: Option<String>,
+    pub webhook_body_template: Option<String>,
 }
 
 fn redact_webhook_url(raw: &str) -> String {
@@ -118,6 +154,15 @@ impl From<&NotificationTarget> for NotificationTargetView {
                 .pushbullet_token
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty()),
+            include_show: t.include_show,
+            include_episode: t.include_episode,
+            include_quality: t.include_quality,
+            include_release_group: t.include_release_group,
+            include_title: t.include_title,
+            include_feed: t.include_feed,
+            title_template: t.title_template.clone(),
+            message_template: t.message_template.clone(),
+            webhook_body_template: t.webhook_body_template.clone(),
         }
     }
 }
@@ -217,6 +262,228 @@ impl EpisodeNotification {
     }
 }
 
+/// Render a notification title respecting `target`'s `include_*` toggles and
+/// optional `title_template`.
+pub fn format_title_for(target: &NotificationTarget, payload: &EpisodeNotification) -> String {
+    if let Some(ref tpl) = target.title_template {
+        let trimmed = tpl.trim();
+        if !trimmed.is_empty() {
+            return render_text_template(trimmed, payload, target);
+        }
+    }
+    let mut parts = Vec::new();
+    if target.include_show && !payload.show.trim().is_empty() {
+        parts.push(payload.show.trim());
+    }
+    if target.include_episode
+        && let Some(ref marker) = payload.episode_marker
+    {
+        parts.push(marker.as_str());
+    }
+    if parts.is_empty() {
+        "RSS Download".to_string()
+    } else {
+        parts.join(" ")
+    }
+}
+
+/// Render a notification body respecting `target`'s `include_*` toggles and
+/// optional `message_template`.
+pub fn format_body_for(target: &NotificationTarget, payload: &EpisodeNotification) -> String {
+    if let Some(ref tpl) = target.message_template {
+        let trimmed = tpl.trim();
+        if !trimmed.is_empty() {
+            return render_text_template(trimmed, payload, target);
+        }
+    }
+    let mut segments = Vec::new();
+    if target.include_title && !payload.title.trim().is_empty() {
+        segments.push(payload.title.trim().to_string());
+    }
+    let mut tags = Vec::new();
+    if target.include_quality
+        && let Some(ref q) = payload.quality
+        && !q.trim().is_empty()
+    {
+        tags.push(q.trim());
+    }
+    if target.include_release_group
+        && let Some(ref g) = payload.release_group
+        && !g.trim().is_empty()
+    {
+        tags.push(g.trim());
+    }
+    if !tags.is_empty() {
+        segments.push(format!("[{}]", tags.join(", ")));
+    }
+    if target.include_feed && !payload.feed.trim().is_empty() {
+        segments.push(format!("(feed: {})", payload.feed.trim()));
+    }
+    if segments.is_empty() {
+        format_title_for(target, payload)
+    } else {
+        segments.join(" ")
+    }
+}
+
+/// Replace `{placeholder}` tokens using `payload`, respecting `target`'s `include_*` flags.
+fn replace_placeholders(
+    template: &str,
+    payload: &EpisodeNotification,
+    target: &NotificationTarget,
+) -> String {
+    let show = if target.include_show {
+        payload.show.as_str()
+    } else {
+        ""
+    };
+    let episode_marker = if target.include_episode {
+        payload.episode_marker.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
+    let season_str = if target.include_episode {
+        payload.season.map(|n| n.to_string()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let episode_num_str = if target.include_episode {
+        payload.episode.map(|n| n.to_string()).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let quality = if target.include_quality {
+        payload.quality.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
+    let group = if target.include_release_group {
+        payload.release_group.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
+    let title = if target.include_title {
+        payload.title.as_str()
+    } else {
+        ""
+    };
+    let feed = if target.include_feed {
+        payload.feed.as_str()
+    } else {
+        ""
+    };
+    let category = payload.category.as_deref().unwrap_or("");
+    let torrent_id = payload
+        .torrent_id
+        .map(|n| n.to_string())
+        .unwrap_or_default();
+
+    template
+        .replace("{show}", show)
+        .replace("{episode}", episode_marker)
+        .replace("{season}", &season_str)
+        .replace("{episode_num}", &episode_num_str)
+        .replace("{quality}", quality)
+        .replace("{group}", group)
+        .replace("{title}", title)
+        .replace("{feed}", feed)
+        .replace("{category}", category)
+        .replace("{event}", &payload.event)
+        .replace("{torrent_id}", &torrent_id)
+}
+
+fn render_text_template(
+    template: &str,
+    payload: &EpisodeNotification,
+    target: &NotificationTarget,
+) -> String {
+    replace_placeholders(template, payload, target)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn replace_placeholders_in_json(
+    value: &mut serde_json::Value,
+    payload: &EpisodeNotification,
+    target: &NotificationTarget,
+) {
+    match value {
+        serde_json::Value::String(s) => {
+            *s = replace_placeholders(s, payload, target);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                replace_placeholders_in_json(item, payload, target);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for val in map.values_mut() {
+                replace_placeholders_in_json(val, payload, target);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Build the JSON payload sent to a Webhook target.
+///
+/// Uses `target.webhook_body_template` when set (substituting `{placeholders}`
+/// inside JSON string values so special characters are always safely escaped).
+/// Otherwise emits the standard JSON object filtered to the enabled fields.
+pub fn render_webhook_payload(
+    target: &NotificationTarget,
+    payload: &EpisodeNotification,
+) -> anyhow::Result<serde_json::Value> {
+    if let Some(ref tpl) = target.webhook_body_template {
+        let trimmed = tpl.trim();
+        if !trimmed.is_empty() {
+            let mut value: serde_json::Value =
+                serde_json::from_str(trimmed).context("invalid webhook JSON template")?;
+            replace_placeholders_in_json(&mut value, payload, target);
+            return Ok(value);
+        }
+    }
+
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "event".to_string(),
+        serde_json::Value::String(payload.event.clone()),
+    );
+    if target.include_show {
+        map.insert("show".to_string(), serde_json::json!(payload.show));
+    }
+    if target.include_episode {
+        map.insert("season".to_string(), serde_json::json!(payload.season));
+        map.insert("episode".to_string(), serde_json::json!(payload.episode));
+        map.insert(
+            "episode_marker".to_string(),
+            serde_json::json!(payload.episode_marker),
+        );
+    }
+    if target.include_title {
+        map.insert("title".to_string(), serde_json::json!(payload.title));
+    }
+    if target.include_feed {
+        map.insert("feed".to_string(), serde_json::json!(payload.feed));
+    }
+    if target.include_quality {
+        map.insert("quality".to_string(), serde_json::json!(payload.quality));
+    }
+    if target.include_release_group {
+        map.insert(
+            "release_group".to_string(),
+            serde_json::json!(payload.release_group),
+        );
+    }
+    map.insert("category".to_string(), serde_json::json!(payload.category));
+    map.insert(
+        "torrent_id".to_string(),
+        serde_json::json!(payload.torrent_id),
+    );
+    Ok(serde_json::Value::Object(map))
+}
+
 /// Validate a notification target's required fields before persisting.
 pub fn validate_target(target: &NotificationTarget) -> anyhow::Result<()> {
     if target.name.trim().is_empty() {
@@ -231,6 +498,13 @@ pub fn validate_target(target: &NotificationTarget) -> anyhow::Result<()> {
                 .filter(|s| !s.is_empty())
                 .context("webhook URL is required")?;
             validate_webhook_url(url)?;
+            if let Some(ref tpl) = target.webhook_body_template {
+                let trimmed = tpl.trim();
+                if !trimmed.is_empty() {
+                    serde_json::from_str::<serde_json::Value>(trimmed)
+                        .context("webhook JSON template must be valid JSON")?;
+                }
+            }
         }
         NotificationKind::Pushover => {
             if target
@@ -324,8 +598,8 @@ pub async fn send_notification(
     target: &NotificationTarget,
     payload: &EpisodeNotification,
 ) -> anyhow::Result<()> {
-    let title = payload.format_title();
-    let body = payload.format_body();
+    let title = format_title_for(target, payload);
+    let body = format_body_for(target, payload);
 
     match target.kind {
         NotificationKind::Webhook => {
@@ -336,7 +610,8 @@ pub async fn send_notification(
                 .filter(|s| !s.is_empty())
                 .context("missing webhook URL")?;
             validate_webhook_url(url)?;
-            let resp = crate::safe_fetch::post_json(url, payload, NOTIFY_TIMEOUT)
+            let webhook_body = render_webhook_payload(target, payload)?;
+            let resp = crate::safe_fetch::post_json(url, &webhook_body, NOTIFY_TIMEOUT)
                 .await
                 .context("webhook request failed")?;
             if !resp.status().is_success() {
@@ -403,9 +678,30 @@ pub async fn send_notification(
 mod tests {
     use super::*;
 
-    #[test]
-    fn formats_title_and_body_with_show_and_episode() {
-        let payload = EpisodeNotification::for_episode(EpisodeNotificationEvent {
+    fn base_target(kind: NotificationKind) -> NotificationTarget {
+        NotificationTarget {
+            id: "n1".to_string(),
+            name: "Test".to_string(),
+            kind,
+            enabled: true,
+            url: None,
+            pushover_user_key: None,
+            pushover_api_token: None,
+            pushbullet_token: None,
+            include_show: true,
+            include_episode: true,
+            include_quality: true,
+            include_release_group: true,
+            include_title: true,
+            include_feed: true,
+            title_template: None,
+            message_template: None,
+            webhook_body_template: None,
+        }
+    }
+
+    fn sample_payload() -> EpisodeNotification {
+        EpisodeNotification::for_episode(EpisodeNotificationEvent {
             show: "Example Show".to_string(),
             season: Some(2),
             episode: Some(5),
@@ -415,7 +711,12 @@ mod tests {
             release_group: Some("GRP".to_string()),
             category: Some("tv".to_string()),
             torrent_id: Some(7),
-        });
+        })
+    }
+
+    #[test]
+    fn formats_title_and_body_with_show_and_episode() {
+        let payload = sample_payload();
         assert_eq!(payload.event, "episode_added");
         assert_eq!(payload.episode_marker.as_deref(), Some("S02E05"));
         assert_eq!(payload.format_title(), "Example Show S02E05");
@@ -426,33 +727,68 @@ mod tests {
     }
 
     #[test]
+    fn respects_include_toggles_and_custom_templates() {
+        let payload = sample_payload();
+        let mut target = base_target(NotificationKind::Pushover);
+        target.include_feed = false;
+        target.include_release_group = false;
+
+        assert_eq!(format_title_for(&target, &payload), "Example Show S02E05");
+        assert_eq!(
+            format_body_for(&target, &payload),
+            "Example.Show.S02E05.1080p-GRP.mkv [1080p]"
+        );
+
+        target.title_template = Some("New: {show} ({episode})".to_string());
+        target.message_template = Some("{quality} from {feed}".to_string());
+        assert_eq!(
+            format_title_for(&target, &payload),
+            "New: Example Show (S02E05)"
+        );
+        // `include_feed` is false so `{feed}` expands to empty string.
+        assert_eq!(format_body_for(&target, &payload), "1080p from");
+    }
+
+    #[test]
+    fn renders_filtered_and_custom_webhook_json() {
+        let payload = sample_payload();
+        let mut target = base_target(NotificationKind::Webhook);
+        target.url = Some("https://example.com/hook".to_string());
+        target.include_title = false;
+        target.include_release_group = false;
+
+        let filtered = render_webhook_payload(&target, &payload).unwrap();
+        assert!(filtered.get("show").is_some());
+        assert!(filtered.get("episode_marker").is_some());
+        assert!(filtered.get("quality").is_some());
+        assert!(filtered.get("title").is_none());
+        assert!(filtered.get("release_group").is_none());
+
+        target.webhook_body_template =
+            Some(r#"{"content":"{show} {episode} ({quality})"}"#.to_string());
+        let custom = render_webhook_payload(&target, &payload).unwrap();
+        assert_eq!(
+            custom,
+            serde_json::json!({ "content": "Example Show S02E05 (1080p)" })
+        );
+    }
+
+    #[test]
     fn redacts_secrets_in_view() {
-        let pushover = NotificationTarget {
-            id: "n1".to_string(),
-            name: "Phone".to_string(),
-            kind: NotificationKind::Pushover,
-            enabled: true,
-            url: None,
-            pushover_user_key: Some("secret-user-key".to_string()),
-            pushover_api_token: Some("secret-token".to_string()),
-            pushbullet_token: None,
-        };
+        let mut pushover = base_target(NotificationKind::Pushover);
+        pushover.name = "Phone".to_string();
+        pushover.pushover_user_key = Some("secret-user-key".to_string());
+        pushover.pushover_api_token = Some("secret-token".to_string());
         let view = NotificationTargetView::from(&pushover);
         assert!(view.has_pushover_user_key);
         assert!(view.has_pushover_api_token);
         assert!(!view.has_pushbullet_token);
         assert!(!view.has_url);
 
-        let webhook = NotificationTarget {
-            id: "w1".to_string(),
-            name: "Hook".to_string(),
-            kind: NotificationKind::Webhook,
-            enabled: true,
-            url: Some("https://user:pass@hooks.example.com/secret/path?token=xyz".to_string()),
-            pushover_user_key: None,
-            pushover_api_token: None,
-            pushbullet_token: None,
-        };
+        let mut webhook = base_target(NotificationKind::Webhook);
+        webhook.id = "w1".to_string();
+        webhook.name = "Hook".to_string();
+        webhook.url = Some("https://user:pass@hooks.example.com/secret/path?token=xyz".to_string());
         let webhook_view = NotificationTargetView::from(&webhook);
         assert!(webhook_view.has_url);
         assert_eq!(
@@ -463,34 +799,18 @@ mod tests {
 
     #[test]
     fn validates_targets_and_webhook_scheme() {
-        let bad_webhook = NotificationTarget {
-            id: "w1".to_string(),
-            name: "Bad".to_string(),
-            kind: NotificationKind::Webhook,
-            enabled: true,
-            url: Some("file:///etc/passwd".to_string()),
-            pushover_user_key: None,
-            pushover_api_token: None,
-            pushbullet_token: None,
-        };
+        let mut bad_webhook = base_target(NotificationKind::Webhook);
+        bad_webhook.url = Some("file:///etc/passwd".to_string());
         assert!(validate_target(&bad_webhook).is_err());
 
-        let good_webhook = NotificationTarget {
-            url: Some("https://example.com/hook".to_string()),
-            ..bad_webhook
-        };
+        let mut good_webhook = base_target(NotificationKind::Webhook);
+        good_webhook.url = Some("https://example.com/hook".to_string());
         assert!(validate_target(&good_webhook).is_ok());
 
-        let missing_pb = NotificationTarget {
-            id: "p1".to_string(),
-            name: "PB".to_string(),
-            kind: NotificationKind::Pushbullet,
-            enabled: true,
-            url: None,
-            pushover_user_key: None,
-            pushover_api_token: None,
-            pushbullet_token: None,
-        };
+        good_webhook.webhook_body_template = Some("{not json".to_string());
+        assert!(validate_target(&good_webhook).is_err());
+
+        let missing_pb = base_target(NotificationKind::Pushbullet);
         assert!(validate_target(&missing_pb).is_err());
     }
 }
