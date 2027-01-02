@@ -12,10 +12,12 @@ import {
   isCacheFresh,
   loadDismissedVersion,
   loadUpdateCheckCache,
+  loadUpdateCheckEnabled,
   normalizeVersion,
   parseSemver,
   saveDismissedVersion,
   saveUpdateCheckCache,
+  saveUpdateCheckEnabled,
 } from "./updateCheck.ts";
 
 function installStorage(entries = {}) {
@@ -120,6 +122,21 @@ test("isCacheFresh checks version match and TTL", () => {
   assert.equal(isCacheFresh(cache, "0.2.1", now, UPDATE_CHECK_TTL_MS), false);
   assert.equal(isCacheFresh(cache, "0.2.0", now + UPDATE_CHECK_TTL_MS, UPDATE_CHECK_TTL_MS), false);
   assert.equal(isCacheFresh(cache, "0.2.0", now - 2000, UPDATE_CHECK_TTL_MS), false);
+});
+
+test("update check enabled defaults to false and persists boolean values", () => {
+  installStorage();
+  assert.equal(loadUpdateCheckEnabled(), false);
+
+  saveUpdateCheckEnabled(true);
+  assert.equal(loadUpdateCheckEnabled(), true);
+
+  saveUpdateCheckEnabled(false);
+  assert.equal(loadUpdateCheckEnabled(), false);
+
+  // Invalid or non-boolean values fall back to disabled (opt-in).
+  installStorage({ "rtbit.view.updateCheck.enabled": JSON.stringify("yes") });
+  assert.equal(loadUpdateCheckEnabled(), false);
 });
 
 test("dismissed version and cache persist via localStorage", () => {

@@ -12,14 +12,20 @@ export interface UseUpdateCheckResult {
   dismiss: () => void;
 }
 
-export function useUpdateCheck(currentVersion: string): UseUpdateCheckResult {
+export function useUpdateCheck(
+  currentVersion: string,
+  enabled: boolean,
+): UseUpdateCheckResult {
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(() =>
     loadDismissedVersion(),
   );
 
   useEffect(() => {
-    if (!currentVersion) return;
+    if (!enabled || !currentVersion) {
+      setUpdate(null);
+      return;
+    }
 
     const controller = new AbortController();
     let cancelled = false;
@@ -36,7 +42,7 @@ export function useUpdateCheck(currentVersion: string): UseUpdateCheckResult {
       cancelled = true;
       controller.abort();
     };
-  }, [currentVersion]);
+  }, [currentVersion, enabled]);
 
   const dismiss = useCallback(() => {
     if (!update) return;

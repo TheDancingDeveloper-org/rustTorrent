@@ -1,7 +1,7 @@
 // Checks GitHub releases for a newer rustTorrent version, caching the result
 // and remembering dismissed versions in localStorage via viewPrefs.
 
-import { isNumber, isStringOrNull, loadViewPref, saveViewPref } from "./viewPrefs.ts";
+import { isBoolean, isNumber, isStringOrNull, loadViewPref, saveViewPref } from "./viewPrefs.ts";
 
 export const REPO_OWNER = "TheDancingDeveloper-org";
 export const REPO_NAME = "rustTorrent";
@@ -10,6 +10,7 @@ export const RELEASES_PAGE_PREFIX = `https://github.com/${REPO_OWNER}/${REPO_NAM
 export const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 export const UPDATE_CHECK_TIMEOUT_MS = 5000;
 
+const ENABLED_KEY = "updateCheck.enabled";
 const CACHE_KEY = "updateCheck.cache";
 const DISMISSED_KEY = "updateCheck.dismissedVersion";
 
@@ -169,6 +170,12 @@ export function isCacheFresh(
   const age = nowMs - cache.checkedAt;
   return age >= 0 && age < ttlMs;
 }
+
+export const loadUpdateCheckEnabled = (): boolean =>
+  loadViewPref(ENABLED_KEY, false, isBoolean);
+
+export const saveUpdateCheckEnabled = (enabled: boolean): void =>
+  saveViewPref(ENABLED_KEY, enabled);
 
 export const loadUpdateCheckCache = (): UpdateCheckCache | null =>
   loadViewPref(CACHE_KEY, null, isCache);

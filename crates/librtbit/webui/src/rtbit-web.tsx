@@ -73,11 +73,12 @@ export const RtbitWebUI = (props: {
   menuButtons?: JSX.Element[];
 }) => {
   const [logsOpened, setLogsOpened] = useState<boolean>(false);
+  const updateCheckEnabled = useUIStore((state) => state.updateCheckEnabled);
   const {
     update: availableUpdate,
     dismissed: updateDismissed,
     dismiss: dismissUpdate,
-  } = useUpdateCheck(props.version);
+  } = useUpdateCheck(props.version, updateCheckEnabled);
   const setOtherError = useErrorStore((state) => state.setOtherError);
   const pushToast = useToastStore((state) => state.pushToast);
 
@@ -361,7 +362,7 @@ export const RtbitWebUI = (props: {
         />
       </header>
 
-      {availableUpdate && !updateDismissed && (
+      {updateCheckEnabled && availableUpdate && !updateDismissed && (
         <UpdateBanner update={availableUpdate} onDismiss={dismissUpdate} />
       )}
 
