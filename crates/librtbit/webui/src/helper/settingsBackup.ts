@@ -157,7 +157,7 @@ export function extractRssNotificationBackup(
     name: target.name,
     kind: target.kind,
     enabled: target.enabled,
-    url: target.url,
+    url: isRedactedWebhookUrl(target.url) ? null : target.url,
   };
 }
 
@@ -558,6 +558,19 @@ export function isAuthenticatedProxyUrl(
     const authority = withoutScheme.split(/[/?#]/, 1)[0] ?? "";
     return authority.includes("@");
   }
+}
+
+/**
+ * Returns true if a webhook notification URL is a redacted placeholder
+ * returned by `GET /rss/notifications` (such as `https://hooks.example/...`
+ * or `...`). Restoring it would overwrite a working webhook URL.
+ */
+export function isRedactedWebhookUrl(
+  url: string | null | undefined,
+): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return trimmed === "..." || trimmed.endsWith("/...");
 }
 
 export function summarizeBackupSections(

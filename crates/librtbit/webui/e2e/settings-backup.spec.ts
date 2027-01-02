@@ -138,7 +138,14 @@ test.describe("authenticated proxy round-trip (routed backend)", () => {
       "Access-Control-Allow-Methods": "*",
     };
     const maskedProxy = "socks5://alice:***@127.0.0.1:9050";
+    const redactedWebhookUrl = "https://hooks.example/...";
     const proxyWrites: unknown[] = [];
+    const rssSettingsWrites: Array<{
+      contentType: string | undefined;
+      rawBody: string | null;
+    }> = [];
+    const notificationUpdates: unknown[] = [];
+    const notificationAdds: unknown[] = [];
 
     await page.addInitScript(() => {
       localStorage.setItem("rtbit_access_token", "session-token");
@@ -207,12 +214,41 @@ test.describe("authenticated proxy round-trip (routed backend)", () => {
         });
       }
       if (path === "/rss/settings") {
+        if (method === "POST") {
+          rssSettingsWrites.push({
+            contentType: request.headers()["content-type"],
+            rawBody: request.postData(),
+          });
+          return reply({ rss_history_limit: 500 });
+        }
         return reply({ rss_history_limit: 500 });
       }
       if (path === "/rss/feeds") return reply([]);
       if (path === "/rss/rules") return reply([]);
       if (path === "/rss/series") return reply([]);
-      if (path === "/rss/notifications") return reply([]);
+      if (path === "/rss/notifications") {
+        if (method === "POST") {
+          notificationAdds.push(request.postDataJSON());
+          return reply({ status: true, id: "new-id" });
+        }
+        return reply([
+          {
+            id: "notif-1",
+            name: "Existing Webhook",
+            kind: "webhook",
+            enabled: true,
+            url: redactedWebhookUrl,
+            has_url: true,
+            has_pushover_user_key: false,
+            has_pushover_api_token: false,
+            has_pushbullet_token: false,
+          },
+        ]);
+      }
+      if (path === "/rss/notifications/notif-1" && method === "PUT") {
+        notificationUpdates.push(request.postDataJSON());
+        return reply({ status: true });
+      }
       return route.abort("connectionrefused");
     });
 
@@ -225,6 +261,8 @@ test.describe("authenticated proxy round-trip (routed backend)", () => {
 
     const group = dialog.getByRole("group", { name: "Sections to include" });
     await group.getByRole("checkbox", { name: "Proxy" }).check();
+    await group.getByRole("checkbox", { name: "RSS", exact: true }).check();
+    await group.getByRole("checkbox", { name: "RSS notifications" }).check();
     await group.getByRole("checkbox", { name: "UI preferences" }).check();
 
     const [download] = await Promise.all([
@@ -234,17 +272,66 @@ test.describe("authenticated proxy round-trip (routed backend)", () => {
     const raw = await readFile((await download.path())!, "utf8");
     const parsed = JSON.parse(raw);
     expect(parsed.settings.proxy).toEqual({ proxy_url: maskedProxy });
+    expect(parsed.settings.rss_notifications).toEqual([
+      {
+        name: "Existing Webhook",
+        kind: "webhook",
+        enabled: true,
+        url: null,
+      },
+    ]);
+
+    // Also simulate importing an older backup that still contains a redacted URL
+    // and a new target with a redacted URL.
+    const importPayload = {
+      ...parsed,
+      settings: {
+        ...parsed.settings,
+        rss_notifications: [
+          {
+            name: "Existing Webhook",
+            kind: "webhook",
+            enabled: true,
+            url: redactedWebhookUrl,
+          },
+          {
+            name: "New Redacted Webhook",
+            kind: "webhook",
+            enabled: true,
+            url: redactedWebhookUrl,
+          },
+        ],
+      },
+    };
 
     await dialog.locator('input[type="file"]').setInputFiles({
       name: "proxy-backup.json",
       mimeType: "application/json",
-      buffer: Buffer.from(raw),
+      buffer: Buffer.from(JSON.stringify(importPayload, null, 2)),
     });
 
     const status = dialog.getByRole("status");
-    await expect(status).toContainText("Imported 1 setting groups: UI preferences.");
+    await expect(status).toContainText(
+      "Imported 3 setting groups: RSS, RSS notifications, UI preferences.",
+    );
     await expect(status).toContainText("Skipped proxy");
     await expect(status).toContainText("Proxy & filters");
+    await expect(status).toContainText("Kept existing webhook URL");
+    await expect(status).toContainText("New Redacted Webhook");
     expect(proxyWrites).toEqual([]);
+    expect(rssSettingsWrites).toEqual([
+      {
+        contentType: "application/json",
+        rawBody: JSON.stringify({ rss_history_limit: 500 }),
+      },
+    ]);
+    expect(notificationUpdates).toEqual([
+      {
+        name: "Existing Webhook",
+        kind: "webhook",
+        enabled: true,
+      },
+    ]);
+    expect(notificationAdds).toEqual([]);
   });
 });

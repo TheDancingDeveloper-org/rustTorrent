@@ -13,6 +13,7 @@ import {
   extractWritableNetworkSettings,
   filterBackupSections,
   isAuthenticatedProxyUrl,
+  isRedactedWebhookUrl,
   parseSettingsBackup,
   resolveSelectedBackupSections,
   serializeSettingsBackup,
@@ -269,4 +270,42 @@ test("isAuthenticatedProxyUrl detects userinfo in proxy URLs", () => {
     true,
   );
   assert.equal(isAuthenticatedProxyUrl("http://alice@proxy.example:8080"), true);
+});
+
+test("isRedactedWebhookUrl detects server-redacted notification URLs", () => {
+  assert.equal(isRedactedWebhookUrl(null), false);
+  assert.equal(isRedactedWebhookUrl(undefined), false);
+  assert.equal(isRedactedWebhookUrl(""), false);
+  assert.equal(isRedactedWebhookUrl("https://hooks.example/secret-path"), false);
+  assert.equal(isRedactedWebhookUrl("https://hooks.example/..."), true);
+  assert.equal(isRedactedWebhookUrl("https://hooks.example:8443/..."), true);
+  assert.equal(isRedactedWebhookUrl("..."), true);
+});
+
+test("extractRssNotificationBackup strips redacted webhook URLs", () => {
+  const redacted = extractRssNotificationBackup({
+    id: "notif-1",
+    name: "My Webhook",
+    kind: "webhook",
+    enabled: true,
+    url: "https://hooks.example/...",
+    has_url: true,
+    has_pushover_user_key: false,
+    has_pushover_api_token: false,
+    has_pushbullet_token: false,
+  });
+  assert.equal(redacted.url, null);
+
+  const full = extractRssNotificationBackup({
+    id: "notif-2",
+    name: "Unredacted Webhook",
+    kind: "webhook",
+    enabled: true,
+    url: "https://hooks.example/real-token",
+    has_url: true,
+    has_pushover_user_key: false,
+    has_pushover_api_token: false,
+    has_pushbullet_token: false,
+  });
+  assert.equal(full.url, "https://hooks.example/real-token");
 });

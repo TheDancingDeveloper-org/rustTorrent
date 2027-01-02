@@ -22,6 +22,7 @@ import {
   extractWritableNetworkSettings,
   filterBackupSections,
   isAuthenticatedProxyUrl,
+  isRedactedWebhookUrl,
   parseSettingsBackup,
   serializeSettingsBackup,
   summarizeBackupSections,
@@ -325,25 +326,36 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
             (await RssAPI.getNotifications()).map((n) => [n.name, n.id]),
           );
           const skipped: string[] = [];
+          const preservedUrls: string[] = [];
           for (const target of notifications) {
+            const hasUsableUrl =
+              !!target.url && !isRedactedWebhookUrl(target.url);
             const body = {
               name: target.name,
               kind: target.kind,
               enabled: target.enabled,
-              url: target.url ?? undefined,
+              ...(hasUsableUrl ? { url: target.url! } : {}),
             };
             const existingId = existingByName.get(target.name);
             if (existingId) {
+              if (target.kind === "webhook" && !hasUsableUrl) {
+                preservedUrls.push(target.name);
+              }
               await RssAPI.updateNotification(existingId, body);
             } else if (
               target.kind === "pushover" ||
               target.kind === "pushbullet" ||
-              !target.url
+              !hasUsableUrl
             ) {
               skipped.push(target.name);
             } else {
               await RssAPI.addNotification(body);
             }
+          }
+          if (preservedUrls.length > 0) {
+            warnings.push(
+              `Kept existing webhook URL for redacted/missing entries (${preservedUrls.join(", ")}).`,
+            );
           }
           if (skipped.length > 0) {
             warnings.push(
@@ -394,8 +406,10 @@ export const BackupTab: React.FC<BackupTabProps> = ({ onImported }) => {
           JSON file or restore them from a backup. Passwords, API keys, auth
           tokens, and notification secrets are not exported, and authenticated
           proxy passwords are masked. Treat backup files as sensitive: RSS feed
-          URLs (which can contain private tracker passkeys) and notification
-          URLs are included verbatim when those sections are exported.
+          URLs (which can contain private tracker passkeys) are included
+          verbatim when that section is exported. Webhook notification URLs are
+          redacted by the server and are not exported, so existing webhook URLs
+          are kept on update and must be re-entered for new targets.
         </p>
 
         <div className="border-t border-divider pt-2 pb-3">
