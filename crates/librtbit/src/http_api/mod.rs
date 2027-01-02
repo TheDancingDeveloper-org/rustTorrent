@@ -541,6 +541,46 @@ impl HttpApi {
 }
 
 #[cfg(feature = "default-tls")]
+fn https_redirect_location(host: Option<&str>, uri: &http::Uri) -> Option<String> {
+    let host = host?.trim();
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '@' | '?' | '#'))
+    {
+        return None;
+    }
+    let path_and_query = uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .filter(|pq| pq.starts_with('/'))
+        .unwrap_or("/");
+    Some(format!("https://{host}{path_and_query}"))
+}
+
+#[cfg(feature = "default-tls")]
+async fn https_redirect_middleware(req: Request, next: Next) -> Response {
+    if req.uri().path().starts_with("/.well-known/acme-challenge/") {
+        return next.run(req).await;
+    }
+    let host = req
+        .headers()
+        .get(http::header::HOST)
+        .and_then(|v| v.to_str().ok());
+    match https_redirect_location(host, req.uri()) {
+        Some(location) => match http::HeaderValue::from_str(&location) {
+            Ok(header_value) => (
+                StatusCode::TEMPORARY_REDIRECT,
+                [(http::header::LOCATION, header_value)],
+            )
+                .into_response(),
+            Err(_) => StatusCode::BAD_REQUEST.into_response(),
+        },
+        None => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+#[cfg(feature = "default-tls")]
 async fn serve_with_optional_tls(
     listener: TcpListener,
     router: Router,
@@ -560,18 +600,24 @@ async fn serve_with_optional_tls(
             let mut first = [0u8; 1];
             let is_tls = stream.peek(&mut first).await.ok() == Some(1) && first[0] == 0x16;
 
-            let svc = tower::ServiceBuilder::new()
-                .map_request(move |mut req: http::Request<hyper::body::Incoming>| {
-                    req.extensions_mut().insert(ConnectInfo(
-                        librqbit_dualstack_sockets::WrappedSocketAddr(remote_addr),
-                    ));
-                    req
-                })
-                .service(router);
-
             if let Some(id) = identity_opt.as_ref().clone() {
-                // HTTPS is enabled and active: reject plain HTTP connections.
                 if !is_tls {
+                    // HTTPS is enabled and active: redirect plain HTTP requests to HTTPS,
+                    // while keeping ACME HTTP-01 challenge responses reachable over HTTP.
+                    let redirect_router =
+                        router.layer(axum::middleware::from_fn(https_redirect_middleware));
+                    let redirect_svc = tower::ServiceBuilder::new()
+                        .map_request(move |mut req: http::Request<hyper::body::Incoming>| {
+                            req.extensions_mut().insert(ConnectInfo(
+                                librqbit_dualstack_sockets::WrappedSocketAddr(remote_addr),
+                            ));
+                            req
+                        })
+                        .service(redirect_router);
+                    let io = TokioIo::new(stream);
+                    let _ = Builder::new(TokioExecutor::new())
+                        .serve_connection(io, TowerToHyperService::new(redirect_svc))
+                        .await;
                     return;
                 }
                 let Ok(acceptor) = native_tls::TlsAcceptor::new(id) else {
@@ -581,11 +627,27 @@ async fn serve_with_optional_tls(
                 let Ok(tls_stream) = acceptor.accept(stream).await else {
                     return;
                 };
+                let svc = tower::ServiceBuilder::new()
+                    .map_request(move |mut req: http::Request<hyper::body::Incoming>| {
+                        req.extensions_mut().insert(ConnectInfo(
+                            librqbit_dualstack_sockets::WrappedSocketAddr(remote_addr),
+                        ));
+                        req
+                    })
+                    .service(router);
                 let io = TokioIo::new(tls_stream);
                 let _ = Builder::new(TokioExecutor::new())
                     .serve_connection_with_upgrades(io, TowerToHyperService::new(svc))
                     .await;
             } else {
+                let svc = tower::ServiceBuilder::new()
+                    .map_request(move |mut req: http::Request<hyper::body::Incoming>| {
+                        req.extensions_mut().insert(ConnectInfo(
+                            librqbit_dualstack_sockets::WrappedSocketAddr(remote_addr),
+                        ));
+                        req
+                    })
+                    .service(router);
                 let io = TokioIo::new(stream);
                 let _ = Builder::new(TokioExecutor::new())
                     .serve_connection_with_upgrades(io, TowerToHyperService::new(svc))
@@ -704,5 +766,83 @@ mod tests {
         assert!(!is_pre_setup_path("/fs/browse"));
         assert!(!is_pre_setup_path("/auth/change_credentials"));
         assert!(!is_pre_setup_path("/webhooks/secret"));
+    }
+
+    #[cfg(feature = "default-tls")]
+    #[test]
+    fn https_redirect_location_builds_safe_urls() {
+        use super::https_redirect_location;
+
+        let uri: http::Uri = "/web/?foo=bar".parse().unwrap();
+        assert_eq!(
+            https_redirect_location(Some("203.0.113.10:3030"), &uri).as_deref(),
+            Some("https://203.0.113.10:3030/web/?foo=bar")
+        );
+        assert_eq!(
+            https_redirect_location(Some("[2001:db8::1]:3030"), &uri).as_deref(),
+            Some("https://[2001:db8::1]:3030/web/?foo=bar")
+        );
+        assert_eq!(
+            https_redirect_location(Some("example.com"), &"/".parse().unwrap()).as_deref(),
+            Some("https://example.com/")
+        );
+
+        for bad in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("evil.com/path"),
+            Some("user@evil.com"),
+            Some("host\r\ninjected"),
+            Some("host?query"),
+            Some("host#frag"),
+        ] {
+            assert_eq!(https_redirect_location(bad, &uri), None, "{bad:?}");
+        }
+    }
+
+    #[cfg(feature = "default-tls")]
+    #[tokio::test]
+    async fn https_redirect_middleware_redirects_but_allows_acme_challenge() {
+        use super::https_redirect_middleware;
+        use http::StatusCode;
+        use tower::ServiceExt;
+
+        let app = axum::Router::new()
+            .route("/web/", axum::routing::get(|| async { "ui" }))
+            .route(
+                "/.well-known/acme-challenge/{token}",
+                axum::routing::get(|| async { "challenge-token" }),
+            )
+            .layer(axum::middleware::from_fn(https_redirect_middleware));
+
+        let req = http::Request::builder()
+            .uri("/web/?tab=settings")
+            .header(http::header::HOST, "203.0.113.10:3030")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            resp.headers()
+                .get(http::header::LOCATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("https://203.0.113.10:3030/web/?tab=settings")
+        );
+
+        let challenge_req = http::Request::builder()
+            .uri("/.well-known/acme-challenge/abc123")
+            .header(http::header::HOST, "203.0.113.10:3030")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let challenge_resp = app.clone().oneshot(challenge_req).await.unwrap();
+        assert_eq!(challenge_resp.status(), StatusCode::OK);
+
+        let missing_host = http::Request::builder()
+            .uri("/web/")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let missing_host_resp = app.oneshot(missing_host).await.unwrap();
+        assert_eq!(missing_host_resp.status(), StatusCode::BAD_REQUEST);
     }
 }
