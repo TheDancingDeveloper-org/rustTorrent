@@ -68,7 +68,7 @@ export const RSSTab: React.FC<RSSTabProps> = ({
           label={settingLabel("feed-history-limit")}
           htmlFor="feed_history_limit"
           setting="feed-history-limit"
-          description="Maximum number of RSS feed items to keep in history. Empty = unlimited. Default: 500."
+          description="Maximum number of RSS feed items to keep in history (100–100000). Default: 500."
         >
           <input
             id="feed_history_limit"
@@ -79,8 +79,9 @@ export const RSSTab: React.FC<RSSTabProps> = ({
               const val = e.target.value;
               onRssHistoryLimitChange(val === "" ? null : Number(val));
             }}
-            placeholder="Unlimited"
-            min={0}
+            placeholder="500"
+            min={100}
+            max={100000}
           />
         </SettingRow>
         <div className="mt-3">
