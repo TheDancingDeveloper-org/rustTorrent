@@ -555,6 +555,15 @@ export interface RssNotificationTarget {
   has_pushover_user_key: boolean;
   has_pushover_api_token: boolean;
   has_pushbullet_token: boolean;
+  include_show: boolean;
+  include_episode: boolean;
+  include_quality: boolean;
+  include_release_group: boolean;
+  include_title: boolean;
+  include_feed: boolean;
+  title_template: string | null;
+  message_template: string | null;
+  webhook_body_template: string | null;
 }
 
 export interface RssNotificationBody {
@@ -565,6 +574,15 @@ export interface RssNotificationBody {
   pushover_user_key?: string | null;
   pushover_api_token?: string | null;
   pushbullet_token?: string | null;
+  include_show: boolean;
+  include_episode: boolean;
+  include_quality: boolean;
+  include_release_group: boolean;
+  include_title: boolean;
+  include_feed: boolean;
+  title_template?: string | null;
+  message_template?: string | null;
+  webhook_body_template?: string | null;
 }
 
 export interface RssSettings {

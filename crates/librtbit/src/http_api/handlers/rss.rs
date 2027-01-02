@@ -814,6 +814,15 @@ pub struct RssNotificationBody {
     pub pushover_user_key: Option<String>,
     pub pushover_api_token: Option<String>,
     pub pushbullet_token: Option<String>,
+    pub include_show: Option<bool>,
+    pub include_episode: Option<bool>,
+    pub include_quality: Option<bool>,
+    pub include_release_group: Option<bool>,
+    pub include_title: Option<bool>,
+    pub include_feed: Option<bool>,
+    pub title_template: Option<String>,
+    pub message_template: Option<String>,
+    pub webhook_body_template: Option<String>,
 }
 
 fn bad_request(err: anyhow::Error) -> ApiError {
@@ -851,6 +860,15 @@ pub async fn h_rss_notification_add(
         pushover_user_key: normalize_opt(body.pushover_user_key),
         pushover_api_token: normalize_opt(body.pushover_api_token),
         pushbullet_token: normalize_opt(body.pushbullet_token),
+        include_show: body.include_show.unwrap_or(true),
+        include_episode: body.include_episode.unwrap_or(true),
+        include_quality: body.include_quality.unwrap_or(true),
+        include_release_group: body.include_release_group.unwrap_or(true),
+        include_title: body.include_title.unwrap_or(true),
+        include_feed: body.include_feed.unwrap_or(true),
+        title_template: normalize_opt(body.title_template),
+        message_template: normalize_opt(body.message_template),
+        webhook_body_template: normalize_opt(body.webhook_body_template),
     };
     notify::validate_target(&target).map_err(bad_request)?;
     let db = rss_db(&state)?;
@@ -881,6 +899,17 @@ pub async fn h_rss_notification_update(
         pushover_user_key: normalize_opt(body.pushover_user_key).or(existing.pushover_user_key),
         pushover_api_token: normalize_opt(body.pushover_api_token).or(existing.pushover_api_token),
         pushbullet_token: normalize_opt(body.pushbullet_token).or(existing.pushbullet_token),
+        include_show: body.include_show.unwrap_or(existing.include_show),
+        include_episode: body.include_episode.unwrap_or(existing.include_episode),
+        include_quality: body.include_quality.unwrap_or(existing.include_quality),
+        include_release_group: body
+            .include_release_group
+            .unwrap_or(existing.include_release_group),
+        include_title: body.include_title.unwrap_or(existing.include_title),
+        include_feed: body.include_feed.unwrap_or(existing.include_feed),
+        title_template: normalize_opt(body.title_template),
+        message_template: normalize_opt(body.message_template),
+        webhook_body_template: normalize_opt(body.webhook_body_template),
     };
     notify::validate_target(&target).map_err(bad_request)?;
     db.notification_update(&target).map_err(ApiError::from)?;
