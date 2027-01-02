@@ -358,6 +358,27 @@ pub(crate) fn disk_guard_action(free: u64, min_free: u64, held: bool) -> DiskAct
     }
 }
 
+/// Filesystem capacity and available space for a download path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct DiskSpace {
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+}
+
+/// Free bytes available to unprivileged users and total capacity on the
+/// filesystem holding `path`. Walks up to the nearest existing ancestor, since
+/// a torrent's folder may not exist yet. Returns `None` where it cannot be
+/// measured.
+#[cfg(unix)]
+pub(crate) fn disk_space(path: &Path) -> Option<DiskSpace> {
+    os_disk_space(path)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn disk_space(_path: &Path) -> Option<DiskSpace> {
+    None
+}
+
 /// Free bytes available to unprivileged users on the filesystem holding `path`.
 /// Walks up to the nearest existing ancestor, since a torrent's folder may not
 /// exist yet. Returns `None` where it cannot be measured.
@@ -371,16 +392,26 @@ pub(crate) fn free_disk_space(_path: &Path) -> Option<u64> {
     None
 }
 
-/// OS measurement behind [`free_disk_space`]. Production uses this; tests inject
-/// a stand-in so a pass does not depend on the runner's real free space.
+/// OS measurement behind [`disk_space`].
 #[cfg(unix)]
-fn os_free_disk_space(path: &Path) -> Option<u64> {
+fn os_disk_space(path: &Path) -> Option<DiskSpace> {
     let mut probe = path;
     while !probe.exists() {
         probe = probe.parent()?;
     }
     let stat = nix::sys::statvfs::statvfs(probe).ok()?;
-    Some(stat.blocks_available() as u64 * stat.fragment_size() as u64)
+    let block_size = stat.fragment_size() as u64;
+    Some(DiskSpace {
+        free_bytes: stat.blocks_available() as u64 * block_size,
+        total_bytes: stat.blocks() as u64 * block_size,
+    })
+}
+
+/// OS measurement behind [`free_disk_space`]. Production uses this; tests inject
+/// a stand-in so a pass does not depend on the runner's real free space.
+#[cfg(unix)]
+fn os_free_disk_space(path: &Path) -> Option<u64> {
+    os_disk_space(path).map(|d| d.free_bytes)
 }
 
 /// Default free-space floor for the low-disk guard: 1 GiB.
@@ -971,5 +1002,14 @@ mod tests {
         let free = free_disk_space(&dir.path().join("not/yet/created"));
         // A full disk reports 0; the test is that the value is reported, not how much.
         assert!(free.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disk_space_reports_free_and_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let space = disk_space(&dir.path().join("not/yet/created")).expect("disk space");
+        assert!(space.total_bytes > 0);
+        assert!(space.free_bytes <= space.total_bytes);
     }
 }

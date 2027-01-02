@@ -80,6 +80,7 @@ impl Session {
             self.connector.mse().counters.snapshot(),
         ));
         snap.kill_switch_engaged = self.connector.is_halted();
+        snap.disk_space = crate::session::scheduler::disk_space(&self.output_folder());
         snap
     }
 }
