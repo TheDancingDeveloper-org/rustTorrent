@@ -272,6 +272,26 @@ impl Client {
             .map_err(|err| Error::Unreachable(format!("bad body: {err}")))
     }
 
+    /// `GET /logs/scrubbed`: the scrubbed plain-text log file (or recent buffer).
+    pub async fn scrubbed_log(&mut self) -> Result<String, Error> {
+        let path = "logs/scrubbed";
+        let response = self.get_once(path).await?;
+        let response = if response.status() == StatusCode::UNAUTHORIZED {
+            self.refresh_once().await?;
+            self.get_once(path).await?
+        } else {
+            response
+        };
+        let status = response.status();
+        if !status.is_success() {
+            return Err(error_with_body(status, response).await);
+        }
+        response
+            .text()
+            .await
+            .map_err(|err| Error::Unreachable(format!("bad body: {err}")))
+    }
+
     /// `GET /torrents/categories`, sorted by name.
     pub async fn list_categories(&mut self) -> Result<Vec<crate::types::Category>, Error> {
         let map: std::collections::HashMap<String, crate::types::Category> =

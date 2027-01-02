@@ -162,6 +162,9 @@ export const APIContext = createContext<RtbitAPI>({
   getSeedLimits: function (): Promise<SeedLimitsConfig> {
     throw new Error("Function not implemented.");
   },
+  getScrubbedLog: function (): Promise<string> {
+    throw new Error("Function not implemented.");
+  },
   setSeedLimits: function (_limits: SeedLimitsConfig): Promise<void> {
     throw new Error("Function not implemented.");
   },

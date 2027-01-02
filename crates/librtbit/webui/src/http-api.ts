@@ -449,6 +449,16 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
   setRustLog: (value: string): Promise<void> => {
     return makeRequest("POST", "/rust_log", value);
   },
+  getScrubbedLog: async (): Promise<string> => {
+    const response = await authedFetch(`${apiUrl}/logs/scrubbed`, {
+      method: "GET",
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(text || `HTTP ${response.status}`);
+    }
+    return response.text();
+  },
   getMetadata: async (index: number): Promise<Uint8Array> => {
     return new Uint8Array(
       await makeBinaryRequest(`/torrents/${index}/metadata`),

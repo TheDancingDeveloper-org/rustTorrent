@@ -1898,7 +1898,8 @@ async fn start_http_api(
         session.clone(),
         Some(log_config.log_filter),
         Some(log_config.line_broadcast),
-    );
+    )
+    .with_log_file(opts.log_file.as_deref().map(std::path::PathBuf::from));
 
     // Initialize RSS database and monitor
     {

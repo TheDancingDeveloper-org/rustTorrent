@@ -35,6 +35,28 @@ pub async fn h_set_rust_log(
     state.api.api_set_rust_log(&new_value).map(axum::Json)
 }
 
+#[cfg_attr(feature = "swagger", utoipa::path(
+    get,
+    path = "/logs/scrubbed",
+    responses(
+        (status = 200, description = "Scrubbed plain-text log file (or recent in-memory log buffer)")
+    )
+))]
+pub async fn h_get_scrubbed_log(State(state): State<ApiState>) -> Result<impl IntoResponse> {
+    let api = state.api.clone();
+    let (text, source) = tokio::task::spawn_blocking(move || api.api_scrubbed_log())
+        .await
+        .map_err(|e| anyhow::anyhow!("log scrub task failed: {e}"))??;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+            (axum::http::HeaderName::from_static("x-log-source"), source),
+        ],
+        text,
+    ))
+}
+
 #[cfg(feature = "tracing-subscriber-utils")]
 #[cfg_attr(feature = "swagger", utoipa::path(
     get,

@@ -129,6 +129,10 @@ fn api_listing() -> serde_json::Value {
             "GET /rust_log",
             "The log filter in effect: {\"filter\": \"info\"}",
         ),
+        (
+            "GET /logs/scrubbed",
+            "Scrubbed plain-text log file (or recent in-memory log buffer)",
+        ),
         ("GET /rss/settings", "RSS settings"),
         (
             "POST /rss/settings",
@@ -162,6 +166,7 @@ pub fn make_api_router(state: ApiState) -> Router {
             "/rust_log",
             get(logging::h_get_rust_log).post(logging::h_set_rust_log),
         )
+        .route("/logs/scrubbed", get(logging::h_get_scrubbed_log))
         .route("/dht/stats", get(dht::h_dht_stats))
         .route("/dht/table", get(dht::h_dht_table))
         .route("/stats", get(torrents::h_session_stats))

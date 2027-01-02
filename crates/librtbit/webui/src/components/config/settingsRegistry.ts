@@ -36,6 +36,13 @@ export interface SettingDefinition {
 // here is refused so the web UI cannot be exposed without authentication. The download folder is different: api_set_folders
 // applies it live, so it is not marked.
 export const SETTINGS: readonly SettingDefinition[] = [
+  {
+    id: "copy-scrubbed-log",
+    tab: "general",
+    label: "Copy scrubbed log file",
+    description:
+      "Copy the daemon log to the clipboard with passwords, tokens, passkeys, auth headers, and home usernames redacted.",
+  },
   { id: "download-folder", tab: "folders", label: "Default download folder" },
   {
     id: "completed-folder",

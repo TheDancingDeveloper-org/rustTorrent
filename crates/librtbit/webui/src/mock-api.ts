@@ -1218,6 +1218,10 @@ export const MockAPI: RtbitAPI & { getVersion: () => Promise<string> } = {
     return haves;
   },
 
+  getScrubbedLog: async (): Promise<string> => {
+    return "2027-01-02 00:00:00 INFO librtbit::session: mock log token=<redacted>\n";
+  },
+
   getLimits: async (): Promise<LimitsConfig> => {
     return { upload_bps: null, download_bps: null };
   },
