@@ -1,8 +1,10 @@
 import React from "react";
 import { useStatsStore } from "../../stores/statsStore";
+import { useUIStore } from "../../stores/uiStore";
 import { formatBytes } from "../../helper/formatBytes";
 import { formatSecondsToTime } from "../../helper/formatSecondsToTime";
 import { Fieldset } from "../forms/Fieldset";
+import { FormCheckbox } from "../forms/FormCheckbox";
 import { InfoRow } from "../forms/SettingRow";
 
 export interface GeneralTabProps {
@@ -11,6 +13,10 @@ export interface GeneralTabProps {
 
 export const GeneralTab: React.FC<GeneralTabProps> = ({ version }) => {
   const stats = useStatsStore((state) => state.stats);
+  const updateCheckEnabled = useUIStore((state) => state.updateCheckEnabled);
+  const setUpdateCheckEnabled = useUIStore(
+    (state) => state.setUpdateCheckEnabled,
+  );
 
   return (
     <div className="py-2">
@@ -36,6 +42,16 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({ version }) => {
         <InfoRow
           label="Upload Speed"
           value={stats.upload_speed.human_readable}
+        />
+      </Fieldset>
+
+      <Fieldset label="Updates">
+        <FormCheckbox
+          checked={updateCheckEnabled}
+          setting="update-check-enabled"
+          name="update_check_enabled"
+          help="Off by default. When enabled, this browser fetches release information directly from api.github.com (sending your IP address and User-Agent) at most every 6 hours. Saved in this browser."
+          onChange={(e) => setUpdateCheckEnabled(e.target.checked)}
         />
       </Fieldset>
 

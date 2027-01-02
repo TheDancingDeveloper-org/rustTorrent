@@ -8,6 +8,10 @@ import {
   isBoolean,
 } from "../helper/viewPrefs";
 import {
+  loadUpdateCheckEnabled,
+  saveUpdateCheckEnabled,
+} from "../helper/updateCheck";
+import {
   DEFAULT_VIEW_QUERY,
   parseViewQuery,
   viewsEqual,
@@ -133,6 +137,10 @@ export interface UIStore {
   // Keyboard shortcut reference overlay ("?")
   shortcutHelpOpen: boolean;
   setShortcutHelpOpen: (open: boolean) => void;
+
+  // Opt-in browser-side check against GitHub Releases (off by default).
+  updateCheckEnabled: boolean;
+  setUpdateCheckEnabled: (enabled: boolean) => void;
 
   // Text for the polite live region. seq changes on every call so a repeated
   // message is still announced.
@@ -336,6 +344,12 @@ export const useUIStore = create<UIStore>((set, get) => ({
 
   shortcutHelpOpen: false,
   setShortcutHelpOpen: (open) => set({ shortcutHelpOpen: open }),
+
+  updateCheckEnabled: loadUpdateCheckEnabled(),
+  setUpdateCheckEnabled: (enabled) => {
+    saveUpdateCheckEnabled(enabled);
+    set({ updateCheckEnabled: enabled });
+  },
 
   announcement: { text: "", seq: 0 },
   announce: (text) =>

@@ -36,6 +36,13 @@ export interface SettingDefinition {
 // here is refused so the web UI cannot be exposed without authentication. The download folder is different: api_set_folders
 // applies it live, so it is not marked.
 export const SETTINGS: readonly SettingDefinition[] = [
+  {
+    id: "update-check-enabled",
+    tab: "general",
+    label: "Check for updates on GitHub",
+    description:
+      "Off by default. When enabled, this browser fetches release information directly from api.github.com (sending your IP address and User-Agent) at most every 6 hours. Saved in this browser.",
+  },
   { id: "download-folder", tab: "folders", label: "Default download folder" },
   {
     id: "completed-folder",
