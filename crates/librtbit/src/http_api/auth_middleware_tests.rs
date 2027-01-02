@@ -599,3 +599,97 @@ async fn change_credentials_reports_a_username_clash() {
     assert_eq!(status, 409, "body: {body:?}");
     assert!(body.contains("must differ"), "body: {body:?}");
 }
+
+/// Sends a browser-like navigation request (`Accept: text/html`, no Authorization header).
+async fn send_browser_get(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: text/html,application/xhtml+xml\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut response))
+        .await
+        .expect("response timed out")
+        .unwrap();
+    let text = String::from_utf8_lossy(&response).into_owned();
+    let status = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .unwrap_or_else(|| panic!("no status line in response: {text:?}"));
+    (status, text)
+}
+
+#[tokio::test]
+async fn stream_ticket_authorizes_browser_stream_without_redirecting() {
+    let config = tempfile::TempDir::with_prefix("auth_mw_ticket").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    credentials
+        .set_read_only_user("viewer", "view-pass")
+        .unwrap();
+    let api_keys = ApiKeyStore::load(config.path().to_owned()).unwrap();
+    let (_, admin_key) = api_keys.create("admin", Role::Admin).unwrap();
+    let (_, viewer_key) = api_keys.create("viewer", Role::ReadOnly).unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            api_keys: Some(Arc::new(api_keys)),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+
+    // Without a ticket, browser navigation redirects to /web/.
+    let (status, raw) = send_browser_get(server.addr, "/torrents/0/stream/0/movie.mp4").await;
+    assert_eq!(status, 307, "raw: {raw:?}");
+    assert!(raw.to_lowercase().contains("location: /web/"), "raw: {raw:?}");
+
+    // Minting a ticket requires auth.
+    assert_eq!(
+        send(server.addr, "GET", "/torrents/0/stream_ticket/0", None)
+            .await
+            .0,
+        401
+    );
+
+    // Both admin and read-only callers can mint a ticket.
+    for key in [&admin_key, &viewer_key] {
+        let bearer = format!("Bearer {key}");
+        let (status, body) =
+            send(server.addr, "GET", "/torrents/0/stream_ticket/0", Some(&bearer)).await;
+        assert_eq!(status, 200, "body: {body:?}");
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let ticket = json["ticket"].as_str().unwrap();
+
+        // With the ticket, the request passes auth (handler returns 404 because torrent 0 does
+        // not exist in the empty test session, NOT 307 redirect or 401).
+        let (status, raw) = send_browser_get(
+            server.addr,
+            &format!("/torrents/0/stream/0/movie.mp4?ticket={ticket}"),
+        )
+        .await;
+        assert_eq!(status, 404, "raw: {raw:?}");
+
+        // The ticket is rejected for a different file.
+        let (status, _) = send_browser_get(
+            server.addr,
+            &format!("/torrents/0/stream/1/other.mp4?ticket={ticket}"),
+        )
+        .await;
+        assert_eq!(status, 307);
+
+        // The ticket is rejected for a non-stream endpoint.
+        let (status, _) =
+            send_browser_get(server.addr, &format!("/torrents?ticket={ticket}")).await;
+        assert_eq!(status, 307);
+    }
+
+    // A bogus ticket still redirects to /web/.
+    let (status, _) =
+        send_browser_get(server.addr, "/torrents/0/stream/0/movie.mp4?ticket=bogus").await;
+    assert_eq!(status, 307);
+}

@@ -187,6 +187,10 @@ pub fn make_api_router(state: ApiState) -> Router {
         .route("/torrents/playlist", get(playlist::h_global_playlist))
         .route("/torrents/resolve_magnet", post(other::h_resolve_magnet))
         .route(
+            "/torrents/{id}/stream_ticket/{file_id}",
+            get(streaming::h_torrent_stream_ticket),
+        )
+        .route(
             "/torrents/{id}/stream/{file_id}",
             get(streaming::h_torrent_stream_file),
         )

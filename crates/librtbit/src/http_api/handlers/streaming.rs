@@ -2,6 +2,7 @@ use std::{io::SeekFrom, sync::Arc};
 
 use anyhow::Context;
 use axum::{
+    Extension, Json,
     extract::{Path, State},
     response::IntoResponse,
 };
@@ -15,7 +16,32 @@ use super::ApiState;
 use crate::{
     WithStatus,
     api::{Result, TorrentIdOrHash},
+    http_api::auth,
 };
+
+/// `GET /torrents/{id}/stream_ticket/{file_id}` — mints a short-lived ticket for streaming a single
+/// torrent file from a browser tab or media player without a Bearer header.
+pub async fn h_torrent_stream_ticket(
+    State(state): State<ApiState>,
+    Path((id, file_id)): Path<(TorrentIdOrHash, usize)>,
+    caller: Option<Extension<auth::Caller>>,
+) -> impl IntoResponse {
+    let role = caller
+        .map(|Extension(auth::Caller(r))| r)
+        .unwrap_or(auth::Role::ReadOnly);
+    let fingerprint = auth::fingerprint_for(
+        state.opts.credential_store.as_deref(),
+        state.opts.basic_auth.as_ref(),
+        role,
+    );
+    let resp = state
+        .stream_tickets
+        .issue(id.to_string(), file_id, role, fingerprint);
+    (
+        [(http::header::CACHE_CONTROL, "no-store")],
+        Json(resp),
+    )
+}
 
 #[derive(Deserialize)]
 pub struct StreamPathParams {

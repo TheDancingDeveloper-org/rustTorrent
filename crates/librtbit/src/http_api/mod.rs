@@ -96,6 +96,7 @@ pub struct HttpApi {
     api: Api,
     pub(crate) opts: HttpApiOptions,
     login_limiter: auth::LoginLimiter,
+    pub(crate) stream_tickets: auth::StreamTickets,
 }
 
 #[derive(Default)]
@@ -211,6 +212,7 @@ impl HttpApi {
             api,
             opts: opts.unwrap_or_default(),
             login_limiter: auth::LoginLimiter::default(),
+            stream_tickets: auth::StreamTickets::default(),
         }
     }
 
@@ -327,6 +329,28 @@ impl HttpApi {
                                 return Ok(next.run(request).await);
                             }
                             return Ok((StatusCode::FORBIDDEN, "setup required").into_response());
+                        }
+
+                        // Try a short-lived stream ticket on GET/HEAD /torrents/{id}/stream/{file_id}(/...)?
+                        if matches!(
+                            *request.method(),
+                            http::Method::GET | http::Method::HEAD
+                        ) && let Some((torrent_id, file_id)) = auth::parse_stream_path(path)
+                            && let Some(ticket) = auth::extract_ticket_param(request.uri().query())
+                        {
+                            let current = |role: auth::Role| {
+                                auth::fingerprint_for(
+                                    credential_store.as_deref(),
+                                    basic_auth.as_ref(),
+                                    role,
+                                )
+                            };
+                            if let Some(role) = limiter_state
+                                .stream_tickets
+                                .validate(ticket, torrent_id, file_id, &current)
+                            {
+                                return Ok(admit(role, request, next).await);
+                            }
                         }
 
                         // Try Bearer first: an API key, or a session's access token.

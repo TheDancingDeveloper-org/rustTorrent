@@ -15,6 +15,131 @@ use tracing::warn;
 
 const ACCESS_TOKEN_TTL: Duration = Duration::from_mins(15); // 15 minutes
 const REFRESH_TOKEN_TTL: Duration = Duration::from_hours(30 * 24); // 30 days
+pub const STREAM_TICKET_TTL: Duration = Duration::from_mins(5); // 5 minutes
+
+/// Short-lived, reusable ticket that authorizes `GET`/`HEAD` on one torrent file's stream URL
+/// so browser navigations and media players can stream without putting a session token in the URL.
+#[derive(Clone)]
+struct StreamTicketRecord {
+    torrent_id: String,
+    file_id: usize,
+    role: Role,
+    fingerprint: Option<String>,
+    expires_at: u64,
+}
+
+#[derive(Serialize)]
+pub struct StreamTicketResponse {
+    pub ticket: String,
+    pub expires_in: u64,
+}
+
+#[derive(Default)]
+pub struct StreamTickets {
+    tickets: Mutex<HashMap<String, StreamTicketRecord>>,
+}
+
+impl StreamTickets {
+    /// Issues a ticket scoped to `(torrent_id, file_id)`. `fingerprint` ties the ticket to the
+    /// credential that minted it so a password change invalidates live tickets.
+    pub fn issue(
+        &self,
+        torrent_id: String,
+        file_id: usize,
+        role: Role,
+        fingerprint: Option<String>,
+    ) -> StreamTicketResponse {
+        self.issue_at(torrent_id, file_id, role, fingerprint, now_unix())
+    }
+
+    fn issue_at(
+        &self,
+        torrent_id: String,
+        file_id: usize,
+        role: Role,
+        fingerprint: Option<String>,
+        now: u64,
+    ) -> StreamTicketResponse {
+        let ticket = generate_token();
+        let mut map = self.tickets.lock();
+        map.retain(|_, record| record.expires_at > now);
+        map.insert(
+            sha256_hex(&ticket),
+            StreamTicketRecord {
+                torrent_id,
+                file_id,
+                role,
+                fingerprint,
+                expires_at: now + STREAM_TICKET_TTL.as_secs(),
+            },
+        );
+        StreamTicketResponse {
+            ticket,
+            expires_in: STREAM_TICKET_TTL.as_secs(),
+        }
+    }
+
+    /// Returns the role if `ticket` is live, scoped to `(torrent_id, file_id)`, and its issuing
+    /// credential is still current.
+    pub fn validate(
+        &self,
+        ticket: &str,
+        torrent_id: &str,
+        file_id: usize,
+        current: CurrentFingerprint<'_>,
+    ) -> Option<Role> {
+        self.validate_at(ticket, torrent_id, file_id, current, now_unix())
+    }
+
+    fn validate_at(
+        &self,
+        ticket: &str,
+        torrent_id: &str,
+        file_id: usize,
+        current: CurrentFingerprint<'_>,
+        now: u64,
+    ) -> Option<Role> {
+        let mut map = self.tickets.lock();
+        let hash = sha256_hex(ticket);
+        let record = map.get(&hash)?;
+        if record.expires_at <= now {
+            map.remove(&hash);
+            return None;
+        }
+        if record.torrent_id != torrent_id || record.file_id != file_id {
+            return None;
+        }
+        if let Some(fp) = &record.fingerprint
+            && current(record.role).as_deref() != Some(fp.as_str())
+        {
+            return None;
+        }
+        Some(record.role)
+    }
+}
+
+/// Parses `/torrents/{id}/stream/{file_id}` or `/torrents/{id}/stream/{file_id}/{...}`.
+pub fn parse_stream_path(path: &str) -> Option<(&str, usize)> {
+    let rest = path.strip_prefix("/torrents/")?;
+    let (id, rest) = rest.split_once("/stream/")?;
+    if id.is_empty() || id.contains('/') {
+        return None;
+    }
+    let file_id_str = match rest.split_once('/') {
+        Some((first, _)) => first,
+        None => rest,
+    };
+    let file_id = file_id_str.parse::<usize>().ok()?;
+    Some((id, file_id))
+}
+
+/// Extracts the `ticket` query parameter from a URL query string.
+pub fn extract_ticket_param(query: Option<&str>) -> Option<&str> {
+    query?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == "ticket" && !v.is_empty()).then_some(v)
+    })
+}
 
 /// Prefix on API keys, so `Authorization: Bearer` can tell a key from a session token.
 pub const API_KEY_PREFIX: &str = "rtb_";
@@ -2288,5 +2413,86 @@ pub async fn h_api_key_delete(
             format!("failed to save API keys: {e}"),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod stream_ticket_tests {
+    use super::*;
+
+    fn always(fp: &'static str) -> impl Fn(Role) -> Option<String> {
+        move |_| Some(fp.to_owned())
+    }
+
+    #[test]
+    fn parse_stream_path_extracts_id_and_file_id() {
+        assert_eq!(parse_stream_path("/torrents/0/stream/3"), Some(("0", 3)));
+        assert_eq!(
+            parse_stream_path("/torrents/0/stream/3/Cosmos%20Laundromat.mp4"),
+            Some(("0", 3))
+        );
+        assert_eq!(
+            parse_stream_path("/torrents/deadbeef/stream/12/sub/file.srt"),
+            Some(("deadbeef", 12))
+        );
+        assert_eq!(parse_stream_path("/torrents/0/stream/notanumber"), None);
+        assert_eq!(parse_stream_path("/torrents/0/stream_ticket/3"), None);
+        assert_eq!(parse_stream_path("/torrents/0/stats"), None);
+        assert_eq!(parse_stream_path("/torrents//stream/3"), None);
+    }
+
+    #[test]
+    fn extract_ticket_param_finds_ticket() {
+        assert_eq!(extract_ticket_param(Some("ticket=abc123")), Some("abc123"));
+        assert_eq!(
+            extract_ticket_param(Some("foo=1&ticket=abc123&bar=2")),
+            Some("abc123")
+        );
+        assert_eq!(extract_ticket_param(Some("ticket=")), None);
+        assert_eq!(extract_ticket_param(Some("other=abc")), None);
+        assert_eq!(extract_ticket_param(None), None);
+    }
+
+    #[test]
+    fn stream_ticket_is_scoped_reusable_and_expires() {
+        let store = StreamTickets::default();
+        let issued = store.issue_at(
+            "0".to_owned(),
+            2,
+            Role::ReadOnly,
+            Some("fp1".to_owned()),
+            1000,
+        );
+        assert_eq!(issued.expires_in, STREAM_TICKET_TTL.as_secs());
+
+        let current = always("fp1");
+        // Reusable within TTL for the matching torrent and file
+        assert_eq!(
+            store.validate_at(&issued.ticket, "0", 2, &current, 1001),
+            Some(Role::ReadOnly)
+        );
+        assert_eq!(
+            store.validate_at(&issued.ticket, "0", 2, &current, 1299),
+            Some(Role::ReadOnly)
+        );
+        // Wrong file or wrong torrent
+        assert_eq!(store.validate_at(&issued.ticket, "0", 3, &current, 1001), None);
+        assert_eq!(store.validate_at(&issued.ticket, "1", 2, &current, 1001), None);
+        // Credential changed
+        assert_eq!(
+            store.validate_at(&issued.ticket, "0", 2, &always("fp2"), 1001),
+            None
+        );
+        // Expired
+        assert_eq!(
+            store.validate_at(
+                &issued.ticket,
+                "0",
+                2,
+                &current,
+                1000 + STREAM_TICKET_TTL.as_secs()
+            ),
+            None
+        );
     }
 }
