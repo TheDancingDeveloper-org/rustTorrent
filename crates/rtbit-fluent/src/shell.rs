@@ -9,12 +9,13 @@ use rtbit_ui_core::{Connection, Screen, Snapshot, StatusFilter};
 
 use fluent_core::ThemeProvider as _;
 use fluent_layout::{
-    ContextMenuItem, MenuBar, MenuItemDef, MessageBar, MessageDialog, MessageIntent, ModalSize,
-    Toast, ToastStack, Toolbar, ToolbarItem,
+    ConfirmModal, ContextMenuItem, MenuBar, MenuItemDef, MessageBar, MessageIntent, Toast,
+    ToastStack, Toolbar, ToolbarItem,
 };
 use fluent_primitives::{Button, ButtonAppearance, Divider, Label, LabelSize};
 
 use crate::app_settings::SettingsStore;
+use crate::bridge::Bridge;
 use crate::daemon::DaemonNotice;
 use crate::local::{LocalDaemon, LocalEvent, LocalPhase};
 use crate::screens::MainScreen;
@@ -700,18 +701,67 @@ impl Shell {
                     .update(cx, |settings, cx| settings.select_tab("desktop", cx));
             }
             Command::About => {
-                MessageDialog::new(
+                ConfirmModal::new(
                     "About rustTorrent",
-                    format!("rustTorrent {}", env!("CARGO_PKG_VERSION")),
+                    format!(
+                        "rustTorrent {}\n\nCopy scrubbed log redacts passwords, tokens, passkeys, auth headers, and home usernames before copying to the clipboard.",
+                        env!("CARGO_PKG_VERSION")
+                    ),
                 )
-                .dismiss_label("Close")
-                .show(ModalSize::Fit, cx);
+                .confirm_label("Copy scrubbed log")
+                .cancel_label("Close")
+                .on_confirm(Self::copy_scrubbed_log)
+                .show(cx);
             }
             // The same path as the tray's Quit: stop the managed engine, then exit. Deferred
             // because quit reads this shell, which is being updated now.
             Command::Exit => App::defer(cx, crate::lifecycle::request_quit),
         }
         cx.notify();
+    }
+
+    /// Fetch the scrubbed daemon log and copy it to the clipboard.
+    fn copy_scrubbed_log(cx: &mut App) {
+        let Some(bridge) = cx.try_global::<Bridge>() else {
+            ToastStack::push(
+                Toast::new("copy-log", "Not connected to a rustTorrent engine.")
+                    .intent(MessageIntent::Warning),
+                cx,
+            );
+            return;
+        };
+        let rx = bridge.call(|client| async move {
+            let mut client = client.lock().await.clone();
+            client.scrubbed_log().await
+        });
+        cx.spawn(async move |cx| {
+            let reply = match rx.await {
+                Ok(Ok(text)) => Ok(text),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(_) => Err("request cancelled".to_owned()),
+            };
+            let _ = cx.update(|cx| match reply {
+                Ok(text) => {
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        ClipboardItem::new_string(text),
+                    );
+                    ToastStack::push(
+                        Toast::new("copy-log", "Scrubbed log copied to clipboard.")
+                            .intent(MessageIntent::Success),
+                        cx,
+                    );
+                }
+                Err(err) => {
+                    ToastStack::push(
+                        Toast::new("copy-log", format!("Could not copy log: {err}"))
+                            .intent(MessageIntent::Error),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     /// Rebuild the menu bar's items when what they depend on changed.

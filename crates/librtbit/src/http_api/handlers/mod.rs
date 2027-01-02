@@ -107,7 +107,6 @@ fn api_listing() -> serde_json::Value {
             "POST /torrents/{id_or_infohash}/add_peers": "Add peers (newline-delimited)",
             "POST /torrents/{id_or_infohash}/update_only_files": "Change the selection of files to download. You need to POST json of the following form {\"only_files\": [0, 1, 2]}",
             "POST /torrents/{id_or_infohash}/files/{index}/included": "Include or exclude one file. POST json of the form {\"included\": true}; 400 if the index is out of range",
-            "GET /rust_log": "Get the log filter in effect",
             "POST /rust_log": "Set RUST_LOG to this post launch (for debugging)",
         },
         "server": "rtbit",
@@ -129,6 +128,10 @@ fn api_listing() -> serde_json::Value {
         (
             "GET /rust_log",
             "The log filter in effect: {\"filter\": \"info\"}",
+        ),
+        (
+            "GET /logs/scrubbed",
+            "Scrubbed plain-text log file (or recent in-memory log buffer)",
         ),
         ("GET /rss/settings", "RSS settings"),
         (
