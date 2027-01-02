@@ -67,6 +67,7 @@ mod ip_ranges;
 pub mod limits;
 mod listen;
 pub mod log_ring;
+pub mod log_scrub;
 mod merge_streams;
 mod mse_stream;
 pub mod peer_client;

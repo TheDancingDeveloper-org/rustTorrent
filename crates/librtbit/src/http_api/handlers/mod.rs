@@ -107,6 +107,7 @@ fn api_listing() -> serde_json::Value {
             "POST /torrents/{id_or_infohash}/add_peers": "Add peers (newline-delimited)",
             "POST /torrents/{id_or_infohash}/update_only_files": "Change the selection of files to download. You need to POST json of the following form {\"only_files\": [0, 1, 2]}",
             "POST /torrents/{id_or_infohash}/files/{index}/included": "Include or exclude one file. POST json of the form {\"included\": true}; 400 if the index is out of range",
+            "GET /rust_log": "Get the log filter in effect",
             "POST /rust_log": "Set RUST_LOG to this post launch (for debugging)",
         },
         "server": "rtbit",
@@ -162,6 +163,7 @@ pub fn make_api_router(state: ApiState) -> Router {
             "/rust_log",
             get(logging::h_get_rust_log).post(logging::h_set_rust_log),
         )
+        .route("/logs/scrubbed", get(logging::h_get_scrubbed_log))
         .route("/dht/stats", get(dht::h_dht_stats))
         .route("/dht/table", get(dht::h_dht_table))
         .route("/stats", get(torrents::h_session_stats))

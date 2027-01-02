@@ -116,6 +116,7 @@ pub struct Api {
     log_filter: Option<LogFilterHandle>,
     #[cfg(feature = "tracing-subscriber-utils")]
     line_broadcast: Option<LineBroadcast>,
+    log_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -288,7 +289,15 @@ impl Api {
             log_filter,
             #[cfg(feature = "tracing-subscriber-utils")]
             line_broadcast,
+            log_file: None,
         }
+    }
+
+    /// Record the daemon's configured log file path so `/logs/scrubbed` can
+    /// read and redact it.
+    pub fn with_log_file(mut self, log_file: Option<PathBuf>) -> Self {
+        self.log_file = log_file;
+        self
     }
 
     pub fn session(&self) -> &Arc<Session> {
@@ -299,6 +308,33 @@ impl Api {
         self.session
             .get(idx)
             .ok_or(ApiError::torrent_not_found(idx))
+    }
+
+    /// Return a scrubbed copy of the log file (falling back to the recent
+    /// in-memory log buffer when no log file is configured or found).
+    /// The second tuple element is the source (`"file"` or `"memory"`).
+    pub fn api_scrubbed_log(&self) -> Result<(String, &'static str)> {
+        if let Some(configured) = self.log_file.as_deref()
+            && let Some(path) = crate::log_scrub::resolve_log_file(configured)
+        {
+            let text =
+                crate::log_scrub::read_and_scrub_log_file(&path, crate::log_scrub::MAX_LOG_BYTES)
+                    .with_context(|| format!("error reading log file {}", path.display()))?;
+            return Ok((text, "file"));
+        }
+        #[cfg(feature = "tracing-subscriber-utils")]
+        if let Some(broadcast) = self.line_broadcast.as_ref() {
+            let (history, _) = broadcast.subscribe();
+            let mut raw = String::new();
+            for line in history {
+                raw.push_str(&String::from_utf8_lossy(&line));
+                if !raw.ends_with('\n') {
+                    raw.push('\n');
+                }
+            }
+            return Ok((crate::log_scrub::scrub_log_text(&raw), "memory"));
+        }
+        Ok((String::new(), "memory"))
     }
 
     pub fn api_torrent_list(&self) -> TorrentListResponse {
