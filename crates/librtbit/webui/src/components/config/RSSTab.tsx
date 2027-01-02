@@ -1,17 +1,22 @@
 import React, { useEffect, useState } from "react";
 import { settingLabel } from "./settingsRegistry";
 import { RssAPI } from "../../http-api";
+import { FormCheckbox } from "../forms/FormCheckbox";
 import { SettingRow } from "../forms/SettingRow";
 import { settingInputClass } from "../forms/settingRowStyles";
 
 interface RSSTabProps {
   rssHistoryLimit: number | null;
   onRssHistoryLimitChange: (value: number | null) => void;
+  combineDuplicateItems: boolean;
+  onCombineDuplicateItemsChange: (value: boolean) => void;
 }
 
 export const RSSTab: React.FC<RSSTabProps> = ({
   rssHistoryLimit,
   onRssHistoryLimitChange,
+  combineDuplicateItems,
+  onCombineDuplicateItemsChange,
 }) => {
   const [feedCount, setFeedCount] = useState<number | null>(null);
   const [ruleCount, setRuleCount] = useState<number | null>(null);
@@ -63,7 +68,7 @@ export const RSSTab: React.FC<RSSTabProps> = ({
           label={settingLabel("feed-history-limit")}
           htmlFor="feed_history_limit"
           setting="feed-history-limit"
-          description="Maximum number of RSS feed items to keep in history. Empty = unlimited. Default: 500."
+          description="Maximum number of RSS feed items to keep in history (100–100000). Default: 500."
         >
           <input
             id="feed_history_limit"
@@ -74,10 +79,22 @@ export const RSSTab: React.FC<RSSTabProps> = ({
               const val = e.target.value;
               onRssHistoryLimitChange(val === "" ? null : Number(val));
             }}
-            placeholder="Unlimited"
-            min={0}
+            placeholder="500"
+            min={100}
+            max={100000}
           />
         </SettingRow>
+        <div className="mt-3">
+          <FormCheckbox
+            checked={combineDuplicateItems}
+            setting="combine-duplicate-items"
+            name="combine_duplicate_items"
+            help="When viewing all feeds, merge items from different feeds into one entry if their torrent or magnet info-hash matches."
+            onChange={() =>
+              onCombineDuplicateItemsChange(!combineDuplicateItems)
+            }
+          />
+        </div>
       </div>
     </div>
   );

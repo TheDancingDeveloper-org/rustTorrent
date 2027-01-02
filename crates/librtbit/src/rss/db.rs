@@ -530,6 +530,27 @@ impl RssDatabase {
         Ok(())
     }
 
+    /// Whether items from different feeds with matching torrent/magnet hashes should be combined.
+    pub fn combine_duplicate_items(&self) -> anyhow::Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value FROM rss_settings WHERE key = 'combine_duplicate_items'")?;
+        match stmt.query_row([], |row| row.get::<_, i64>(0)) {
+            Ok(value) => Ok(value != 0),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Save whether to combine items from different feeds when their torrent/magnet hash matches.
+    pub fn set_combine_duplicate_items(&self, enabled: bool) -> anyhow::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO rss_settings (key, value) VALUES ('combine_duplicate_items', ?1)",
+            params![i64::from(enabled)],
+        )?;
+        Ok(())
+    }
+
     /// Prune RSS items to keep only the N most recent.
     pub fn rss_items_prune(&self, keep: usize) -> anyhow::Result<usize> {
         let deleted = self.conn.execute(
@@ -1212,6 +1233,20 @@ mod tests {
         drop(db);
         let db = RssDatabase::open(&dir.path().join("rss.db")).unwrap();
         assert_eq!(db.history_limit().unwrap(), Some(300));
+    }
+
+    #[test]
+    fn combine_duplicate_items_defaults_false_and_survives_a_reopen() {
+        let (dir, db) = test_db();
+        assert!(!db.combine_duplicate_items().unwrap());
+        db.set_combine_duplicate_items(true).unwrap();
+        drop(db);
+        let db = RssDatabase::open(&dir.path().join("rss.db")).unwrap();
+        assert!(db.combine_duplicate_items().unwrap());
+        db.set_combine_duplicate_items(false).unwrap();
+        drop(db);
+        let db = RssDatabase::open(&dir.path().join("rss.db")).unwrap();
+        assert!(!db.combine_duplicate_items().unwrap());
     }
 
     #[test]

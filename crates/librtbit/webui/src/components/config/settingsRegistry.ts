@@ -188,6 +188,11 @@ export const SETTINGS: readonly SettingDefinition[] = [
   },
 
   { id: "feed-history-limit", tab: "rss", label: "Feed History Limit" },
+  {
+    id: "combine-duplicate-items",
+    tab: "rss",
+    label: "Combine duplicate items across feeds",
+  },
 
   {
     id: "proxy-url",

@@ -167,10 +167,19 @@ pub async fn h_rss_items_list(
 ) -> Result<impl IntoResponse> {
     let db = rss_db(&state)?;
     let limit = q.limit.unwrap_or(500);
-    let items = db
-        .lock()
-        .rss_items_list_enabled(q.feed.as_deref(), limit)
-        .map_err(ApiError::from)?;
+    let (items, combine) = {
+        let db = db.lock();
+        let items = db
+            .rss_items_list_enabled(q.feed.as_deref(), limit)
+            .map_err(ApiError::from)?;
+        let combine = q.feed.is_none() && db.combine_duplicate_items().map_err(ApiError::from)?;
+        (items, combine)
+    };
+    let items = if combine {
+        crate::rss::models::combine_duplicate_items(items)
+    } else {
+        items
+    };
     Ok(Json(items))
 }
 
@@ -924,31 +933,53 @@ pub async fn h_rss_notification_test(
 // RSS settings handler
 // ---------------------------------------------------------------------------
 
-/// `POST /rss/settings` body, and the reply of both routes.
+/// Reply of `GET /rss/settings` and `POST /rss/settings`.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RssSettings {
     /// Feed items to keep; older ones are pruned after a poll.
     pub rss_history_limit: usize,
+    /// Combine RSS items from different feeds when their torrent or magnet hash matches.
+    #[serde(default)]
+    pub combine_duplicate_items: bool,
+}
+
+/// Request body for `POST /rss/settings`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RssSettingsUpdate {
+    /// Feed items to keep; older ones are pruned after a poll.
+    pub rss_history_limit: usize,
+    /// Combine RSS items from different feeds when their torrent or magnet hash matches.
+    /// Omitting this field keeps the stored value unchanged.
+    #[serde(default)]
+    pub combine_duplicate_items: Option<bool>,
 }
 
 /// GET /rss/settings -- Get RSS settings.
 pub async fn h_rss_settings_get(State(state): State<ApiState>) -> Result<impl IntoResponse> {
-    let saved = match &state.opts.rss_db {
-        Some(db) => db.lock().history_limit().map_err(ApiError::from)?,
-        None => None,
+    let (saved_limit, combine_duplicate_items) = match &state.opts.rss_db {
+        Some(db) => {
+            let db = db.lock();
+            (
+                db.history_limit().map_err(ApiError::from)?,
+                db.combine_duplicate_items().map_err(ApiError::from)?,
+            )
+        }
+        None => (None, false),
     };
     Ok(Json(RssSettings {
-        rss_history_limit: saved
+        rss_history_limit: saved_limit
             .or(state.opts.rss_history_limit)
             .unwrap_or(HISTORY_LIMIT_DEFAULT),
+        combine_duplicate_items,
     }))
 }
 
-/// POST /rss/settings -- Save RSS settings. They apply from the next poll.
+/// POST /rss/settings -- Save RSS settings. History limit applies from the next poll.
 pub async fn h_rss_settings_set(
     State(state): State<ApiState>,
-    Json(body): Json<RssSettings>,
+    Json(body): Json<RssSettingsUpdate>,
 ) -> Result<impl IntoResponse> {
     let limit = body.rss_history_limit;
     if !(HISTORY_LIMIT_MIN..=HISTORY_LIMIT_MAX).contains(&limit) {
@@ -959,11 +990,20 @@ pub async fn h_rss_settings_set(
             ),
         )));
     }
-    rss_db(&state)?
-        .lock()
-        .set_history_limit(limit)
+    let db = rss_db(&state)?;
+    let db = db.lock();
+    let combine_duplicate_items = match body.combine_duplicate_items {
+        Some(value) => value,
+        None => db.combine_duplicate_items().map_err(ApiError::from)?,
+    };
+    db.set_history_limit(limit).map_err(ApiError::from)?;
+    db.set_combine_duplicate_items(combine_duplicate_items)
         .map_err(ApiError::from)?;
-    Ok(Json(body))
+    drop(db);
+    Ok(Json(RssSettings {
+        rss_history_limit: limit,
+        combine_duplicate_items,
+    }))
 }
 
 #[cfg(test)]
@@ -1563,5 +1603,36 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(items.as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rss_settings_set_preserves_combine_duplicate_items_when_omitted() {
+        let (state, _db, _dir) = rss_state().await;
+
+        let enable: RssSettingsUpdate =
+            serde_json::from_str(r#"{"rss_history_limit": 500, "combine_duplicate_items": true}"#)
+                .unwrap();
+        let (status, body) = json(
+            h_rss_settings_set(State(state.clone()), Json(enable))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["combine_duplicate_items"], true);
+
+        let limit_only: RssSettingsUpdate =
+            serde_json::from_str(r#"{"rss_history_limit": 250}"#).unwrap();
+        let (status, body) = json(
+            h_rss_settings_set(State(state.clone()), Json(limit_only))
+                .await
+                .unwrap()
+                .into_response(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["rss_history_limit"], 250);
+        assert_eq!(body["combine_duplicate_items"], true);
     }
 }

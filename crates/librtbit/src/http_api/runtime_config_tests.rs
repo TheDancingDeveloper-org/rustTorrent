@@ -137,8 +137,12 @@ async fn rss_settings_save_the_history_limit() {
     };
     let app = router(opts(), None).await;
     let (_, body) = call(&app, "GET", "/rss/settings", "").await;
-    assert_eq!(body, json!({"rss_history_limit": 500}));
+    assert_eq!(
+        body,
+        json!({"rss_history_limit": 500, "combine_duplicate_items": false})
+    );
 
+    // Omitting combine_duplicate_items keeps backwards compatibility (defaults to false).
     let (status, body) = call(
         &app,
         "POST",
@@ -148,7 +152,24 @@ async fn rss_settings_save_the_history_limit() {
     .await;
     assert_eq!(
         (status, body),
-        (StatusCode::OK, json!({"rss_history_limit": 250}))
+        (
+            StatusCode::OK,
+            json!({"rss_history_limit": 250, "combine_duplicate_items": false})
+        )
+    );
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/rss/settings",
+        r#"{"rss_history_limit": 250, "combine_duplicate_items": true}"#,
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({"rss_history_limit": 250, "combine_duplicate_items": true})
+        )
     );
     for bad in [0, 99, 100_001] {
         let body = json!({ "rss_history_limit": bad }).to_string();
@@ -158,7 +179,10 @@ async fn rss_settings_save_the_history_limit() {
 
     let app = router(opts(), None).await;
     let (_, body) = call(&app, "GET", "/rss/settings", "").await;
-    assert_eq!(body, json!({"rss_history_limit": 250}));
+    assert_eq!(
+        body,
+        json!({"rss_history_limit": 250, "combine_duplicate_items": true})
+    );
 }
 
 #[tokio::test]

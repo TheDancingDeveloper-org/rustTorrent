@@ -132,7 +132,7 @@ fn api_listing() -> serde_json::Value {
         ("GET /rss/settings", "RSS settings"),
         (
             "POST /rss/settings",
-            "Set RSS settings: {\"rss_history_limit\": n}",
+            "Set RSS settings: {\"rss_history_limit\": n, \"combine_duplicate_items\": bool}",
         ),
         (
             "GET /indexarr/config",
