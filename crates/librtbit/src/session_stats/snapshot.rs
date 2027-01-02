@@ -2,6 +2,7 @@ use serde::Serialize;
 
 use crate::{
     mse_stream::MseCountersSnapshot,
+    session::scheduler::DiskSpace,
     session_stats::SessionCountersSnapshot,
     stream_connect::ConnectStatsSnapshot,
     torrent_state::{peers::stats::AggregatePeerStats, stats::Speed},
@@ -22,6 +23,9 @@ pub struct SessionStatsSnapshot {
     /// True while the network kill switch holds peer, tracker and DHT traffic
     /// back because the bound interface is down (WI-5566).
     pub kill_switch_engaged: bool,
+    /// Disk space on the volume holding the default download folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disk_space: Option<DiskSpace>,
 }
 
 impl From<(&SessionStats, ConnectStatsSnapshot, MseCountersSnapshot)> for SessionStatsSnapshot {
@@ -35,6 +39,7 @@ impl From<(&SessionStats, ConnectStatsSnapshot, MseCountersSnapshot)> for Sessio
             connections: c,
             mse,
             kill_switch_engaged: false,
+            disk_space: None,
         }
     }
 }

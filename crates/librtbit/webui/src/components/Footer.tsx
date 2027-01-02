@@ -1,6 +1,12 @@
 import { useContext, useEffect, useState } from "react";
 import { FaArrowDown, FaArrowUp } from "react-icons/fa";
-import { BsPeople, BsClock, BsSpeedometer2, BsDiagram3 } from "react-icons/bs";
+import {
+  BsPeople,
+  BsClock,
+  BsSpeedometer2,
+  BsDiagram3,
+  BsHdd,
+} from "react-icons/bs";
 import { APIContext } from "../context";
 import { formatBytes } from "../helper/formatBytes";
 import { formatSecondsToTime } from "../helper/formatSecondsToTime";
@@ -199,7 +205,20 @@ export const Footer: React.FC = () => {
             {formatSecondsToTime(stats.uptime_seconds)}
           </span>
         </FooterPiece>
-        {/* Free disk space is not exposed by the API yet, so the item is hidden. */}
+        {stats.disk_space && stats.disk_space.total_bytes > 0 && (() => {
+          const { free_bytes, total_bytes } = stats.disk_space;
+          const used_bytes = Math.max(0, total_bytes - free_bytes);
+          return (
+            <FooterPiece
+              title={`Disk space: ${formatBytes(used_bytes)} used of ${formatBytes(total_bytes)} (${formatBytes(free_bytes)} free)`}
+            >
+              <BsHdd className="w-3.5 h-3.5 text-tertiary" />
+              <span className="tabular-nums">
+                {formatBytes(used_bytes)} / {formatBytes(total_bytes)}
+              </span>
+            </FooterPiece>
+          );
+        })()}
         <FooterPiece>
           <button
             type="button"

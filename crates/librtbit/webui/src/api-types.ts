@@ -122,6 +122,11 @@ export interface SessionCounters {
   blocked_outgoing: number;
 }
 
+export interface DiskSpace {
+  free_bytes: number;
+  total_bytes: number;
+}
+
 export interface SessionStats {
   counters: SessionCounters;
   peers: AggregatePeerStats;
@@ -129,6 +134,7 @@ export interface SessionStats {
   download_speed: Speed;
   upload_speed: Speed;
   uptime_seconds: number;
+  disk_space?: DiskSpace | null;
 }
 
 export interface LimitsConfig {
