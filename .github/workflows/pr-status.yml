@@ -51,8 +51,9 @@ jobs:
           labels="repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels"
           have=$(gh api --paginate "$labels?per_page=100" --jq '.[].name')
           for name in "Ready to merge" "Maintainer review" "Requires fixes"; do
-            if [[ "$name" != "$STATUS" ]] && grep -qxF "$name" <<<"$have"; then
-              gh api -X DELETE "$labels/${name// /%20}" >/dev/null
+            if [[ "$name" != "$STATUS" ]] && grep -qixF "$name" <<<"$have"; then
+              # The bot may have removed it meanwhile.
+              gh api -X DELETE "$labels/${name// /%20}" >/dev/null || echo "::warning::$name was not removed"
             fi
           done
           gh api -X POST "$labels" -f "labels[]=$STATUS" >/dev/null
