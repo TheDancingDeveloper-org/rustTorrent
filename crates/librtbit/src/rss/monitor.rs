@@ -376,7 +376,12 @@ impl RssMonitor {
             info!(feed = %feed.name, title = %title, url = %url, "Auto-downloading RSS item");
 
             match self
-                .add_torrent(url, category.as_deref(), output_folder_root.as_deref())
+                .add_torrent_with_fallback(
+                    url,
+                    &entry_id,
+                    category.as_deref(),
+                    output_folder_root.as_deref(),
+                )
                 .await
             {
                 Ok((torrent_id, newly_added)) => {
@@ -537,6 +542,37 @@ impl RssMonitor {
             })
     }
 
+    /// Add a torrent from `url`, falling back to a magnet URI derived from
+    /// `item_id` when `url` is a valid non-magnet remote URL that fails to add.
+    async fn add_torrent_with_fallback(
+        &self,
+        url: &str,
+        item_id: &str,
+        category: Option<&str>,
+        output_folder_root: Option<&str>,
+    ) -> anyhow::Result<(Option<usize>, bool)> {
+        let url = url.trim();
+        // Refuse forbidden schemes (e.g. file://) without falling back.
+        crate::safe_fetch::check_remote_add_url(url)?;
+
+        match self.add_torrent(url, category, output_folder_root).await {
+            Ok(added) => Ok(added),
+            Err(primary_err) => {
+                let Some(magnet) = fallback_magnet_url(url, item_id) else {
+                    return Err(primary_err);
+                };
+                warn!(
+                    item = %item_id,
+                    url = %url,
+                    error = %primary_err,
+                    "Failed to add RSS torrent URL; falling back to magnet link"
+                );
+                self.add_torrent(&magnet, category, output_folder_root)
+                    .await
+            }
+        }
+    }
+
     /// Add a torrent to the session from a URL (magnet or .torrent URL).
     /// Add the torrent; returns its id when the session reports one and whether it was newly added.
     async fn add_torrent(
@@ -592,8 +628,14 @@ fn file_url_to_path(url: &str) -> anyhow::Result<PathBuf> {
         .map_err(|_| anyhow::anyhow!("file URL cannot be converted to a local path: {url:?}"))
 }
 
+fn is_magnet_url(url: &str) -> bool {
+    url.trim()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
+}
+
 /// Build a magnet URI from a bare 32-char base32 or 40-char hex info hash.
-fn magnet_from_info_hash(raw: &str) -> Option<String> {
+pub(crate) fn magnet_from_info_hash(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let is_base32 = trimmed.len() == 32
         && trimmed
@@ -603,13 +645,19 @@ fn magnet_from_info_hash(raw: &str) -> Option<String> {
     (is_base32 || is_hex).then(|| format!("magnet:?xt=urn:btih:{trimmed}"))
 }
 
+/// Return a fallback magnet URI derived from an RSS item's info-hash ID when
+/// `primary_url` is not already a magnet link.
+pub(crate) fn fallback_magnet_url(primary_url: &str, item_id: &str) -> Option<String> {
+    if is_magnet_url(primary_url) {
+        return None;
+    }
+    magnet_from_info_hash(item_id)
+}
+
 /// Extract exact byte length (`xl=`) from a magnet URI, if present.
 fn extract_magnet_size(url: &str) -> Option<u64> {
     let trimmed = url.trim();
-    if !trimmed
-        .get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
-    {
+    if !is_magnet_url(trimmed) {
         return None;
     }
     let query = trimmed.split_once('?')?.1;
@@ -1011,5 +1059,39 @@ mod tests {
             Some(link)
         );
         assert_eq!(extract_magnet_size(link), None);
+    }
+
+    #[test]
+    fn fallback_magnet_url_only_for_non_magnet_with_info_hash_id() {
+        assert_eq!(
+            fallback_magnet_url(
+                "https://subsplease.org/torrents/123.torrent",
+                "HMF3GIFQK4OWPIBNADFNBYP4KQRQBEOF"
+            )
+            .as_deref(),
+            Some("magnet:?xt=urn:btih:HMF3GIFQK4OWPIBNADFNBYP4KQRQBEOF")
+        );
+        assert_eq!(
+            fallback_magnet_url(
+                "https://example.com/file.torrent",
+                "0123456789abcdef0123456789abcdef01234567"
+            )
+            .as_deref(),
+            Some("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+        );
+        assert_eq!(
+            fallback_magnet_url(
+                "magnet:?xt=urn:btih:HMF3GIFQK4OWPIBNADFNBYP4KQRQBEOF",
+                "HMF3GIFQK4OWPIBNADFNBYP4KQRQBEOF"
+            ),
+            None
+        );
+        assert_eq!(
+            fallback_magnet_url(
+                "https://example.com/file.torrent",
+                "https://example.com/view/123"
+            ),
+            None
+        );
     }
 }
