@@ -138,6 +138,12 @@ then remove and re-add the label. Removing the label does not withdraw an
 approval; close or dequeue the pull request instead. Adding any other label to a
 fork pull request afterwards fails `policy` again; re-add `safe-to-test`.
 
+The review bot's status labels (`Ready to merge`, `Maintainer review`,
+`Requires fixes`) do not do this. `pr-status.yml` adds them with the built-in
+`GITHUB_TOKEN`, and GitHub starts no workflow for what that token does. Adding
+one by hand does restart the checks. `Ready to merge` means that the automated
+reviews passed; it does not look at CI and is not `safe-to-test`.
+
 ## MSE interop runs in the merge queue and on dispatch only
 
 `mse-interop.yml` runs `tests/mse-interop/run.sh` (rtbit against qBittorrent in

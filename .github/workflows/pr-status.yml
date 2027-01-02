@@ -1,0 +1,59 @@
+name: PR status label
+
+# Sets one status label on a pull request when the review bot asks for it.
+#
+# The bot does not add the label itself: a label added by an App starts `ci.yml`
+# and `policy.yml` again, and on a fork pull request `policy` then fails
+# (docs/ci.md, "Fork pull requests"). A label added with this workflow's own
+# GITHUB_TOKEN starts no workflow. Nothing from the pull request is checked out
+# or run, and only an account with write access can send the event.
+
+on:
+  repository_dispatch:
+    types: [pr-status]
+
+permissions: {}
+
+concurrency:
+  group: pr-status-${{ github.event.client_payload.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Set the status label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Passed through the environment, never interpolated into the script.
+          NUMBER: ${{ github.event.client_payload.number }}
+          HEAD: ${{ github.event.client_payload.head }}
+          STATUS: ${{ github.event.client_payload.status }}
+        run: |
+          set -euo pipefail
+          [[ "$NUMBER" =~ ^[0-9]{1,7}$ ]] || { echo "::error::not a pull request number"; exit 1; }
+          [[ "$HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a commit"; exit 1; }
+          case "$STATUS" in
+            "Ready to merge" | "Maintainer review" | "Requires fixes") ;;
+            *) echo "::error::not a status label"; exit 1 ;;
+          esac
+
+          now=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.state + " " + .head.sha')
+          if [[ "$now" != "open $HEAD" ]]; then
+            echo "The pull request was closed or has a newer commit: nothing to do."
+            exit 0
+          fi
+
+          labels="repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels"
+          have=$(gh api --paginate "$labels?per_page=100" --jq '.[].name')
+          for name in "Ready to merge" "Maintainer review" "Requires fixes"; do
+            if [[ "$name" != "$STATUS" ]] && grep -qxF "$name" <<<"$have"; then
+              gh api -X DELETE "$labels/${name// /%20}" >/dev/null
+            fi
+          done
+          gh api -X POST "$labels" -f "labels[]=$STATUS" >/dev/null
+          echo "#$NUMBER: $STATUS"
