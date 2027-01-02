@@ -16,6 +16,7 @@ export const FormCheckbox: React.FC<{
   children?: React.ReactNode;
   classNames?: string;
   labelLink?: string | null;
+  onLabelLinkClick?: React.MouseEventHandler<HTMLAnchorElement>;
 }> = ({
   checked,
   name,
@@ -27,6 +28,7 @@ export const FormCheckbox: React.FC<{
   inputType,
   children,
   labelLink,
+  onLabelLinkClick,
 }) => {
   const rows = useSettingRows();
   const text = setting ? settingLabel(setting) : label;
@@ -70,6 +72,8 @@ export const FormCheckbox: React.FC<{
           <a
             href={labelLink}
             target="_blank"
+            rel="noopener"
+            onClick={onLabelLinkClick}
             className="text-primary hover:underline"
           >
             {text}

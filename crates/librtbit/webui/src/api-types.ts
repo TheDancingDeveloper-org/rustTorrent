@@ -694,6 +694,10 @@ export interface RtbitAPI {
     file_id: number,
     filename?: string | null,
   ) => string | null;
+  getStreamTicket?: (
+    index: number,
+    file_id: number,
+  ) => Promise<{ ticket: string; expires_in: number }>;
   uploadTorrent: (
     data: string | File,
     opts?: AddTorrentOptions,

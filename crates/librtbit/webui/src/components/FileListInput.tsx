@@ -7,6 +7,9 @@ import { formatBytes } from "../helper/formatBytes";
 import { ProgressBar } from "./ProgressBar";
 import sortBy from "lodash.sortby";
 import { APIContext } from "../context";
+import { useAuthStore } from "../stores/authStore";
+import { useErrorStore } from "../stores/errorStore";
+import { ErrorDetails } from "../api-types";
 
 type TorrentFileForCheckbox = {
   id: number;
@@ -166,6 +169,49 @@ const FileTreeComponent: React.FC<{
     }
   };
 
+  const handleFileLinkClick =
+    (file: TorrentFileForCheckbox): React.MouseEventHandler<HTMLAnchorElement> =>
+    (e) => {
+      if (
+        !allowStream ||
+        torrentId == null ||
+        !API.getStreamTicket ||
+        useAuthStore.getState().state !== "authenticated"
+      ) {
+        return;
+      }
+      const baseUrl = fileLink(file);
+      if (!baseUrl) {
+        return;
+      }
+      e.preventDefault();
+      // Open synchronously inside the click handler so popup blockers allow it.
+      const win = window.open("", "_blank");
+      if (win) {
+        win.opener = null;
+      }
+      API.getStreamTicket(torrentId, file.id).then(
+        ({ ticket }) => {
+          const sep = baseUrl.includes("?") ? "&" : "?";
+          const url = `${baseUrl}${sep}ticket=${encodeURIComponent(ticket)}`;
+          if (win && !win.closed) {
+            win.location.href = url;
+          } else {
+            window.location.assign(url);
+          }
+        },
+        (err) => {
+          if (win && !win.closed) {
+            win.close();
+          }
+          useErrorStore.getState().setCloseableError({
+            text: "Error opening file stream",
+            details: err as ErrorDetails,
+          });
+        },
+      );
+    };
+
   return (
     <>
       <div className="flex items-center">
@@ -217,6 +263,7 @@ const FileTreeComponent: React.FC<{
                 disabled={disabled}
                 onChange={() => handleToggleFile(file.id)}
                 labelLink={fileLink(file)}
+                onLabelLinkClick={handleFileLinkClick(file)}
               ></FormCheckbox>
               {showProgressBar && (
                 <ProgressBar

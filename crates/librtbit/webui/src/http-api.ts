@@ -409,9 +409,15 @@ export const API: RtbitAPI & { getVersion: () => Promise<string> } = {
   ) => {
     let url = apiUrl + `/torrents/${index}/stream/${file_id}`;
     if (filename) {
-      url += `/${filename}`;
+      url += `/${encodeURIComponent(filename)}`;
     }
     return url;
+  },
+  getStreamTicket: (
+    index: number,
+    file_id: number,
+  ): Promise<{ ticket: string; expires_in: number }> => {
+    return makeRequest("GET", `/torrents/${index}/stream_ticket/${file_id}`);
   },
   getPlaylistUrl: (index: number) => {
     return (apiUrl || window.origin) + `/torrents/${index}/playlist`;
