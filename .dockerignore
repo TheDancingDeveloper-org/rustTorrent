@@ -1,6 +1,7 @@
 /.cargo
 **/target/
 **/node_modules/
+crates/librtbit/webui/dist/
 /docker
 /*.md
 /Makefile

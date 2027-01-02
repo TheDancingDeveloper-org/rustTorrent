@@ -1,9 +1,20 @@
 # syntax=docker/dockerfile:1
 # Multi-stage build: compile rtbit with webui from source, output minimal scratch image.
 
+FROM --platform=$BUILDPLATFORM node:24-alpine AS webui-builder
+
+WORKDIR /webui
+COPY crates/librtbit/webui/package.json crates/librtbit/webui/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --no-audit --no-fund
+COPY crates/librtbit/webui/ ./
+RUN npm run build
+
+# ---
+
 FROM rust:1.101.0-alpine AS builder
 
-RUN apk update && apk add clang lld npm pkgconf musl-dev openssl-dev openssl-libs-static curl git xz
+RUN apk update && apk add clang lld pkgconf musl-dev openssl-dev openssl-libs-static curl git xz
 
 # cargo-auditable embeds the dependency tree in the binary (.dep-v0 section) so
 # Trivy and secscan can report Rust crate CVEs for /bin/rtbit (WI-5589).
@@ -27,15 +38,16 @@ RUN set -eux; \
     cargo auditable --version
 
 COPY . /src/
+COPY --from=webui-builder /webui/dist /src/crates/librtbit/webui/dist
 WORKDIR /src/
 
 ENV OPENSSL_STATIC=1
 ENV RUSTFLAGS="-C linker=clang -C link-arg=-fuse-ld=lld"
+ENV RTBIT_SKIP_WEBUI_BUILD=1
 
 RUN --mount=type=cache,target=/usr/local/cargo/git/db \
     --mount=type=cache,target=/usr/local/cargo/registry/cache \
     --mount=type=cache,target=/usr/local/cargo/registry/index \
-    --mount=type=cache,target=/root/.npm \
     cargo auditable build --profile release-github && \
     cp target/release-github/rtbit /bin/rtbit
 
