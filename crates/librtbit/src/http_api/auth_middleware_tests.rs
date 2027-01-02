@@ -646,7 +646,10 @@ async fn stream_ticket_authorizes_browser_stream_without_redirecting() {
     // Without a ticket, browser navigation redirects to /web/.
     let (status, raw) = send_browser_get(server.addr, "/torrents/0/stream/0/movie.mp4").await;
     assert_eq!(status, 307, "raw: {raw:?}");
-    assert!(raw.to_lowercase().contains("location: /web/"), "raw: {raw:?}");
+    assert!(
+        raw.to_lowercase().contains("location: /web/"),
+        "raw: {raw:?}"
+    );
 
     // Minting a ticket requires auth.
     assert_eq!(
@@ -659,8 +662,13 @@ async fn stream_ticket_authorizes_browser_stream_without_redirecting() {
     // Both admin and read-only callers can mint a ticket.
     for key in [&admin_key, &viewer_key] {
         let bearer = format!("Bearer {key}");
-        let (status, body) =
-            send(server.addr, "GET", "/torrents/0/stream_ticket/0", Some(&bearer)).await;
+        let (status, body) = send(
+            server.addr,
+            "GET",
+            "/torrents/0/stream_ticket/0",
+            Some(&bearer),
+        )
+        .await;
         assert_eq!(status, 200, "body: {body:?}");
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         let ticket = json["ticket"].as_str().unwrap();
@@ -692,4 +700,163 @@ async fn stream_ticket_authorizes_browser_stream_without_redirecting() {
     let (status, _) =
         send_browser_get(server.addr, "/torrents/0/stream/0/movie.mp4?ticket=bogus").await;
     assert_eq!(status, 307);
+}
+
+#[tokio::test]
+async fn stream_ticket_revoked_when_issuing_api_key_is_deleted_without_ro_account() {
+    let config = tempfile::TempDir::with_prefix("auth_mw_ticket_apikey").unwrap();
+    let credentials = CredentialStore::load(config.path().to_owned()).unwrap();
+    // Only admin exists — no read-only account in CredentialStore.
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    let api_keys = Arc::new(ApiKeyStore::load(config.path().to_owned()).unwrap());
+    let (ro_info, ro_key) = api_keys.create("ro-key", Role::ReadOnly).unwrap();
+    let (_other_info, other_key) = api_keys.create("other-key", Role::ReadOnly).unwrap();
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(Arc::new(credentials)),
+            api_keys: Some(api_keys.clone()),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+
+    let ro_bearer = format!("Bearer {ro_key}");
+    let (status, body) = send(
+        server.addr,
+        "GET",
+        "/torrents/0/stream_ticket/0",
+        Some(&ro_bearer),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body:?}");
+    let ro_ticket = serde_json::from_str::<serde_json::Value>(&body).unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let other_bearer = format!("Bearer {other_key}");
+    let (status, body) = send(
+        server.addr,
+        "GET",
+        "/torrents/0/stream_ticket/0",
+        Some(&other_bearer),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body:?}");
+    let other_ticket = serde_json::from_str::<serde_json::Value>(&body).unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Both tickets pass auth initially (404 because no torrent 0 exists).
+    assert_eq!(
+        send_browser_get(
+            server.addr,
+            &format!("/torrents/0/stream/0/movie.mp4?ticket={ro_ticket}"),
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        send_browser_get(
+            server.addr,
+            &format!("/torrents/0/stream/0/movie.mp4?ticket={other_ticket}"),
+        )
+        .await
+        .0,
+        404
+    );
+
+    // Deleting ro-key immediately invalidates ro_ticket, while other_ticket remains valid.
+    assert!(api_keys.delete(&ro_info.id).unwrap());
+    assert_eq!(
+        send_browser_get(
+            server.addr,
+            &format!("/torrents/0/stream/0/movie.mp4?ticket={ro_ticket}"),
+        )
+        .await
+        .0,
+        307
+    );
+    assert_eq!(
+        send_browser_get(
+            server.addr,
+            &format!("/torrents/0/stream/0/movie.mp4?ticket={other_ticket}"),
+        )
+        .await
+        .0,
+        404
+    );
+}
+
+#[tokio::test]
+async fn stream_ticket_revoked_when_account_password_changes() {
+    let config = tempfile::TempDir::with_prefix("auth_mw_ticket_pw").unwrap();
+    let credentials = Arc::new(CredentialStore::load(config.path().to_owned()).unwrap());
+    credentials.set_credentials("admin", "admin-pass").unwrap();
+    let token_store = Arc::new(crate::http_api::auth::TokenStore::new());
+    let server = start(
+        HttpApiOptions {
+            credential_store: Some(credentials.clone()),
+            token_store: Some(token_store),
+            ..Default::default()
+        },
+        vec![config],
+    )
+    .await;
+
+    let (status, login_body) = send_body(
+        server.addr,
+        "POST",
+        "/auth/login",
+        None,
+        r#"{"username":"admin","password":"admin-pass"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "login_body: {login_body:?}");
+    let access_token =
+        serde_json::from_str::<serde_json::Value>(&login_body).unwrap()["access_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+    let bearer = format!("Bearer {access_token}");
+    let (status, body) = send(
+        server.addr,
+        "GET",
+        "/torrents/0/stream_ticket/0",
+        Some(&bearer),
+    )
+    .await;
+    assert_eq!(status, 200, "body: {body:?}");
+    let ticket = serde_json::from_str::<serde_json::Value>(&body).unwrap()["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(
+        send_browser_get(
+            server.addr,
+            &format!("/torrents/0/stream/0/movie.mp4?ticket={ticket}"),
+        )
+        .await
+        .0,
+        404
+    );
+
+    // Changing the password invalidates the session-minted stream ticket immediately.
+    credentials
+        .set_credentials("admin", "new-admin-pass")
+        .unwrap();
+    assert_eq!(
+        send_browser_get(
+            server.addr,
+            &format!("/torrents/0/stream/0/movie.mp4?ticket={ticket}"),
+        )
+        .await
+        .0,
+        307
+    );
 }

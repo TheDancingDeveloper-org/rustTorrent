@@ -138,12 +138,23 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Runs a request authenticated as `role`. A read-only caller gets 403 for anything that is not
-/// a read. The role is recorded in the request for handlers that check it.
-async fn admit(role: auth::Role, mut request: axum::extract::Request, next: Next) -> Response {
+/// a read. The role and optional issuing credential binding are recorded in the request for
+/// handlers that check them.
+async fn admit(
+    role: auth::Role,
+    binding: Option<auth::CredentialBinding>,
+    mut request: axum::extract::Request,
+    next: Next,
+) -> Response {
     if !role.allows_method(request.method()) {
         return (StatusCode::FORBIDDEN, "this account is read-only").into_response();
     }
     request.extensions_mut().insert(auth::Caller(role));
+    if let Some(binding) = binding {
+        request
+            .extensions_mut()
+            .insert(auth::CallerBinding(binding));
+    }
     next.run(request).await
 }
 
@@ -332,24 +343,24 @@ impl HttpApi {
                         }
 
                         // Try a short-lived stream ticket on GET/HEAD /torrents/{id}/stream/{file_id}(/...)?
-                        if matches!(
-                            *request.method(),
-                            http::Method::GET | http::Method::HEAD
-                        ) && let Some((torrent_id, file_id)) = auth::parse_stream_path(path)
+                        if matches!(*request.method(), http::Method::GET | http::Method::HEAD)
+                            && let Some((torrent_id, file_id)) = auth::parse_stream_path(path)
                             && let Some(ticket) = auth::extract_ticket_param(request.uri().query())
                         {
-                            let current = |role: auth::Role| {
-                                auth::fingerprint_for(
+                            let is_valid = |role: auth::Role, binding: &auth::CredentialBinding| {
+                                auth::is_binding_current(
                                     credential_store.as_deref(),
                                     basic_auth.as_ref(),
+                                    api_keys.as_deref(),
                                     role,
+                                    binding,
                                 )
                             };
                             if let Some(role) = limiter_state
                                 .stream_tickets
-                                .validate(ticket, torrent_id, file_id, &current)
+                                .validate(ticket, torrent_id, file_id, &is_valid)
                             {
-                                return Ok(admit(role, request, next).await);
+                                return Ok(admit(role, None, request, next).await);
                             }
                         }
 
@@ -368,15 +379,23 @@ impl HttpApi {
                                     role,
                                 )
                             };
-                            let role = if token.starts_with(auth::API_KEY_PREFIX) {
-                                api_keys.as_ref().and_then(|keys| keys.authenticate(token))
+                            let authenticated = if token.starts_with(auth::API_KEY_PREFIX) {
+                                api_keys
+                                    .as_ref()
+                                    .and_then(|keys| keys.authenticate_with_id(token))
+                                    .map(|(id, role)| (role, auth::CredentialBinding::ApiKey(id)))
                             } else {
                                 token_store
                                     .as_ref()
-                                    .and_then(|ts| ts.validate_access_token(token, &current))
+                                    .and_then(|ts| {
+                                        ts.validate_access_token_with_fingerprint(token, &current)
+                                    })
+                                    .map(|(role, fp)| (role, auth::CredentialBinding::Account(fp)))
                             };
-                            return match role {
-                                Some(role) => Ok(admit(role, request, next).await),
+                            return match authenticated {
+                                Some((role, binding)) => {
+                                    Ok(admit(role, Some(binding), request, next).await)
+                                }
                                 None => Err(ApiError::unauthorized()),
                             };
                         }
@@ -435,7 +454,10 @@ impl HttpApi {
                                 match verdict {
                                     auth::Verdict::Valid(role) => {
                                         limiter_state.login_limiter.record_success(client);
-                                        return Ok(admit(role, request, next).await);
+                                        let binding = cs
+                                            .session_fingerprint(role)
+                                            .map(auth::CredentialBinding::Account);
+                                        return Ok(admit(role, binding, request, next).await);
                                     }
                                     auth::Verdict::Busy => return Ok(auth::busy_response()),
                                     auth::Verdict::Invalid => {}
@@ -448,7 +470,12 @@ impl HttpApi {
                                 && constant_time_eq(p.as_bytes(), env_p.as_bytes())
                             {
                                 limiter_state.login_limiter.record_success(client);
-                                return Ok(admit(auth::Role::Admin, request, next).await);
+                                let binding = auth::CredentialBinding::EnvBasic(
+                                    auth::env_credentials_fingerprint(env_u, env_p),
+                                );
+                                return Ok(
+                                    admit(auth::Role::Admin, Some(binding), request, next).await
+                                );
                             }
                         }
 

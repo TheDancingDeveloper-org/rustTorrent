@@ -17,6 +17,26 @@ const ACCESS_TOKEN_TTL: Duration = Duration::from_mins(15); // 15 minutes
 const REFRESH_TOKEN_TTL: Duration = Duration::from_hours(30 * 24); // 30 days
 pub const STREAM_TICKET_TTL: Duration = Duration::from_mins(5); // 5 minutes
 
+/// Identifies the specific credential that authenticated a request so short-lived stream tickets
+/// stay bound to it and fail closed if that credential is revoked or changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredentialBinding {
+    /// Authenticated via a stored API key (identified by its key ID).
+    ApiKey(String),
+    /// Authenticated via a stored account (session access token or Basic auth against
+    /// `CredentialStore`), bound to that role's current password/account fingerprint.
+    Account(String),
+    /// Authenticated via `RTBIT_BASIC_AUTH` environment credentials.
+    EnvBasic(String),
+}
+
+/// Request extension holding the credential that authenticated the request.
+#[derive(Debug, Clone)]
+pub struct CallerBinding(pub CredentialBinding);
+
+/// Predicate checking whether a ticket's issuing credential is still valid for `role`.
+pub type BindingValidator<'a> = &'a dyn Fn(Role, &CredentialBinding) -> bool;
+
 /// Short-lived, reusable ticket that authorizes `GET`/`HEAD` on one torrent file's stream URL
 /// so browser navigations and media players can stream without putting a session token in the URL.
 #[derive(Clone)]
@@ -24,7 +44,7 @@ struct StreamTicketRecord {
     torrent_id: String,
     file_id: usize,
     role: Role,
-    fingerprint: Option<String>,
+    binding: CredentialBinding,
     expires_at: u64,
 }
 
@@ -40,16 +60,17 @@ pub struct StreamTickets {
 }
 
 impl StreamTickets {
-    /// Issues a ticket scoped to `(torrent_id, file_id)`. `fingerprint` ties the ticket to the
-    /// credential that minted it so a password change invalidates live tickets.
+    /// Issues a ticket scoped to `(torrent_id, file_id)`. `binding` ties the ticket to the
+    /// specific credential that minted it so deleting an API key or changing a password
+    /// immediately invalidates live tickets.
     pub fn issue(
         &self,
         torrent_id: String,
         file_id: usize,
         role: Role,
-        fingerprint: Option<String>,
+        binding: CredentialBinding,
     ) -> StreamTicketResponse {
-        self.issue_at(torrent_id, file_id, role, fingerprint, now_unix())
+        self.issue_at(torrent_id, file_id, role, binding, now_unix())
     }
 
     fn issue_at(
@@ -57,7 +78,7 @@ impl StreamTickets {
         torrent_id: String,
         file_id: usize,
         role: Role,
-        fingerprint: Option<String>,
+        binding: CredentialBinding,
         now: u64,
     ) -> StreamTicketResponse {
         let ticket = generate_token();
@@ -69,7 +90,7 @@ impl StreamTickets {
                 torrent_id,
                 file_id,
                 role,
-                fingerprint,
+                binding,
                 expires_at: now + STREAM_TICKET_TTL.as_secs(),
             },
         );
@@ -80,15 +101,15 @@ impl StreamTickets {
     }
 
     /// Returns the role if `ticket` is live, scoped to `(torrent_id, file_id)`, and its issuing
-    /// credential is still current.
+    /// credential is still valid. Always fails closed if `is_valid` returns false.
     pub fn validate(
         &self,
         ticket: &str,
         torrent_id: &str,
         file_id: usize,
-        current: CurrentFingerprint<'_>,
+        is_valid: BindingValidator<'_>,
     ) -> Option<Role> {
-        self.validate_at(ticket, torrent_id, file_id, current, now_unix())
+        self.validate_at(ticket, torrent_id, file_id, is_valid, now_unix())
     }
 
     fn validate_at(
@@ -96,7 +117,7 @@ impl StreamTickets {
         ticket: &str,
         torrent_id: &str,
         file_id: usize,
-        current: CurrentFingerprint<'_>,
+        is_valid: BindingValidator<'_>,
         now: u64,
     ) -> Option<Role> {
         let mut map = self.tickets.lock();
@@ -109,13 +130,38 @@ impl StreamTickets {
         if record.torrent_id != torrent_id || record.file_id != file_id {
             return None;
         }
-        if let Some(fp) = &record.fingerprint
-            && current(record.role).as_deref() != Some(fp.as_str())
-        {
+        if !is_valid(record.role, &record.binding) {
             return None;
         }
         Some(record.role)
     }
+}
+
+/// Checks whether `binding` is still backed by a live credential with `role`.
+pub fn is_binding_current(
+    store: Option<&CredentialStore>,
+    env: Option<&(String, String)>,
+    api_keys: Option<&ApiKeyStore>,
+    role: Role,
+    binding: &CredentialBinding,
+) -> bool {
+    match binding {
+        CredentialBinding::ApiKey(id) => {
+            api_keys.is_some_and(|keys| keys.role_for_id(id) == Some(role))
+        }
+        CredentialBinding::Account(fp) => {
+            fingerprint_for(store, env, role).as_deref() == Some(fp.as_str())
+        }
+        CredentialBinding::EnvBasic(fp) => {
+            role == Role::Admin
+                && env.is_some_and(|(u, p)| env_credentials_fingerprint(u, p) == *fp)
+        }
+    }
+}
+
+/// Fingerprint for environment-configured Basic auth credentials.
+pub fn env_credentials_fingerprint(user: &str, pass: &str) -> String {
+    sha256_hex(&format!("env\n{user}\n{pass}"))
 }
 
 /// Parses `/torrents/{id}/stream/{file_id}` or `/torrents/{id}/stream/{file_id}/{...}`.
@@ -286,7 +332,7 @@ pub fn fingerprint_for(
     match store.filter(|cs| cs.has_credentials()) {
         Some(cs) => cs.session_fingerprint(role),
         None => match (role, env) {
-            (Role::Admin, Some((user, pass))) => Some(sha256_hex(&format!("env\n{user}\n{pass}"))),
+            (Role::Admin, Some((user, pass))) => Some(env_credentials_fingerprint(user, pass)),
             _ => None,
         },
     }
@@ -364,13 +410,24 @@ impl TokenStore {
         token: &str,
         current: CurrentFingerprint<'_>,
     ) -> Option<Role> {
+        self.validate_access_token_with_fingerprint(token, current)
+            .map(|(role, _)| role)
+    }
+
+    /// Like `validate_access_token`, also returning the credential fingerprint the session is
+    /// bound to.
+    pub fn validate_access_token_with_fingerprint(
+        &self,
+        token: &str,
+        current: CurrentFingerprint<'_>,
+    ) -> Option<(Role, String)> {
         let now = now_unix();
         self.sessions
             .read()
             .access
             .get(&sha256_hex(token))
             .filter(|record| record.expires_at > now && is_current(record, current))
-            .map(|record| record.role)
+            .map(|record| (record.role, record.fingerprint.clone()))
     }
 
     /// Trades a live refresh token for a new pair with the same role and session. The old
@@ -531,11 +588,25 @@ impl ApiKeyStore {
 
     /// The role of `token` if it is one of the stored keys.
     pub fn authenticate(&self, token: &str) -> Option<Role> {
+        self.authenticate_with_id(token).map(|(_, role)| role)
+    }
+
+    /// The `(id, role)` of `token` if it is one of the stored keys.
+    pub fn authenticate_with_id(&self, token: &str) -> Option<(String, Role)> {
         let hash = sha256_hex(token);
         self.keys
             .read()
             .iter()
             .find(|record| record.key_hash == hash)
+            .map(|record| (record.id.clone(), record.role))
+    }
+
+    /// The current role for a stored key ID, or `None` if that key has been deleted.
+    pub fn role_for_id(&self, id: &str) -> Option<Role> {
+        self.keys
+            .read()
+            .iter()
+            .find(|record| record.id == id)
             .map(|record| record.role)
     }
 }
@@ -2420,8 +2491,8 @@ pub async fn h_api_key_delete(
 mod stream_ticket_tests {
     use super::*;
 
-    fn always(fp: &'static str) -> impl Fn(Role) -> Option<String> {
-        move |_| Some(fp.to_owned())
+    fn matching(expected: CredentialBinding) -> impl Fn(Role, &CredentialBinding) -> bool {
+        move |_, binding| binding == &expected
     }
 
     #[test]
@@ -2456,31 +2527,42 @@ mod stream_ticket_tests {
     #[test]
     fn stream_ticket_is_scoped_reusable_and_expires() {
         let store = StreamTickets::default();
-        let issued = store.issue_at(
-            "0".to_owned(),
-            2,
-            Role::ReadOnly,
-            Some("fp1".to_owned()),
-            1000,
-        );
+        let binding = CredentialBinding::Account("fp1".to_owned());
+        let issued = store.issue_at("0".to_owned(), 2, Role::ReadOnly, binding.clone(), 1000);
         assert_eq!(issued.expires_in, STREAM_TICKET_TTL.as_secs());
 
-        let current = always("fp1");
+        let valid = matching(binding);
         // Reusable within TTL for the matching torrent and file
         assert_eq!(
-            store.validate_at(&issued.ticket, "0", 2, &current, 1001),
+            store.validate_at(&issued.ticket, "0", 2, &valid, 1001),
             Some(Role::ReadOnly)
         );
         assert_eq!(
-            store.validate_at(&issued.ticket, "0", 2, &current, 1299),
+            store.validate_at(&issued.ticket, "0", 2, &valid, 1299),
             Some(Role::ReadOnly)
         );
         // Wrong file or wrong torrent
-        assert_eq!(store.validate_at(&issued.ticket, "0", 3, &current, 1001), None);
-        assert_eq!(store.validate_at(&issued.ticket, "1", 2, &current, 1001), None);
-        // Credential changed
         assert_eq!(
-            store.validate_at(&issued.ticket, "0", 2, &always("fp2"), 1001),
+            store.validate_at(&issued.ticket, "0", 3, &valid, 1001),
+            None
+        );
+        assert_eq!(
+            store.validate_at(&issued.ticket, "1", 2, &valid, 1001),
+            None
+        );
+        // Credential changed or revoked (fails closed)
+        assert_eq!(
+            store.validate_at(
+                &issued.ticket,
+                "0",
+                2,
+                &matching(CredentialBinding::Account("fp2".to_owned())),
+                1001
+            ),
+            None
+        );
+        assert_eq!(
+            store.validate_at(&issued.ticket, "0", 2, &|_, _| false, 1001),
             None
         );
         // Expired
@@ -2489,7 +2571,7 @@ mod stream_ticket_tests {
                 &issued.ticket,
                 "0",
                 2,
-                &current,
+                &valid,
                 1000 + STREAM_TICKET_TTL.as_secs()
             ),
             None
